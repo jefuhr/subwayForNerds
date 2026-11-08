@@ -1,0 +1,133 @@
+{
+	"source": "Sanitized summary of one bus G2 capture (scripts/njt-capture.ts) taken 2026-11-07T16:55:44Z, Saturday midday with light rail in service. Samples hold at most five light rail trips per route; ids, sequences and relationships only.",
+	"tripUpdates": {
+		"header": {
+			"timestamp": 1794070527,
+			"incrementality": "FULL_DATASET",
+			"version": "2.0",
+			"ageSeconds": 18
+		},
+		"fetchedAt": 1794070545,
+		"counts": {
+			"entities": 818,
+			"tripUpdates": 818,
+			"accepted": 0,
+			"unknownTrip": 806,
+			"unknownLightRailTrip": 0,
+			"routeMismatch": 0,
+			"canceled": 0,
+			"invalidTimestamp": 0,
+			"noPredictedStops": 12,
+			"stopUpdates": 225,
+			"predictedStops": 0,
+			"noData": 225,
+			"skipped": 0,
+			"unmappedStop": 0,
+			"noTime": 0,
+			"past": 0
+		},
+		"byRoute": {
+			"HBLR": {
+				"entities": 0,
+				"tripUpdates": 0,
+				"accepted": 0,
+				"unknownTrip": 0,
+				"unknownLightRailTrip": 0,
+				"routeMismatch": 0,
+				"canceled": 0,
+				"invalidTimestamp": 0,
+				"noPredictedStops": 0,
+				"stopUpdates": 0,
+				"predictedStops": 0,
+				"noData": 0,
+				"skipped": 0,
+				"unmappedStop": 0,
+				"noTime": 0,
+				"past": 0
+			},
+			"NLR": {
+				"entities": 6,
+				"tripUpdates": 6,
+				"accepted": 0,
+				"unknownTrip": 0,
+				"unknownLightRailTrip": 0,
+				"routeMismatch": 0,
+				"canceled": 0,
+				"invalidTimestamp": 0,
+				"noPredictedStops": 6,
+				"stopUpdates": 99,
+				"predictedStops": 0,
+				"noData": 99,
+				"skipped": 0,
+				"unmappedStop": 0,
+				"noTime": 0,
+				"past": 0
+			},
+			"RvLN": {
+				"entities": 6,
+				"tripUpdates": 6,
+				"accepted": 0,
+				"unknownTrip": 0,
+				"unknownLightRailTrip": 0,
+				"routeMismatch": 0,
+				"canceled": 0,
+				"invalidTimestamp": 0,
+				"noPredictedStops": 6,
+				"stopUpdates": 126,
+				"predictedStops": 0,
+				"noData": 126,
+				"skipped": 0,
+				"unmappedStop": 0,
+				"noTime": 0,
+				"past": 0
+			}
+		},
+		"samples": [
+			{"tripId":"26738932","tripRelationship":"SCHEDULED","stops":[{"stopId":"30539","sequence":1,"relationship":"NO_DATA"},{"stopId":"30540","sequence":2,"relationship":"NO_DATA"},{"stopId":"30762","sequence":3,"relationship":"NO_DATA"},{"stopId":"30763","sequence":4,"relationship":"NO_DATA"},{"stopId":"30764","sequence":5,"relationship":"NO_DATA"},{"stopId":"30765","sequence":6,"relationship":"NO_DATA"},{"stopId":"30766","sequence":7,"relationship":"NO_DATA"},{"stopId":"30767","sequence":8,"relationship":"NO_DATA"},{"stopId":"30768","sequence":9,"relationship":"NO_DATA"},{"stopId":"30769","sequence":10,"relationship":"NO_DATA"},{"stopId":"30770","sequence":11,"relationship":"NO_DATA"},{"stopId":"30771","sequence":12,"relationship":"NO_DATA"},{"stopId":"31061","sequence":13,"relationship":"NO_DATA"},{"stopId":"30772","sequence":14,"relationship":"NO_DATA"},{"stopId":"30773","sequence":15,"relationship":"NO_DATA"},{"stopId":"30774","sequence":16,"relationship":"NO_DATA"},{"stopId":"30775","sequence":17,"relationship":"NO_DATA"}]},
+			{"tripId":"26738933","tripRelationship":"SCHEDULED","stops":[{"stopId":"30539","sequence":1,"relationship":"NO_DATA"},{"stopId":"30540","sequence":2,"relationship":"NO_DATA"},{"stopId":"30762","sequence":3,"relationship":"NO_DATA"},{"stopId":"30763","sequence":4,"relationship":"NO_DATA"},{"stopId":"30764","sequence":5,"relationship":"NO_DATA"},{"stopId":"30765","sequence":6,"relationship":"NO_DATA"},{"stopId":"30766","sequence":7,"relationship":"NO_DATA"},{"stopId":"30767","sequence":8,"relationship":"NO_DATA"},{"stopId":"30768","sequence":9,"relationship":"NO_DATA"},{"stopId":"30769","sequence":10,"relationship":"NO_DATA"},{"stopId":"30770","sequence":11,"relationship":"NO_DATA"},{"stopId":"30771","sequence":12,"relationship":"NO_DATA"},{"stopId":"31061","sequence":13,"relationship":"NO_DATA"},{"stopId":"30772","sequence":14,"relationship":"NO_DATA"},{"stopId":"30773","sequence":15,"relationship":"NO_DATA"},{"stopId":"30774","sequence":16,"relationship":"NO_DATA"},{"stopId":"30775","sequence":17,"relationship":"NO_DATA"}]},
+			{"tripId":"26738934","tripRelationship":"SCHEDULED","stops":[{"stopId":"30539","sequence":1,"relationship":"NO_DATA"},{"stopId":"30540","sequence":2,"relationship":"NO_DATA"},{"stopId":"30762","sequence":3,"relationship":"NO_DATA"},{"stopId":"30763","sequence":4,"relationship":"NO_DATA"},{"stopId":"30764","sequence":5,"relationship":"NO_DATA"},{"stopId":"30765","sequence":6,"relationship":"NO_DATA"},{"stopId":"30766","sequence":7,"relationship":"NO_DATA"},{"stopId":"30767","sequence":8,"relationship":"NO_DATA"},{"stopId":"30768","sequence":9,"relationship":"NO_DATA"},{"stopId":"30769","sequence":10,"relationship":"NO_DATA"},{"stopId":"30770","sequence":11,"relationship":"NO_DATA"},{"stopId":"30771","sequence":12,"relationship":"NO_DATA"},{"stopId":"31061","sequence":13,"relationship":"NO_DATA"},{"stopId":"30772","sequence":14,"relationship":"NO_DATA"},{"stopId":"30773","sequence":15,"relationship":"NO_DATA"},{"stopId":"30774","sequence":16,"relationship":"NO_DATA"},{"stopId":"30775","sequence":17,"relationship":"NO_DATA"}]},
+			{"tripId":"26738985","tripRelationship":"SCHEDULED","stops":[{"stopId":"30775","sequence":1,"relationship":"NO_DATA"},{"stopId":"30776","sequence":2,"relationship":"NO_DATA"},{"stopId":"30772","sequence":3,"relationship":"NO_DATA"},{"stopId":"31061","sequence":4,"relationship":"NO_DATA"},{"stopId":"30771","sequence":5,"relationship":"NO_DATA"},{"stopId":"30770","sequence":6,"relationship":"NO_DATA"},{"stopId":"30769","sequence":7,"relationship":"NO_DATA"},{"stopId":"30768","sequence":8,"relationship":"NO_DATA"},{"stopId":"30767","sequence":9,"relationship":"NO_DATA"},{"stopId":"30766","sequence":10,"relationship":"NO_DATA"},{"stopId":"30765","sequence":11,"relationship":"NO_DATA"},{"stopId":"30764","sequence":12,"relationship":"NO_DATA"},{"stopId":"30763","sequence":13,"relationship":"NO_DATA"},{"stopId":"30762","sequence":14,"relationship":"NO_DATA"},{"stopId":"30540","sequence":15,"relationship":"NO_DATA"},{"stopId":"30539","sequence":16,"relationship":"NO_DATA"}]},
+			{"tripId":"26738987","tripRelationship":"SCHEDULED","stops":[{"stopId":"30775","sequence":1,"relationship":"NO_DATA"},{"stopId":"30776","sequence":2,"relationship":"NO_DATA"},{"stopId":"30772","sequence":3,"relationship":"NO_DATA"},{"stopId":"31061","sequence":4,"relationship":"NO_DATA"},{"stopId":"30771","sequence":5,"relationship":"NO_DATA"},{"stopId":"30770","sequence":6,"relationship":"NO_DATA"},{"stopId":"30769","sequence":7,"relationship":"NO_DATA"},{"stopId":"30768","sequence":8,"relationship":"NO_DATA"},{"stopId":"30767","sequence":9,"relationship":"NO_DATA"},{"stopId":"30766","sequence":10,"relationship":"NO_DATA"},{"stopId":"30765","sequence":11,"relationship":"NO_DATA"},{"stopId":"30764","sequence":12,"relationship":"NO_DATA"},{"stopId":"30763","sequence":13,"relationship":"NO_DATA"},{"stopId":"30762","sequence":14,"relationship":"NO_DATA"},{"stopId":"30540","sequence":15,"relationship":"NO_DATA"},{"stopId":"30539","sequence":16,"relationship":"NO_DATA"}]},
+			{"tripId":"27453813","tripRelationship":"SCHEDULED","stops":[{"stopId":"30874","sequence":1,"relationship":"NO_DATA"},{"stopId":"30873","sequence":2,"relationship":"NO_DATA"},{"stopId":"30872","sequence":3,"relationship":"NO_DATA"},{"stopId":"30871","sequence":4,"relationship":"NO_DATA"},{"stopId":"30870","sequence":5,"relationship":"NO_DATA"},{"stopId":"31898","sequence":6,"relationship":"NO_DATA"},{"stopId":"30869","sequence":7,"relationship":"NO_DATA"},{"stopId":"30868","sequence":8,"relationship":"NO_DATA"},{"stopId":"30867","sequence":9,"relationship":"NO_DATA"},{"stopId":"30866","sequence":10,"relationship":"NO_DATA"},{"stopId":"30865","sequence":11,"relationship":"NO_DATA"},{"stopId":"30864","sequence":12,"relationship":"NO_DATA"},{"stopId":"30863","sequence":13,"relationship":"NO_DATA"},{"stopId":"30862","sequence":14,"relationship":"NO_DATA"},{"stopId":"30861","sequence":15,"relationship":"NO_DATA"},{"stopId":"30860","sequence":16,"relationship":"NO_DATA"},{"stopId":"30859","sequence":17,"relationship":"NO_DATA"},{"stopId":"30858","sequence":18,"relationship":"NO_DATA"},{"stopId":"30857","sequence":19,"relationship":"NO_DATA"},{"stopId":"30856","sequence":20,"relationship":"NO_DATA"},{"stopId":"30855","sequence":21,"relationship":"NO_DATA"}]},
+			{"tripId":"27453814","tripRelationship":"SCHEDULED","stops":[{"stopId":"30874","sequence":1,"relationship":"NO_DATA"},{"stopId":"30873","sequence":2,"relationship":"NO_DATA"},{"stopId":"30872","sequence":3,"relationship":"NO_DATA"},{"stopId":"30871","sequence":4,"relationship":"NO_DATA"},{"stopId":"30870","sequence":5,"relationship":"NO_DATA"},{"stopId":"31898","sequence":6,"relationship":"NO_DATA"},{"stopId":"30869","sequence":7,"relationship":"NO_DATA"},{"stopId":"30868","sequence":8,"relationship":"NO_DATA"},{"stopId":"30867","sequence":9,"relationship":"NO_DATA"},{"stopId":"30866","sequence":10,"relationship":"NO_DATA"},{"stopId":"30865","sequence":11,"relationship":"NO_DATA"},{"stopId":"30864","sequence":12,"relationship":"NO_DATA"},{"stopId":"30863","sequence":13,"relationship":"NO_DATA"},{"stopId":"30862","sequence":14,"relationship":"NO_DATA"},{"stopId":"30861","sequence":15,"relationship":"NO_DATA"},{"stopId":"30860","sequence":16,"relationship":"NO_DATA"},{"stopId":"30859","sequence":17,"relationship":"NO_DATA"},{"stopId":"30858","sequence":18,"relationship":"NO_DATA"},{"stopId":"30857","sequence":19,"relationship":"NO_DATA"},{"stopId":"30856","sequence":20,"relationship":"NO_DATA"},{"stopId":"30855","sequence":21,"relationship":"NO_DATA"}]},
+			{"tripId":"27453815","tripRelationship":"SCHEDULED","stops":[{"stopId":"30874","sequence":1,"relationship":"NO_DATA"},{"stopId":"30873","sequence":2,"relationship":"NO_DATA"},{"stopId":"30872","sequence":3,"relationship":"NO_DATA"},{"stopId":"30871","sequence":4,"relationship":"NO_DATA"},{"stopId":"30870","sequence":5,"relationship":"NO_DATA"},{"stopId":"31898","sequence":6,"relationship":"NO_DATA"},{"stopId":"30869","sequence":7,"relationship":"NO_DATA"},{"stopId":"30868","sequence":8,"relationship":"NO_DATA"},{"stopId":"30867","sequence":9,"relationship":"NO_DATA"},{"stopId":"30866","sequence":10,"relationship":"NO_DATA"},{"stopId":"30865","sequence":11,"relationship":"NO_DATA"},{"stopId":"30864","sequence":12,"relationship":"NO_DATA"},{"stopId":"30863","sequence":13,"relationship":"NO_DATA"},{"stopId":"30862","sequence":14,"relationship":"NO_DATA"},{"stopId":"30861","sequence":15,"relationship":"NO_DATA"},{"stopId":"30860","sequence":16,"relationship":"NO_DATA"},{"stopId":"30859","sequence":17,"relationship":"NO_DATA"},{"stopId":"30858","sequence":18,"relationship":"NO_DATA"},{"stopId":"30857","sequence":19,"relationship":"NO_DATA"},{"stopId":"30856","sequence":20,"relationship":"NO_DATA"},{"stopId":"30855","sequence":21,"relationship":"NO_DATA"}]},
+			{"tripId":"27453848","tripRelationship":"SCHEDULED","stops":[{"stopId":"30855","sequence":1,"relationship":"NO_DATA"},{"stopId":"30856","sequence":2,"relationship":"NO_DATA"},{"stopId":"30857","sequence":3,"relationship":"NO_DATA"},{"stopId":"30858","sequence":4,"relationship":"NO_DATA"},{"stopId":"30859","sequence":5,"relationship":"NO_DATA"},{"stopId":"30860","sequence":6,"relationship":"NO_DATA"},{"stopId":"30861","sequence":7,"relationship":"NO_DATA"},{"stopId":"30862","sequence":8,"relationship":"NO_DATA"},{"stopId":"30863","sequence":9,"relationship":"NO_DATA"},{"stopId":"30864","sequence":10,"relationship":"NO_DATA"},{"stopId":"30865","sequence":11,"relationship":"NO_DATA"},{"stopId":"30866","sequence":12,"relationship":"NO_DATA"},{"stopId":"30867","sequence":13,"relationship":"NO_DATA"},{"stopId":"30868","sequence":14,"relationship":"NO_DATA"},{"stopId":"30869","sequence":15,"relationship":"NO_DATA"},{"stopId":"31898","sequence":16,"relationship":"NO_DATA"},{"stopId":"30870","sequence":17,"relationship":"NO_DATA"},{"stopId":"30871","sequence":18,"relationship":"NO_DATA"},{"stopId":"30872","sequence":19,"relationship":"NO_DATA"},{"stopId":"30873","sequence":20,"relationship":"NO_DATA"},{"stopId":"30874","sequence":21,"relationship":"NO_DATA"}]},
+			{"tripId":"27453849","tripRelationship":"SCHEDULED","stops":[{"stopId":"30855","sequence":1,"relationship":"NO_DATA"},{"stopId":"30856","sequence":2,"relationship":"NO_DATA"},{"stopId":"30857","sequence":3,"relationship":"NO_DATA"},{"stopId":"30858","sequence":4,"relationship":"NO_DATA"},{"stopId":"30859","sequence":5,"relationship":"NO_DATA"},{"stopId":"30860","sequence":6,"relationship":"NO_DATA"},{"stopId":"30861","sequence":7,"relationship":"NO_DATA"},{"stopId":"30862","sequence":8,"relationship":"NO_DATA"},{"stopId":"30863","sequence":9,"relationship":"NO_DATA"},{"stopId":"30864","sequence":10,"relationship":"NO_DATA"},{"stopId":"30865","sequence":11,"relationship":"NO_DATA"},{"stopId":"30866","sequence":12,"relationship":"NO_DATA"},{"stopId":"30867","sequence":13,"relationship":"NO_DATA"},{"stopId":"30868","sequence":14,"relationship":"NO_DATA"},{"stopId":"30869","sequence":15,"relationship":"NO_DATA"},{"stopId":"31898","sequence":16,"relationship":"NO_DATA"},{"stopId":"30870","sequence":17,"relationship":"NO_DATA"},{"stopId":"30871","sequence":18,"relationship":"NO_DATA"},{"stopId":"30872","sequence":19,"relationship":"NO_DATA"},{"stopId":"30873","sequence":20,"relationship":"NO_DATA"},{"stopId":"30874","sequence":21,"relationship":"NO_DATA"}]}
+		],
+		"stopTimes": {
+			"lightRail": {
+				"arrivalTime": 0,
+				"departureTime": 0,
+				"delayOnly": 0,
+				"none": 225
+			},
+			"other": {
+				"arrivalTime": 31839,
+				"departureTime": 31839,
+				"delayOnly": 0,
+				"none": 11252
+			}
+		}
+	},
+	"vehiclePositions": {
+		"header": {
+			"timestamp": 1794070534,
+			"incrementality": "FULL_DATASET",
+			"version": "2.0",
+			"ageSeconds": 11
+		},
+		"fetchedAt": 1794070545,
+		"counts": {
+			"entities": 761,
+			"vehicles": 761,
+			"accepted": 0,
+			"notNewer": 0,
+			"deleted": 0,
+			"notLightRail": 761,
+			"routeMismatch": 0,
+			"invalidVehicle": 0,
+			"invalidTimestamp": 0,
+			"invalidCoordinates": 0
+		}
+	}
+}

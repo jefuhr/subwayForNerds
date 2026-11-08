@@ -279,7 +279,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	private var failuresJob: Job? = null
 	private val coordinator = TransitRefreshCoordinator(scope, { request -> performFetch(request) }, { deps.fixedNow ?: deps.clock() })
 
-	val fleet: FleetPackModel = FleetPackModel(scope, this, deps.fleet)
+	val fleet: FleetPackModel = FleetPackModel(scope, this, deps.fleet, deps.flags)
 	/** The track map tab; it polls only while visible and while the app is in the foreground. */
 	val trackMap: TrackMapModel = TrackMapModel(scope, { version, progress -> service.trackMapSnapshot(version, progress) }, { deps.fixedNow ?: deps.clock() })
 
@@ -814,7 +814,8 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		try {
 			// Nothing starts from defaults: the saved endpoint, station and preferences come first.
 			awaitLoaded()
-			deps.fleet?.setForeground(true)
+			// Preparation paused while away continues its server job; background downloads never stopped.
+			fleet.returnedToForeground()
 			refreshLocationStatus()
 			fleet.refreshManifest()
 			restoreJob?.join()
@@ -831,6 +832,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 				launch { loadInitialCatalog() }
 				launch { widgetLocationLoop() }
 				launch { refreshBoard() }
+				launch { fleet.watchDownloads() }
 			}
 		} finally {
 			if (activeGeneration == generation) { active = false; trackMap.setForeground(false) }
@@ -841,9 +843,8 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	fun suspend() {
 		active = false
 		activeGeneration += 1
-		// Fleet downloads are foreground-bound; leaving cancels one and keeps the previous saved fleet.
+		// A fleet download continues in the background; preparing pauses its polling until the app returns.
 		fleet.leavingForeground()
-		deps.fleet?.setForeground(false)
 		scope.launch { coordinator.setForeground(false) }
 		trackMap.setForeground(false)
 		favoriteStartupAttempted = false

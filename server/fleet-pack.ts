@@ -131,7 +131,7 @@ export class FleetPackService {
       worker.once('error', error => { failure = error; });
       worker.once('exit', async code => {
         clearTimeout(timeout);
-        let published: FleetPackManifest | undefined;
+        let published: FleetPackManifest | undefined, failed: string | undefined;
         try {
           if (failure || !result || code !== 0 || this.stopped) throw failure || new Error(`Pack worker exited (${code})`);
           const base = process.env.APP_BASE || '/subwaysForNerds/';
@@ -144,11 +144,14 @@ export class FleetPackService {
           this.error = '';
           await this.cleanup(manifest.id).catch(error => { this.error = `Pack cleanup failed: ${error}`; });
           published = manifest;
-        } catch (error) { job.state = 'unavailable'; job.error = String(error); this.error = job.error; }
+        } catch (error) { failed = String(error); }
         finally {
           await rm(destination, { force: true }).catch(() => {});
           await rm(join(this.directory, `.building-${jobId}.json`), { force: true }).catch(() => {});
           this.active = undefined;
+          // Publish the outcome only after staging is gone, so a client that sees
+          // "unavailable" never races the cleanup of its partial artifact.
+          if (failed !== undefined) { job.state = 'unavailable'; job.error = failed; this.error = failed; }
           if (published) { job.manifest = published; job.state = 'ready'; }
           resolve();
         }

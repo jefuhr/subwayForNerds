@@ -22,6 +22,7 @@ struct WidgetFiltersView: View {
 					ForEach(BoardSortOrder.allCases) { Text($0.title).tag($0) }
 				}.accessibilityIdentifier("widgetGrouping")
 			}
+			AppFooterSection()
 		}.themedList().navigationTitle(station.name).navigationBarTitleDisplayMode(.inline)
 	}
 }

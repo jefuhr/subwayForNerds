@@ -22,6 +22,7 @@ struct CombinedStationsView: View {
 					}
 				}
 			} header: { ListHeader("Your combined stations") }
+			AppFooterSection()
 		}
 		.themedList().navigationTitle("Combined stations").navigationBarTitleDisplayMode(.inline)
 		.sheet(isPresented: $adding) { NavigationStack { CombinedStationEditor() } }
@@ -98,6 +99,7 @@ struct CombinedStationEditor: View {
 						.accessibilityAddTraits(selected.contains(station.id) ? .isSelected : [])
 				}
 			} header: { ListHeader("\(selected.count) selected") }
+			AppFooterSection()
 		}
 		.themedList().navigationTitle(id == nil ? "New combined station" : "Edit combined station").navigationBarTitleDisplayMode(.inline)
 		.autocorrectionDisabled()
@@ -146,6 +148,7 @@ struct LineVisibilityView: View {
 				}
 			}
 			if app.allLineKeys.isEmpty { Text("Connect to load the station catalog and line controls.").foregroundStyle(.secondary) }
+			AppFooterSection()
 		}
 		.themedList().navigationTitle("Lines").navigationBarTitleDisplayMode(.inline)
 	}

@@ -1,11 +1,15 @@
 package nyc.juliet.subwaysfornerds.ui
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import nyc.juliet.subwaysfornerds.core.AppStorageBreakdown
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.DeviceNetworkStatus
 import nyc.juliet.subwaysfornerds.core.FleetPackJob
+import nyc.juliet.subwaysfornerds.core.FleetPackManifest
 import nyc.juliet.subwaysfornerds.core.NerdsCodec
 import nyc.juliet.subwaysfornerds.core.NetworkActivityState
 import nyc.juliet.subwaysfornerds.core.NetworkTransport
@@ -14,6 +18,9 @@ import nyc.juliet.subwaysfornerds.core.SourceState
 import nyc.juliet.subwaysfornerds.core.SystemRuntimeStatus
 import nyc.juliet.subwaysfornerds.core.TransitJson
 import nyc.juliet.subwaysfornerds.data.OfflineFetchTarget
+import nyc.juliet.subwaysfornerds.ui.data.FleetBackgroundDownload
+import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
+import nyc.juliet.subwaysfornerds.ui.data.FleetTransfer
 import nyc.juliet.subwaysfornerds.ui.navigation.AppTab
 import nyc.juliet.subwaysfornerds.ui.navigation.Route
 import org.junit.After
@@ -411,18 +418,222 @@ class AppModelTest {
 		assertTrue(harness.requestEndpoints.all { it == saved })
 	}
 
-	@Test fun leavingTheAppStopsPreparingAFleetPack() {
+	@Test fun leavingTheAppPausesPreparingAndReturningResumesIt() {
 		transit.preparingJob = FleetPackJob("job-1", "preparing")
 		start()
 		onModel { model.fleet.prepare() }
 		waitFor("the first status check") { transit.fleetStatusChecks >= 1 }
 		onModel { model.suspend() }
-		waitFor("preparation to stop") { !model.fleet.isPreparing && !model.fleet.isDownloading }
 		val checks = transit.fleetStatusChecks
-		// The server is polled once a second while preparing; nothing should poll after leaving.
+		// The server keeps building the pack; the app only stops asking while it is away.
 		Thread.sleep(2_500)
 		assertEquals(checks, transit.fleetStatusChecks)
-		assertEquals("Preparing the fleet pack stopped because the app left the screen. Your saved fleet is still available. Prepare it again to continue.", model.fleet.error)
+		assertTrue(onModel { model.fleet.isPreparing })
+		assertNull(onModel { model.fleet.error })
+		val pack = fixturePack()
+		transit.preparingJob = FleetPackJob("job-1", "ready", manifest = pack)
+		activate()
+		waitFor("the prepared pack after returning") { model.fleet.availablePack == pack }
+		assertFalse(onModel { model.fleet.isPreparing })
+		assertNull(onModel { model.fleet.error })
+		// Returning continues the same server job instead of asking for a new one.
+		assertEquals(1, transit.fleetPrepareRequests)
+		assertTrue(transit.fleetStatusJobIDs.toList().all { it == "job-1" })
+	}
+
+	/** Prepares [pack] through the model, as tapping Prepare download does. */
+	private fun prepared(pack: FleetPackManifest = fixturePack()): FleetPackManifest {
+		transit.preparingJob = FleetPackJob("job-${pack.id.first()}", "ready", manifest = pack)
+		onModel { model.fleet.prepare() }
+		waitFor("the prepared pack") { model.fleet.availablePack == pack }
+		return pack
+	}
+
+	private fun startFleet(storage: FakeFleetStorage = FakeFleetStorage()): FakeFleetStorage {
+		harness.fleet = storage
+		start()
+		activate()
+		return storage
+	}
+
+	@Test fun aRunningDownloadKeepsGoingWhenTheAppLeaves() {
+		val storage = startFleet()
+		val pack = prepared()
+		onModel { model.fleet.startDownload() }
+		waitFor("the download to be scheduled") { storage.enqueued.size == 1 && model.fleet.isDownloading }
+		storage.move(FleetBackgroundDownload.Phase.RUNNING)
+		storage.state.value = storage.state.value!!.copy(transfer = FleetTransfer("Downloading fleet archive", 250_000, pack.archiveByteLength, null))
+		waitFor("the running transfer") { model.fleet.download?.completed == 250_000L }
+		onModel { model.suspend() }
+		Thread.sleep(300)
+		// Leaving the screen neither cancels the download nor explains a stop.
+		assertEquals(0, storage.cancels)
+		assertNull(onModel { model.fleet.error })
+		assertTrue(onModel { model.fleet.isDownloading })
+		storage.finish()
+		activate()
+		waitFor("the saved fleet") { model.fleet.offlineManifest?.id == pack.id && !model.fleet.isDownloading }
+		assertNull(onModel { model.fleet.error })
+		assertEquals(listOf(pack), storage.enqueued.toList())
+	}
+
+	@Test fun tappingDownloadTwiceStartsOneDownload() {
+		val storage = startFleet()
+		val pack = prepared()
+		onModel { model.fleet.startDownload(); model.fleet.startDownload() }
+		waitFor("the download to be scheduled") { storage.enqueued.isNotEmpty() && storage.state.value != null }
+		onModel { model.fleet.startDownload() }
+		Thread.sleep(200)
+		assertEquals(listOf(pack), storage.enqueued.toList())
+	}
+
+	@Test fun anExpiredBackgroundDownloadPreparesAFreshPack() {
+		val storage = startFleet()
+		val old = prepared(fixturePack('a'))
+		onModel { model.fleet.startDownload() }
+		waitFor("the download to be scheduled") { storage.state.value != null }
+		val fresh = fixturePack('b')
+		transit.preparingJob = FleetPackJob("job-b", "ready", manifest = fresh)
+		storage.move(FleetBackgroundDownload.Phase.EXPIRED, "This fleet pack expired.")
+		waitFor("the fresh pack") { model.fleet.availablePack == fresh && !model.fleet.isDownloading }
+		assertEquals("The previous archive expired. A fresh pack is ready; review its size and choose Download again.", onModel { model.fleet.error })
+		assertTrue("The expired outcome is acknowledged", storage.acknowledged >= 1)
+		assertNull(storage.state.value)
+		assertEquals(listOf(old), storage.enqueued.toList())
+	}
+
+	@Test fun cancellingTheDownloadKeepsTheSavedFleet() {
+		val previous = fixturePack('p').saved()
+		val storage = startFleet(FakeFleetStorage(previous))
+		waitFor("the saved fleet") { model.fleet.offlineManifest == previous }
+		prepared(fixturePack('n'))
+		onModel { model.fleet.startDownload() }
+		waitFor("the download to be scheduled") { storage.state.value != null && model.fleet.isDownloading }
+		storage.move(FleetBackgroundDownload.Phase.RUNNING)
+		onModel { model.fleet.cancel() }
+		waitFor("the cancel") { storage.cancels == 1 && !model.fleet.isDownloading }
+		assertEquals(previous, onModel { model.fleet.offlineManifest })
+		assertNull(onModel { model.fleet.error })
+		assertNull(onModel { model.fleet.download })
+	}
+
+	@Test fun deniedNotificationsStillDownloadAndAreAskedForOnlyOnce() {
+		val storage = startFleet()
+		prepared()
+		onModel { model.fleet.startDownload() }
+		val check = onModel { model.fleet.notificationCheck }
+		assertNotNull("The first download checks notification permission", check)
+		assertTrue(check!!.mayAsk)
+		onModel { model.fleet.notificationPermissionResult(false) }
+		waitFor("the download to be scheduled anyway") { storage.enqueued.size == 1 }
+		assertTrue(onModel { model.fleet.notificationsDenied })
+		assertNull(onModel { model.fleet.notificationCheck })
+		assertTrue(onModel { model.fleet.isDownloading })
+		storage.finish()
+		waitFor("the saved fleet") { !model.fleet.isDownloading && model.fleet.offlineManifest != null }
+		prepared(fixturePack('b'))
+		onModel { model.fleet.startDownload() }
+		assertFalse("The system dialog is offered once", onModel { model.fleet.notificationCheck!!.mayAsk })
+		waitFor("the second download") { storage.enqueued.size == 2 }
+	}
+
+	@Test fun tooLittleSpaceShowsTheStoreMessageAndStartsNothing() {
+		val storage = startFleet()
+		prepared()
+		storage.enqueueFailure = IOException("Free at least 1300000000 bytes to save this fleet download. Your previous download is still available.")
+		onModel { model.fleet.startDownload() }
+		waitFor("the space message") { model.fleet.error != null }
+		assertEquals("Free at least 1300000000 bytes to save this fleet download. Your previous download is still available.", onModel { model.fleet.error })
+		assertFalse(onModel { model.fleet.isDownloading })
+		assertTrue(storage.enqueued.isEmpty())
+		assertNotNull("The prepared pack stays so the rider can retry after freeing space", onModel { model.fleet.availablePack })
+	}
+
+	@Test fun aFailedBackgroundDownloadShowsItsMessageAndOffersThePackAgain() {
+		val storage = startFleet()
+		val pack = prepared()
+		onModel { model.fleet.startDownload() }
+		waitFor("the download to be scheduled") { storage.state.value != null }
+		storage.move(FleetBackgroundDownload.Phase.FAILED, "Fleet download checksum failed. Please retry.")
+		waitFor("the failure") { model.fleet.error != null && !model.fleet.isDownloading }
+		assertEquals("Fleet download checksum failed. Please retry.", onModel { model.fleet.error })
+		assertEquals(pack, onModel { model.fleet.availablePack })
+		assertTrue(storage.acknowledged >= 1)
+	}
+
+	@Test fun aDownloadFoundAfterARelaunchIsShownAndAnInterruptedOneIsScheduledAgain() {
+		val pack = fixturePack()
+		val storage = FakeFleetStorage().apply { state.value = FleetBackgroundDownload(pack, "https://fixture.invalid/api/v1/", FleetBackgroundDownload.Phase.INTERRUPTED) }
+		startFleet(storage)
+		waitFor("the reattached download") { storage.resumes == 1 }
+		assertTrue(onModel { model.fleet.isDownloading })
+		// The same interruption is not rescheduled in a loop.
+		storage.state.value = storage.state.value!!.copy(transfer = FleetTransfer("Downloading fleet archive", 1, pack.archiveByteLength, null))
+		storage.move(FleetBackgroundDownload.Phase.INTERRUPTED)
+		Thread.sleep(300)
+		assertEquals(1, storage.resumes)
+	}
+
+	@Test fun aQueuedDownloadSaysItWaitsForTheNetwork() {
+		val storage = startFleet()
+		prepared()
+		onModel { model.fleet.startDownload() }
+		waitFor("the download to be scheduled") { storage.state.value != null }
+		storage.move(FleetBackgroundDownload.Phase.WAITING_FOR_NETWORK)
+		waitFor("the waiting label") { model.fleet.downloadLoad.detail == "Waiting for a network connection…" }
+		storage.move(FleetBackgroundDownload.Phase.RETRYING)
+		waitFor("the retry label") { model.fleet.downloadLoad.detail == "The connection dropped. The download will continue…" }
+		storage.move(FleetBackgroundDownload.Phase.QUEUED)
+		onModel { model.setNetworkConnected(false) }
+		waitFor("the offline waiting label") { model.fleet.downloadLoad.detail == "Waiting for a network connection…" }
+	}
+
+	/** From review: work can finish while enqueue is still returning; the persisted stream must stay authoritative. */
+	@Test fun completionBeforeEnqueueReturnsMustNotInventAnActiveDownload() {
+		val fake = FakeFleetStorage()
+		val queued = CompletableDeferred<Unit>()
+		val returned = CompletableDeferred<Unit>()
+		harness.fleet = object : FleetStorage by fake {
+			override suspend fun enqueueDownload(pack: FleetPackManifest, apiBase: String) {
+				fake.enqueueDownload(pack, apiBase)
+				queued.complete(Unit)
+				returned.await()
+			}
+		}
+		start()
+		activate()
+		val pack = prepared()
+		onModel { model.fleet.startDownload() }
+		runBlocking { withTimeout(10_000) { queued.await() } }
+		waitFor("the queued download") { model.fleet.background != null }
+		fake.finish()
+		waitFor("the completion while enqueue has not returned") { model.fleet.offlineManifest?.id == pack.id && model.fleet.background == null }
+		returned.complete(Unit)
+		// Drain the model's single thread after enqueue returns.
+		onModel { yield() }
+		onModel { yield() }
+		assertFalse("Completed work must not become permanently QUEUED", onModel { model.fleet.isDownloading })
+		assertNull(onModel { model.fleet.background })
+	}
+
+	/** From review: recovery belongs to one request, not to an archive id for the whole session. */
+	@Test fun aSecondInterruptedRequestForTheSamePackMustBeRescheduled() {
+		val pack = fixturePack()
+		val fake = FakeFleetStorage()
+		harness.fleet = fake
+		start()
+		harness.scope.launch { model.fleet.watchDownloads() }
+		fake.state.value = FleetBackgroundDownload(pack, model.endpoint, FleetBackgroundDownload.Phase.INTERRUPTED)
+		waitFor("the first recovery") { fake.resumes == 1 }
+		onModel { model.fleet.cancel() }
+		waitFor("the cancel") { fake.cancels == 1 && !model.fleet.isDownloading }
+		prepared(pack)
+		onModel { model.fleet.startDownload() }
+		waitFor("the second request") { fake.enqueued.size == 1 && model.fleet.background?.phase == FleetBackgroundDownload.Phase.QUEUED }
+		fake.move(FleetBackgroundDownload.Phase.INTERRUPTED)
+		waitFor("the second interruption") { model.fleet.background?.phase == FleetBackgroundDownload.Phase.INTERRUPTED }
+		waitFor("the second recovery") { fake.resumes == 2 }
+		assertEquals("A distinct download request needs its own recovery attempt", 2, fake.resumes)
 	}
 
 	@Test fun systemStatusReadsTheDeviceAndRecordsServerResponseTime() {

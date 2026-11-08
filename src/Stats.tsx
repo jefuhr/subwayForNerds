@@ -3,6 +3,7 @@ import { api, base } from './platform';
 import { getDeviceSettings } from './settings-store';
 import type { Stats as StatsData } from '../shared/analytics';
 import { themes } from './themes';
+import AppFooter from './AppFooter';
 import './stats.css';
 const labels: Record<string, string> = { favorite_add: 'Favorites added', favorite_remove: 'Favorites removed', direction: 'Direction filters', line: 'Line filters', reset: 'Filter resets', train_open: 'Train details opened', fleet_open: 'Fleet opens' };
 const dateTime = (n: number) => new Date(n).toLocaleString('en-US', { timeZone: 'America/New_York' });
@@ -46,6 +47,7 @@ export default function Stats() {
       <p className="fine-print">Collection started {dateTime(data.collectedSince)} · Last updated {dateTime(data.updatedAt)} (New York time). Refreshes every 60 seconds while visible.</p>
     </>}
     <p className="fine-print">First-party analytics use a random locally stored browser ID and retain one year of activity. We record station views and control actions, coarse device categories, and referring hostnames. We do not collect location, search text, full referrer URLs, raw IP addresses, or raw user-agent strings in analytics. Only aggregate totals are public. No historical backfill.</p>
+    <AppFooter />
   </main>;
 }
 function Breakdown({ title, rows }: { title: string; rows: { label: string; count: number }[] }) {

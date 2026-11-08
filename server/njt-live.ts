@@ -5,7 +5,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { parse } from 'csv-parse/sync';
 import type { Board, Departure, NjtState, SourceState, Station, StopPrediction, Train, VehiclePosition } from '../shared/types';
 import { NJT_LINES } from '../shared/njt';
-import { njtCatalog } from './njt';
+import { njtCatalog, njtG2StopAliases } from './njt';
 import { decode } from './decode';
 
 const BASE = 'https://pcsdata.njtransit.com/api/GTFSG2/';
@@ -14,6 +14,9 @@ const PREDICTIONS = `${PROVIDER}-predictions`, POSITIONS = `${PROVIDER}-position
 const STALE_AFTER = 60, POSITION_MAX_AGE = 300;
 const TOKEN_LIFETIME = 24 * 3600, AUTH_COOLDOWN = 3 * 3600;
 const ROUTES: Record<string, string> = { HBLR: 'NJT-HBLR', NLR: 'NJT-NLR', RvLN: 'NJT-RIVER' };
+/** Bus G2 light rail route IDs and the app routes they identify. */
+export const njtG2Routes: Readonly<Record<string, string>> = ROUTES;
+const lightRailRoute = (value: unknown): value is string => typeof value === 'string' && Object.hasOwn(ROUTES, value);
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 const epoch = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value < 100_000_000_000;
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 500;
@@ -39,15 +42,17 @@ const direction = (route: string, id: string, destination: string): StaticTrip['
 type StaticTrip = { id: string; routeId: string; route: string; destination: string; direction: 'NORTH' | 'SOUTH' | 'UNKNOWN' };
 type StaticStop = { id: string; code?: string; name: string; stationId: string; route: string };
 type StaticIdentity = { trips: Map<string, StaticTrip>; stops: Map<string, StaticStop>; routes: Set<string> };
+export type NjtStaticIdentity = StaticIdentity;
 type Detail = { train: Train; raw: unknown; source: { state: SourceState; header: unknown } };
 type Options = { cacheDir: string; credentials?: { username: string; password: string }; fetcher?: typeof fetch; onUpdate?: () => void };
 
 class NjtError extends Error {
 	constructor(message: string, readonly status?: number) { super(message); }
 }
-const safeError = (error: unknown) => error instanceof NjtError ? error.message : 'NJT request failed';
+/** Fixed diagnostic text only; never upstream bodies, URLs, credentials or tokens. */
+export const safeError = (error: unknown) => error instanceof NjtError ? error.message : 'NJT request failed';
 
-function parseStatic(bytes: Uint8Array): StaticIdentity {
+export function parseStatic(bytes: Uint8Array): StaticIdentity {
 	// The production bus archive includes >200 MB of stop times and shapes. Do not
 	// decompress them: scheduled times never supply predictions or movements.
 	const files = unzipSync(bytes, { filter: file => ['routes.txt', 'trips.txt', 'stops.txt'].includes(path.posix.basename(file.name)) });
@@ -72,8 +77,8 @@ function parseStatic(bytes: Uint8Array): StaticIdentity {
 		if (!text(row.stop_id)) throw new NjtError('Invalid NJT static stop identity');
 		const idMatch = stations.get(row.stop_id), codeMatch = stations.get(row.stop_code);
 		if (idMatch && codeMatch && idMatch.id !== codeMatch.id) continue;
-		const station = idMatch || codeMatch;
-		if (!station) continue; // No names, coordinate proximity, or public rail IDs.
+		const station = idMatch || codeMatch || stations.get(njtG2StopAliases.get(row.stop_id) ?? '');
+		if (!station) continue; // Verified IDs only: no names, coordinate proximity, or public rail IDs.
 		const route = station.routes[0];
 		if (!Object.entries(ROUTES).some(([id, product]) => product === route && routes.has(id))) continue;
 		if (stops.has(row.stop_id)) throw new NjtError('Invalid NJT static stop identity');
@@ -92,39 +97,212 @@ function restoredState(value: any, expected: SourceState, now: number): SourceSt
 	return { ...expected, timestamp: value.timestamp, fetchedAt: value.fetchedAt, error: value.error ? 'Cached NJT source unavailable' : null };
 }
 
-/** Official production G2 light rail identity, predictions and actual observations.
- * Scheduling is owned by TransitService; this class starts no internal timers.
- */
-export class NjtLiveService {
-	readonly enabled: boolean;
-	private readonly fetcher: typeof fetch;
-	private identity?: StaticIdentity;
-	private staticState = state(`${PROVIDER}-static`, 86400);
-	private predictionState = state(PREDICTIONS);
-	private positionState = state(POSITIONS);
-	private trains = new Map<string, { train: Train; raw: unknown }>();
-	private positions = new Map<string, VehiclePosition>();
-	private predictionHeader: unknown = null;
+/** Validates a persisted static identity (`njt-live-static.json`) before use. */
+export function identityFromCache(identity: any): StaticIdentity {
+	if (!record(identity) || !Array.isArray(identity.routes) || !identity.routes.length || !identity.routes.every((r: any) => text(r) && Object.hasOwn(ROUTES, r))
+		|| !Array.isArray(identity.trips) || !identity.trips.length || !Array.isArray(identity.stops) || !identity.stops.length) throw new NjtError('Invalid NJT static cache');
+	const trips = new Map<string, StaticTrip>(), stops = new Map<string, StaticStop>();
+	for (const trip of identity.trips) {
+		if (!record(trip) || !text(trip.id) || trips.has(trip.id) || !identity.routes.includes(trip.routeId)
+			|| ROUTES[trip.routeId] !== trip.route || !text(trip.destination) || !['NORTH', 'SOUTH', 'UNKNOWN'].includes(trip.direction)) throw new NjtError('Invalid NJT trip cache');
+		trips.set(trip.id, { id: trip.id, routeId: trip.routeId, route: trip.route, destination: trip.destination,
+			direction: trip.routeId === 'NLR' ? direction('NLR', '', trip.destination) : trip.direction });
+	}
+	for (const stop of identity.stops) {
+		const station = njtCatalog.find(s => s.id === stop?.stationId && s.routes.includes(stop.route));
+		if (!record(stop) || !text(stop.id) || stops.has(stop.id) || !text(stop.name) || !station
+			|| !station.parts.some(p => p.stationId === stop.id || p.stationId === stop.code || p.stationId === njtG2StopAliases.get(stop.id))) throw new NjtError('Invalid NJT stop cache');
+		stops.set(stop.id, { id: stop.id, ...(text(stop.code) ? { code: stop.code } : {}), name: stop.name, stationId: stop.stationId, route: stop.route });
+	}
+	return { trips, stops, routes: new Set(identity.routes) };
+}
+
+/** Validated full-dataset GTFS-RT feed; differential or future-dated feeds are rejected. */
+export function parseFeed(bytes: Uint8Array, fetchedAt: number): any {
+	let raw: any;
+	try { raw = decode(bytes); } catch { throw new NjtError('Invalid NJT realtime response'); }
+	if (!epoch(raw.header?.timestamp) || raw.header.timestamp > fetchedAt + 60 || !Array.isArray(raw.entity ?? [])
+		|| raw.header.incrementality === 'DIFFERENTIAL') throw new NjtError('Invalid NJT realtime source timestamp or dataset');
+	return raw;
+}
+
+export function stopFor(identity: StaticIdentity | undefined, id: unknown, route: string): StaticStop | undefined {
+	if (!identity || !text(id)) return;
+	const exact = identity.stops.get(id);
+	if (exact?.route === route) return exact;
+	const codes = [...identity.stops.values()].filter(s => s.code === id && s.route === route);
+	// A product stop_code can name multiple platforms only if they identify the same station.
+	if (codes.length && codes.every(s => s.stationId === codes[0].stationId)) return codes[0];
+}
+
+export type NjtTripUpdateDrop = 'unknownTrip' | 'routeMismatch' | 'canceled' | 'invalidTimestamp' | 'noPredictedStops';
+export type NjtStopDrop = 'noData' | 'skipped' | 'unmappedStop' | 'noTime' | 'past';
+/** Why one trip-update feed produced the trains it did. Each trip_update entity
+ * counts once: as accepted or under the first entity check it fails, in the
+ * order unknownTrip, canceled, routeMismatch, invalidTimestamp, noPredictedStops.
+ * Stop counts cover the stop_time_updates of entities that passed every entity
+ * check, each under its first failing check (noData, skipped, unmappedStop,
+ * noTime, past) or as predictedStops. See docs/njt.md. */
+export type NjtTripUpdateCounts = {
+	entities: number; tripUpdates: number; accepted: number;
+	unknownTrip: number; unknownLightRailTrip: number; routeMismatch: number; canceled: number; invalidTimestamp: number; noPredictedStops: number;
+	stopUpdates: number; predictedStops: number; noData: number; skipped: number; unmappedStop: number; noTime: number; past: number;
+};
+export const tripUpdateCounts = (): NjtTripUpdateCounts => ({
+	entities: 0, tripUpdates: 0, accepted: 0, unknownTrip: 0, unknownLightRailTrip: 0, routeMismatch: 0, canceled: 0, invalidTimestamp: 0,
+	noPredictedStops: 0, stopUpdates: 0, predictedStops: 0, noData: 0, skipped: 0, unmappedStop: 0, noTime: 0, past: 0,
+});
+export type NjtTripUpdateAssessment = {
+	/** The static route of a known trip, otherwise a declared light rail route_id. */
+	routeId?: string;
+	known: boolean;
+	drop?: NjtTripUpdateDrop;
+	/** Present once the trip passed its identity and timestamp checks. */
+	key?: string;
+	timestamp?: number;
+	/** One entry per examined stop_time_update, in feed order. */
+	stops: { drop?: NjtStopDrop; stationId?: string }[];
+	train?: Train;
+};
+
+/** The one prediction join shared by the service and the capture diagnostics.
+ * Returns undefined for entities without a trip_update. */
+export function assessTripUpdate(identity: StaticIdentity, entity: any, feedTimestamp: unknown, fetchedAt: number): NjtTripUpdateAssessment | undefined {
+	const update = entity?.trip_update;
+	if (!record(update)) return;
+	const trip: Record<string, any> & { trip_id: string } = record(update.trip) ? update.trip as any : { trip_id: '' }, known = identity.trips.get(trip.trip_id);
+	const result: NjtTripUpdateAssessment = { routeId: known?.routeId ?? (lightRailRoute(trip.route_id) ? trip.route_id : undefined), known: !!known, stops: [] };
+	if (!known) return { ...result, drop: 'unknownTrip' };
+	if (entity.is_deleted || ['CANCELED', 'DELETED'].includes(trip.schedule_relationship)) return { ...result, drop: 'canceled' };
+	if (trip.route_id && trip.route_id !== known.routeId) return { ...result, drop: 'routeMismatch' };
+	const timestamp = update.timestamp ?? feedTimestamp;
+	if (!epoch(timestamp) || timestamp > fetchedAt + 60) return { ...result, drop: 'invalidTimestamp' };
+	result.key = keyFor(trip);
+	result.timestamp = timestamp;
+	const predictions: StopPrediction[] = [];
+	for (const stop of update.stop_time_update ?? []) {
+		if (stop?.schedule_relationship === 'NO_DATA' || stop?.schedule_relationship === 'SKIPPED') {
+			result.stops.push({ drop: stop.schedule_relationship === 'NO_DATA' ? 'noData' : 'skipped' });
+			continue;
+		}
+		const mapped = stopFor(identity, stop?.stop_id, known.route);
+		if (!mapped) { result.stops.push({ drop: 'unmappedStop' }); continue; }
+		const arrival = epoch(stop.arrival?.time) ? stop.arrival.time : null;
+		const departure = epoch(stop.departure?.time) ? stop.departure.time : null;
+		if (arrival == null && departure == null) { result.stops.push({ drop: 'noTime', stationId: mapped.stationId }); continue; }
+		if ((departure ?? arrival)! <= fetchedAt) { result.stops.push({ drop: 'past', stationId: mapped.stationId }); continue; }
+		result.stops.push({ stationId: mapped.stationId });
+		const sequence = Number.isSafeInteger(stop.stop_sequence) && stop.stop_sequence > 0 ? stop.stop_sequence : undefined;
+		predictions.push({ id: stop.stop_id, stationId: mapped.stationId, name: mapped.name,
+			arrival, departure, ...(sequence != null ? { sequence } : {}),
+			...(stop.schedule_relationship ? { relationship: stop.schedule_relationship } : {}) });
+	}
+	if (!predictions.length) return { ...result, drop: 'noPredictedStops' };
+	predictions.sort((a, b) => (a.sequence ?? Infinity) - (b.sequence ?? Infinity) || (a.departure ?? a.arrival!) - (b.departure ?? b.arrival!));
+	result.train = { key: result.key, feed: PREDICTIONS, tripId: known.id, route: known.route,
+		destination: known.destination, direction: known.direction, timestamp, staleAfter: STALE_AFTER,
+		stops: predictions, alerts: [], ...(serviceDate(trip.start_date) ? { serviceDate: trip.start_date } : {}),
+		...(startTime(trip.start_time) ? { startTime: trip.start_time } : {}) };
+	return result;
+}
+
+export function countTripUpdate(counts: NjtTripUpdateCounts, assessment: NjtTripUpdateAssessment | undefined) {
+	counts.entities++;
+	if (!assessment) return;
+	counts.tripUpdates++;
+	counts[assessment.drop ?? 'accepted']++;
+	if (assessment.drop === 'unknownTrip' && assessment.routeId) counts.unknownLightRailTrip++;
+	for (const stop of assessment.stops) {
+		counts.stopUpdates++;
+		counts[stop.drop ?? 'predictedStops']++;
+	}
+}
+
+/** How the service accepts one trip-update feed against the trains it retains.
+ * Every entity is assessed and counted; `rejection` is the first reason the
+ * service refuses to commit the whole feed (it then keeps its previous snapshot). */
+export function acceptTripUpdates(identity: StaticIdentity, raw: any, fetchedAt: number, retained: ReadonlyMap<string, { train: Train }>,
+	visit?: (entity: any, assessment: NjtTripUpdateAssessment | undefined) => void) {
+	const trains = new Map<string, { train: Train; raw: unknown }>(), counts = tripUpdateCounts();
+	let rejection: string | null = null;
+	for (const entity of raw?.entity ?? []) {
+		const result = assessTripUpdate(identity, entity, raw?.header?.timestamp, fetchedAt);
+		countTripUpdate(counts, result);
+		visit?.(entity, result);
+		if (result?.drop === 'invalidTimestamp') { rejection ??= 'Invalid NJT prediction timestamp'; continue; }
+		if (!result?.key) continue;
+		const previous = trains.get(result.key) ?? retained.get(result.key);
+		if (previous && result.timestamp! < previous.train.timestamp) { rejection ??= 'NJT trip prediction timestamp regressed'; continue; }
+		if (result.train) trains.set(result.key, { train: result.train, raw: entity.trip_update });
+	}
+	return { trains, counts, rejection };
+}
+
+export type NjtPositionDrop = 'deleted' | 'notLightRail' | 'routeMismatch' | 'invalidVehicle' | 'invalidTimestamp' | 'invalidCoordinates';
+/** Why one vehicle-position feed changed the retained observations. Each vehicle
+ * entity counts once: accepted (a newer latest observation), notNewer (valid but
+ * not newer than the retained one), or under its first failing check in the
+ * order deleted, notLightRail, routeMismatch, invalidVehicle, invalidTimestamp,
+ * invalidCoordinates. */
+export type NjtPositionCounts = {
+	entities: number; vehicles: number; accepted: number; notNewer: number; deleted: number; notLightRail: number;
+	routeMismatch: number; invalidVehicle: number; invalidTimestamp: number; invalidCoordinates: number;
+};
+export const positionCounts = (): NjtPositionCounts => ({
+	entities: 0, vehicles: 0, accepted: 0, notNewer: 0, deleted: 0, notLightRail: 0, routeMismatch: 0, invalidVehicle: 0, invalidTimestamp: 0, invalidCoordinates: 0,
+});
+export type NjtPositionAssessment = { routeId?: string; known: boolean; drop?: NjtPositionDrop; position?: VehiclePosition };
+
+/** The one position join shared by the service, its cache restore and the capture diagnostics. */
+export function assessPosition(identity: StaticIdentity, value: any, fetchedAt: number): NjtPositionAssessment {
+	if (!record(value)) return { known: false, drop: 'invalidVehicle' };
+	const trip = record(value.trip) ? value.trip : {}, known = identity.trips.get(trip.trip_id);
+	const routeId = known?.routeId ?? trip.route_id;
+	if (!lightRailRoute(routeId) || !identity.routes.has(routeId)) return { known: !!known, drop: 'notLightRail' };
+	const result = { routeId, known: !!known }, route = ROUTES[routeId];
+	if (known && trip.route_id && trip.route_id !== known.routeId) return { ...result, drop: 'routeMismatch' };
+	const vehicleId = value.vehicle?.id;
+	if (!text(vehicleId)) return { ...result, drop: 'invalidVehicle' };
+	if (!epoch(value.timestamp) || value.timestamp > fetchedAt + 60) return { ...result, drop: 'invalidTimestamp' };
+	const lat = value.position?.latitude, lon = value.position?.longitude;
+	if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)
+		|| lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat === 0 && lon === 0)) return { ...result, drop: 'invalidCoordinates' };
+	const stop = stopFor(identity, value.stop_id, route);
+	return { ...result, position: { id: vehicleKey(route, vehicleId), provider: PROVIDER, vehicleId, route, lat, lon,
+		timestamp: value.timestamp, fetchedAt, ...(text(trip.trip_id) ? { tripId: trip.trip_id } : {}),
+		...(serviceDate(trip.start_date) ? { serviceDate: trip.start_date } : {}),
+		...(startTime(trip.start_time) ? { startTime: trip.start_time } : {}),
+		...(stop ? { stopId: stop.id, stopName: stop.name } : {}),
+		...(['STOPPED_AT', 'IN_TRANSIT_TO', 'INCOMING_AT'].includes(value.current_status) ? { status: value.current_status } : {}) } };
+}
+
+/** Returns undefined for entities without a vehicle. */
+export function assessVehicleEntity(identity: StaticIdentity, entity: any, fetchedAt: number): NjtPositionAssessment | undefined {
+	if (!record(entity?.vehicle)) return;
+	return entity.is_deleted ? { known: false, drop: 'deleted' } : assessPosition(identity, entity.vehicle, fetchedAt);
+}
+
+/** Counts one entity and retains its observation when it is newer. Repeated
+ * observations must preserve source age, fetchedAt and trip identity. */
+export function applyPosition(counts: NjtPositionCounts, assessment: NjtPositionAssessment | undefined, retained: Map<string, VehiclePosition>) {
+	counts.entities++;
+	if (!assessment) return;
+	counts.vehicles++;
+	if (!assessment.position) { counts[assessment.drop ?? 'invalidVehicle']++; return; }
+	const position = assessment.position, previous = retained.get(position.id);
+	if (previous && position.timestamp <= previous.timestamp) { counts.notNewer++; return; }
+	retained.set(position.id, position);
+	counts.accepted++;
+}
+
+/** Bus G2 client that reuses one token and never surfaces upstream text. */
+export class NjtClient {
 	private token?: { value: string; expiresAt: number };
 	private authNotBefore = 0;
 	private authenticating?: Promise<string>;
-	private pending = new Map<string, Promise<void>>();
-	private cacheErrors = new Map<string, string>();
 
-	constructor(private readonly options: Options) {
-		this.enabled = !!options.credentials?.username && !!options.credentials?.password;
-		this.fetcher = options.fetcher ?? fetch;
-	}
+	constructor(private readonly credentials: { username: string; password: string }, private readonly fetcher: typeof fetch = fetch) {}
 
-	private changed() { this.options.onUpdate?.(); }
-	private get cacheError() { return this.cacheErrors.size ? [...this.cacheErrors.values()].join('; ') : null; }
-	private single(name: string, work: () => Promise<void>): Promise<void> {
-		const existing = this.pending.get(name);
-		if (existing) return existing;
-		const result = work().finally(() => { this.pending.delete(name); });
-		this.pending.set(name, result);
-		return result;
-	}
 	private async post(method: string, fields: Record<string, string>): Promise<Response> {
 		const body = new FormData();
 		for (const [key, value] of Object.entries(fields)) body.set(key, value);
@@ -145,7 +323,7 @@ export class NjtLiveService {
 		if (now < this.authNotBefore) return Promise.reject(new NjtError('NJT authentication cooldown'));
 		this.authNotBefore = now + AUTH_COOLDOWN; // At most eight mint attempts/day per process.
 		this.authenticating = (async () => {
-			const response = await this.post('authenticateUser', this.options.credentials!);
+			const response = await this.post('authenticateUser', this.credentials);
 			let auth: any;
 			try { auth = await response.json(); } catch { throw new NjtError('Invalid NJT authentication response'); }
 			if (auth?.Authenticated !== 'True' || !text(auth.UserToken) || !auth.UserToken.trim()) throw new NjtError('NJT authentication failed');
@@ -154,7 +332,7 @@ export class NjtLiveService {
 		})().finally(() => { this.authenticating = undefined; });
 		return this.authenticating;
 	}
-	private async request(method: string): Promise<Uint8Array> {
+	async request(method: string): Promise<Uint8Array> {
 		let token = await this.authenticate();
 		try {
 			let response: Response;
@@ -172,21 +350,42 @@ export class NjtLiveService {
 			throw new NjtError('NJT response could not be read');
 		}
 	}
-	private feed(bytes: Uint8Array, fetchedAt: number): any {
-		let raw: any;
-		try { raw = decode(bytes); } catch { throw new NjtError('Invalid NJT realtime response'); }
-		if (!epoch(raw.header?.timestamp) || raw.header.timestamp > fetchedAt + 60 || !Array.isArray(raw.entity ?? [])
-			|| raw.header.incrementality === 'DIFFERENTIAL') throw new NjtError('Invalid NJT realtime source timestamp or dataset');
-		return raw;
+}
+
+/** Official production G2 light rail identity, predictions and actual observations.
+ * Scheduling is owned by TransitService; this class starts no internal timers.
+ */
+export class NjtLiveService {
+	readonly enabled: boolean;
+	private readonly client?: NjtClient;
+	private identity?: StaticIdentity;
+	private staticState = state(`${PROVIDER}-static`, 86400);
+	private predictionState = state(PREDICTIONS);
+	private positionState = state(POSITIONS);
+	private trains = new Map<string, { train: Train; raw: unknown }>();
+	private positions = new Map<string, VehiclePosition>();
+	private predictionHeader: unknown = null;
+	private predictionCounts: NjtTripUpdateCounts | null = null;
+	private positionCounts: NjtPositionCounts | null = null;
+	private pending = new Map<string, Promise<void>>();
+	private cacheErrors = new Map<string, string>();
+
+	constructor(private readonly options: Options) {
+		this.enabled = !!options.credentials?.username && !!options.credentials?.password;
+		if (this.enabled) this.client = new NjtClient(options.credentials!, options.fetcher ?? fetch);
 	}
-	private stop(id: unknown, route: string): StaticStop | undefined {
-		if (!text(id)) return;
-		const exact = this.identity?.stops.get(id);
-		if (exact?.route === route) return exact;
-		const codes = [...(this.identity?.stops.values() ?? [])].filter(s => s.code === id && s.route === route);
-		// A product stop_code can name multiple platforms only if they identify the same station.
-		if (codes.length && codes.every(s => s.stationId === codes[0].stationId)) return codes[0];
+
+	private changed() { this.options.onUpdate?.(); }
+	private get cacheError() { return this.cacheErrors.size ? [...this.cacheErrors.values()].join('; ') : null; }
+	private single(name: string, work: () => Promise<void>): Promise<void> {
+		const existing = this.pending.get(name);
+		if (existing) return existing;
+		const result = work().finally(() => { this.pending.delete(name); });
+		this.pending.set(name, result);
+		return result;
 	}
+	private request(method: string): Promise<Uint8Array> { return this.client!.request(method); }
+	private stop(id: unknown, route: string): StaticStop | undefined { return stopFor(this.identity, id, route); }
 
 	refreshStatic(): Promise<void> {
 		if (!this.enabled) return Promise.resolve();
@@ -211,39 +410,12 @@ export class NjtLiveService {
 		return this.single('predictions', async () => {
 			try {
 				if (!this.identity) throw new NjtError('NJT static identity unavailable');
-				const bytes = await this.request('getTripUpdates'), fetchedAt = nowSeconds(), raw = this.feed(bytes, fetchedAt);
+				const bytes = await this.request('getTripUpdates'), fetchedAt = nowSeconds(), raw = parseFeed(bytes, fetchedAt);
 				if (this.predictionState.timestamp != null && raw.header.timestamp < this.predictionState.timestamp) throw new NjtError('NJT prediction source timestamp regressed');
-				const trains = new Map<string, { train: Train; raw: unknown }>();
-				for (const entity of raw.entity ?? []) {
-					const update = entity.trip_update, trip = update?.trip, known = this.identity.trips.get(trip?.trip_id);
-					if (!known || entity.is_deleted || ['CANCELED', 'DELETED'].includes(trip.schedule_relationship)
-						|| (trip.route_id && trip.route_id !== known.routeId)) continue;
-					const timestamp = update.timestamp ?? raw.header.timestamp;
-					if (!epoch(timestamp) || timestamp > fetchedAt + 60) throw new NjtError('Invalid NJT prediction timestamp');
-					const previous = trains.get(keyFor(trip)) ?? this.trains.get(keyFor(trip));
-					if (previous && timestamp < previous.train.timestamp) throw new NjtError('NJT trip prediction timestamp regressed');
-					const predictions: StopPrediction[] = [];
-					for (const stop of update.stop_time_update ?? []) {
-						if (['NO_DATA', 'SKIPPED'].includes(stop.schedule_relationship)) continue;
-						const mapped = this.stop(stop.stop_id, known.route);
-						if (!mapped) continue;
-						const arrival = epoch(stop.arrival?.time) ? stop.arrival.time : null;
-						const departure = epoch(stop.departure?.time) ? stop.departure.time : null;
-						if ((departure ?? arrival ?? 0) <= fetchedAt) continue;
-						const sequence = Number.isSafeInteger(stop.stop_sequence) && stop.stop_sequence > 0 ? stop.stop_sequence : undefined;
-						predictions.push({ id: stop.stop_id, stationId: mapped.stationId, name: mapped.name,
-							arrival, departure, ...(sequence != null ? { sequence } : {}),
-							...(stop.schedule_relationship ? { relationship: stop.schedule_relationship } : {}) });
-					}
-					if (!predictions.length) continue;
-					predictions.sort((a, b) => (a.sequence ?? Infinity) - (b.sequence ?? Infinity) || (a.departure ?? a.arrival!) - (b.departure ?? b.arrival!));
-					const train: Train = { key: keyFor(trip), feed: PREDICTIONS, tripId: known.id, route: known.route,
-						destination: known.destination, direction: known.direction, timestamp, staleAfter: STALE_AFTER,
-						stops: predictions, alerts: [], ...(serviceDate(trip.start_date) ? { serviceDate: trip.start_date } : {}),
-						...(startTime(trip.start_time) ? { startTime: trip.start_time } : {}) };
-					trains.set(train.key, { train, raw: update });
-				}
+				const { trains, counts, rejection } = acceptTripUpdates(this.identity, raw, fetchedAt, this.trains);
+				if (rejection) throw new NjtError(rejection);
 				this.trains = trains;
+				this.predictionCounts = counts;
 				this.predictionHeader = raw.header;
 				this.predictionState = { ...this.predictionState, timestamp: raw.header.timestamp, fetchedAt, error: null };
 				await this.save('predictions', { state: this.predictionState, trains: [...trains.values()].map(t => t.train) });
@@ -257,38 +429,18 @@ export class NjtLiveService {
 	}
 
 	private position(value: any, fetchedAt: number): VehiclePosition | undefined {
-		if (!this.identity || !record(value)) return;
-		const trip = value.trip ?? {}, known = this.identity.trips.get(trip.trip_id);
-		const routeId = known?.routeId ?? trip.route_id, route = ROUTES[routeId];
-		if (!route || !this.identity.routes.has(routeId) || (known && trip.route_id && trip.route_id !== known.routeId)) return;
-		const vehicleId = value.vehicle?.id;
-		if (!text(vehicleId) || !epoch(value.timestamp) || value.timestamp > fetchedAt + 60) return;
-		const lat = value.position?.latitude, lon = value.position?.longitude;
-		if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)
-			|| lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat === 0 && lon === 0)) return;
-		const stop = this.stop(value.stop_id, route);
-		return { id: vehicleKey(route, vehicleId), provider: PROVIDER, vehicleId, route, lat, lon,
-			timestamp: value.timestamp, fetchedAt, ...(text(trip.trip_id) ? { tripId: trip.trip_id } : {}),
-			...(serviceDate(trip.start_date) ? { serviceDate: trip.start_date } : {}),
-			...(startTime(trip.start_time) ? { startTime: trip.start_time } : {}),
-			...(stop ? { stopId: stop.id, stopName: stop.name } : {}),
-			...(['STOPPED_AT', 'IN_TRANSIT_TO', 'INCOMING_AT'].includes(value.current_status) ? { status: value.current_status } : {}) };
+		return this.identity ? assessPosition(this.identity, value, fetchedAt).position : undefined;
 	}
 	refreshPositions(): Promise<void> {
 		if (!this.enabled) return Promise.resolve();
 		return this.single('positions', async () => {
 			try {
 				if (!this.identity) throw new NjtError('NJT static identity unavailable');
-				const bytes = await this.request('getVehiclePositions'), fetchedAt = nowSeconds(), raw = this.feed(bytes, fetchedAt);
+				const bytes = await this.request('getVehiclePositions'), fetchedAt = nowSeconds(), raw = parseFeed(bytes, fetchedAt);
 				if (this.positionState.timestamp != null && raw.header.timestamp < this.positionState.timestamp) throw new NjtError('NJT position source timestamp regressed');
-				for (const entity of raw.entity ?? []) {
-					if (entity.is_deleted) continue;
-					const position = this.position(entity.vehicle, fetchedAt);
-					if (!position) continue;
-					const previous = this.positions.get(position.id);
-					// Repeated observations must preserve source age, fetchedAt and trip identity.
-					if (!previous || position.timestamp > previous.timestamp) this.positions.set(position.id, position);
-				}
+				const counts = positionCounts();
+				for (const entity of raw.entity ?? []) applyPosition(counts, assessVehicleEntity(this.identity, entity, fetchedAt), this.positions);
+				this.positionCounts = counts;
 				this.positionState = { ...this.positionState, timestamp: raw.header.timestamp, fetchedAt, error: null };
 				await this.save('positions', { state: this.positionState, positions: [...this.positions.values()] });
 			} catch (error) {
@@ -353,7 +505,9 @@ export class NjtLiveService {
 		const age = (s: SourceState) => s.timestamp == null ? null : Math.max(0, now - s.timestamp);
 		return { ...this.njtState(), static: { ...this.staticState },
 			ages: { static: age(this.staticState), predictions: age(this.predictionState), positions: age(this.positionState) },
-			counts: { trips: this.identity?.trips.size ?? 0, trains: this.trains.size, positions: this.positions.size, currentPositions: this.currentPositions(now).length } };
+			counts: { trips: this.identity?.trips.size ?? 0, trains: this.trains.size, positions: this.positions.size, currentPositions: this.currentPositions(now).length,
+				// Per-reason counts for the latest feeds this process accepted; null until then.
+				predictionFeed: this.predictionCounts && { ...this.predictionCounts }, positionFeed: this.positionCounts && { ...this.positionCounts } } };
 	}
 
 	private async save(kind: string, value: object): Promise<void> {
@@ -384,22 +538,7 @@ export class NjtLiveService {
 			const now = nowSeconds(), identity = await this.load('static');
 			if (identity) try {
 				const source = restoredState(identity.state, this.staticState, now);
-				if (!Array.isArray(identity.routes) || !identity.routes.length || !identity.routes.every((r: any) => text(r) && Object.hasOwn(ROUTES, r))
-					|| !Array.isArray(identity.trips) || !identity.trips.length || !Array.isArray(identity.stops) || !identity.stops.length) throw new NjtError('Invalid NJT static cache');
-				const trips = new Map<string, StaticTrip>(), stops = new Map<string, StaticStop>();
-				for (const trip of identity.trips) {
-					if (!record(trip) || !text(trip.id) || trips.has(trip.id) || !identity.routes.includes(trip.routeId)
-						|| ROUTES[trip.routeId] !== trip.route || !text(trip.destination) || !['NORTH', 'SOUTH', 'UNKNOWN'].includes(trip.direction)) throw new NjtError('Invalid NJT trip cache');
-					trips.set(trip.id, { id: trip.id, routeId: trip.routeId, route: trip.route, destination: trip.destination,
-						direction: trip.routeId === 'NLR' ? direction('NLR', '', trip.destination) : trip.direction });
-				}
-				for (const stop of identity.stops) {
-					const station = njtCatalog.find(s => s.id === stop.stationId && s.routes.includes(stop.route));
-					if (!record(stop) || !text(stop.id) || stops.has(stop.id) || !text(stop.name) || !station
-						|| !station.parts.some(p => p.stationId === stop.id || p.stationId === stop.code)) throw new NjtError('Invalid NJT stop cache');
-					stops.set(stop.id, { id: stop.id, ...(text(stop.code) ? { code: stop.code } : {}), name: stop.name, stationId: stop.stationId, route: stop.route });
-				}
-				this.identity = { trips, stops, routes: new Set(identity.routes) };
+				this.identity = identityFromCache(identity);
 				this.staticState = source;
 				this.cacheErrors.delete('static');
 			} catch { this.cacheErrors.set('static', 'NJT static cache could not be restored'); }

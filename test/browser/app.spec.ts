@@ -102,7 +102,7 @@ test('search, favorite, restore, direction filters, and theme persistence', asyn
   await expect(page.getByRole('button', { name: 'Northbound', exact: true })).toHaveAttribute('aria-pressed', 'true');
   const themeButton = page.locator('.theme-trigger:visible, button[aria-label="Choose theme"]:visible');
   await themeButton.click();
-  await page.getByRole('button', { name: /Hello Kitty/ }).click();
+  await page.getByRole('button', { name: /Strawberry Milk/ }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'hello-kitty');
   await page.getByRole('button', { name: 'Close panel' }).click();
   await page.goto('./');

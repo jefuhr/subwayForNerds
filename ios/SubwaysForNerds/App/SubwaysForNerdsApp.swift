@@ -2,6 +2,8 @@ import SwiftUI
 
 @main @MainActor
 struct SubwaysForNerdsApp: App {
+	/// Receives background URL session events for fleet downloads.
+	@UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 	@State private var app = AppModel()
 	@State private var account = AccountModel()
 	@State private var trackMap = TrackMapStore()
@@ -18,7 +20,7 @@ struct AppRootView: View {
 	var body: some View {
 		@Bindable var app = app
 		TabView(selection: $app.selectedTab) {
-			Tab("Board", systemImage: "tram.fill", value: 0) { BoardSplitView().id(app.stationID) }
+			Tab("Board", systemImage: "tram.fill", value: 0) { BoardSplitView().id(app.boardStackID) }
 			// Tags are stable integers; the map sits between Board and Fleet but takes the next free tag.
 			Tab("Map", systemImage: "map", value: 3) { TrackMapScreen() }
 			Tab("Fleet", systemImage: "train.side.front.car", value: 1) { FleetSplitView() }

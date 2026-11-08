@@ -13,6 +13,20 @@ class AppThemeTest {
 		)
 	}
 
+	@Test fun renamedThemesKeepTheirSavedIdsAndOriginalNames() {
+		assertEquals(
+			listOf("Subway console", "NYC Ferry", "Night", "Strawberry Milk", "Cloud Nine", "Custard", "Plum Punk", "Millennium", "Hacker", "Diner"),
+			AppTheme.all.map { it.name },
+		)
+		assertEquals("Strawberry Milk", AppTheme.forId("hello-kitty").name)
+		assertEquals("Diner", AppTheme.forId("burger-king").name)
+		val marks = Regex("kitty|sanrio|cinnamoroll|pompompurin|kuromi|windows|microsoft|\\bxp\\b|burger|have it your way|beret", RegexOption.IGNORE_CASE)
+		for (theme in AppTheme.all) {
+			assertTrue(theme.id + " name", !marks.containsMatchIn(theme.name))
+			assertTrue(theme.id + " note", !marks.containsMatchIn(theme.note))
+		}
+	}
+
 	@Test fun unknownThemeIdsDisplayTheDefaultPalette() {
 		assertEquals("subway", AppTheme.forId("future-theme").id)
 		assertEquals("subway", AppTheme.forId(null).id)
@@ -26,6 +40,8 @@ class AppThemeTest {
 			assertContrast(theme.id + " ink on card", palette.ink, palette.card, 7.0)
 			assertContrast(theme.id + " muted on card", palette.muted, palette.card, 4.5)
 			assertContrast(theme.id + " muted on background", palette.muted, palette.background, 4.5)
+			// Dialogs draw on surfaceContainerHigh (raised); their secondary text and the app footer use muted.
+			assertContrast(theme.id + " muted on raised", palette.muted, palette.raised, 4.5)
 			assertContrast(theme.id + " action on card", palette.action, palette.card, 4.5)
 			assertContrast(theme.id + " action on background", palette.action, palette.background, 4.5)
 			assertContrast(theme.id + " text on accent", palette.onAccent, palette.accent, 4.5)

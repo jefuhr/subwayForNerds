@@ -12,7 +12,7 @@ struct SettingsView: View {
 		List {
 			Section {
 				HStack(spacing: 12) {
-					Image("Kitty").resizable().scaledToFit().frame(width: 44, height: 44).accessibilityHidden(true)
+					Image("BrandMark").resizable().scaledToFit().frame(width: 44, height: 44).accessibilityHidden(true)
 					Text("subways for nerds.").font(.headline)
 				}
 				.listRowInsets(.vertical, 8)
@@ -108,6 +108,7 @@ struct SettingsView: View {
 				}
 				.font(.subheadline).actionStyle()
 			} header: { ListHeader("About") }
+			AppFooterSection()
 		}.themedList().navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
 			.task { endpoint = app.endpoint; await app.loadFleetPackFacets() }
 	}
@@ -188,8 +189,14 @@ struct SettingsView: View {
 			if app.isDownloading {
 				if app.isPreparingFleetPack {
 					LoadingBar(title: "Preparing fleet pack", progress: app.fleetPackLoad).accessibilityIdentifier("preparingFleetPack")
+				} else if let notice = app.fleetDownloadNotice {
+					Notice(text: notice).accessibilityIdentifier("fleetDownloadPaused")
+					Button("Resume download") { app.resumeDownload() }
+						.actionStyle().accessibilityIdentifier("resumeFleetDownload")
 				} else {
 					LoadingBar(title: "Downloading fleet pack", progress: app.fleetDownloadLoad).accessibilityIdentifier("fleetDownloadProgress")
+					Text("You can leave the app; the download continues.")
+						.font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("fleetDownloadContinues")
 				}
 				Button(app.isPreparingFleetPack ? "Cancel preparation" : "Cancel download", role: .cancel) { app.cancelDownload() }
 					.actionStyle().accessibilityIdentifier("cancelFleetDownload")
@@ -262,6 +269,7 @@ private struct FleetPackSelectionView: View {
 			} header: { ListHeader("Estimated home yards") }
 			if let error = app.fleetPackFacetsError { Section { Notice(text: error) } }
 			Section { Button("Reload car types and yards") { Task { await app.loadFleetPackFacets() } }.actionStyle().disabled(!app.connected) }
+			AppFooterSection()
 		}
 		.themedList().navigationTitle("Fleet download scope").navigationBarTitleDisplayMode(.inline)
 		.disabled(app.isDownloading)
@@ -313,6 +321,7 @@ struct StationSelectionSettingsView: View {
 			if !widget || !app.widgetPreferences.stationSelection.followApp {
 				StationSelectionControls(selection: selection, unit: app.units.distance, identifier: widget ? "widget" : "app", editingRadius: $editingRadius)
 			}
+			AppFooterSection()
 		}.themedList().navigationTitle(widget ? "Widget station" : "Station selection").navigationBarTitleDisplayMode(.inline)
 		.toolbar { ToolbarItemGroup(placement: .keyboard) {
 			Spacer()
@@ -415,6 +424,7 @@ struct FavoriteTrainsSettingsView: View {
 				}
 				if app.trainFavorites.consists.isEmpty { Text("Star a whole consist in train or fleet details.").foregroundStyle(.secondary) }
 			} header: { ListHeader("Consists") }
+			AppFooterSection()
 		}.themedList().navigationTitle("Favorite trains").navigationBarTitleDisplayMode(.inline)
 	}
 }

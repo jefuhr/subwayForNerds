@@ -22,6 +22,14 @@ enum SnapshotFiles {
 		return resume.data
 	}
 
+	/// True only when a read failed because the file does not exist, never for permission or I/O errors.
+	static func isMissing(_ error: any Error) -> Bool {
+		let error = error as NSError
+		if error.domain == NSCocoaErrorDomain, [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code) { return true }
+		if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOENT) { return true }
+		return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isMissing) ?? false
+	}
+
 	static func databaseName(for fileName: String) -> String? {
 		if fileName.hasSuffix(".sqlite") { return fileName }
 		for suffix in ["-journal", "-wal", "-shm"] where fileName.hasSuffix(".sqlite" + suffix) {

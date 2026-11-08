@@ -30,6 +30,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Actual receiver PendingResult ownership, with WorkManager's operation executor held on purpose. */
+@RequiresDedicatedAvd("sfn-android31-native")
 @RunWith(AndroidJUnit4::class)
 class WidgetReceiverLifetimeTest {
 	private val instrumentation = InstrumentationRegistry.getInstrumentation()

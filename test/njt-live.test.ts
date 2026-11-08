@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import protobuf from 'protobufjs';
 import { zipSync, strToU8 } from 'fflate';
-import { NjtLiveService } from '../server/njt-live';
+import { NjtLiveService, positionCounts, tripUpdateCounts } from '../server/njt-live';
 import { njtCatalog } from '../server/njt';
 import { decode } from '../server/decode';
+import { capturedIdentity, capturedTrips, liveUpdate } from './njt-g2-fixture';
 
 const now = 1_791_777_440;
 const credentials = { username: 'username-secret', password: 'password-secret' };
@@ -483,6 +484,15 @@ async function verifyCaptured(t: TestContext, captured: Buffer[]) {
 	assert.ok(capturedUpdates.every((e: any) => e.trip_update.stop_time_update.every((s: any) => s.schedule_relationship === 'NO_DATA')));
 	const raw = decode(responses.getVehiclePositions as Uint8Array);
 	assert.equal(raw.entity.filter((e: any) => e.vehicle?.trip?.route_id === 'RvLN').length, 2);
+	// Every light rail trip update is explained by NO_DATA rather than a join failure.
+	const counts = service.health(now).counts;
+	assert.equal(counts.predictionFeed?.accepted, 0);
+	assert.equal(counts.predictionFeed?.tripUpdates! - counts.predictionFeed?.unknownTrip!, capturedUpdates.length);
+	assert.equal(counts.predictionFeed?.noPredictedStops, capturedUpdates.length);
+	assert.equal(counts.predictionFeed?.stopUpdates, 48);
+	assert.equal(counts.predictionFeed?.noData, 48);
+	assert.equal(counts.predictionFeed?.unmappedStop, 0);
+	assert.equal(counts.positionFeed?.accepted, 2);
 }
 
 // Sanitized subset of the 2026-10-11 production capture: six exact static trips,
@@ -515,4 +525,134 @@ test('Newark branches use verified destinations and leave via-Penn cardinal dire
 	const restored = new NjtLiveService({ cacheDir, credentials, fetcher });
 	await restored.restore();
 	assert.deepEqual(restored.board(station(), now).departures.map(d => d.direction), ['SOUTH', 'NORTH', 'NORTH', 'UNKNOWN']);
+});
+
+test('health counts attribute every dropped trip update and stop update to one reason', async t => {
+	const { service, responses, cacheDir, fetcher } = await fixture(t, []);
+	assert.equal(service.health(now).counts.predictionFeed, null);
+	responses.getTripUpdates = encode(feed([
+		vehicle(),
+		update({ trip: { trip_id: 'bus' } }),
+		update({ trip: { trip_id: 'unknown', route_id: 'NLR' } }),
+		update({ trip: { trip_id: 'broad', route_id: 'HBLR' } }),
+		update({ trip: { trip_id: 'n1', schedule_relationship: 'CANCELED' } }),
+		{ ...update({ trip: { trip_id: 'via' } }), is_deleted: true },
+		update({ trip: { trip_id: 'h0' }, stop_time_update: [
+			{ stop_id: 'HOBOKEN', schedule_relationship: 'NO_DATA' },
+			{ stop_id: 'HOBOKEN', schedule_relationship: 'SKIPPED', arrival: { time: now + 60 } },
+			{ stop_id: 'PENN', arrival: { time: now + 60 } },
+			{ stop_id: 'HOBOKEN', arrival: { delay: 30 } },
+			{ stop_id: 'HOBOKEN', departure: { time: now } },
+		] }),
+		update(),
+	]));
+	await service.refreshPredictions();
+	const expected = {
+		entities: 8, tripUpdates: 7, accepted: 1, unknownTrip: 2, unknownLightRailTrip: 1, routeMismatch: 1, canceled: 2,
+		invalidTimestamp: 0, noPredictedStops: 1, stopUpdates: 7, predictedStops: 2, noData: 1, skipped: 1, unmappedStop: 1, noTime: 1, past: 1,
+	};
+	assert.deepEqual(service.health(now).counts.predictionFeed, expected);
+	assert.equal(service.health(now).counts.trains, 1);
+	// A rejected feed keeps the retained snapshot and the counts that explain it.
+	responses.getTripUpdates = encode(feed([update({ timestamp: now * 1000 })], now + 1));
+	await assert.rejects(service.refreshPredictions(), /timestamp/);
+	assert.deepEqual(service.health(now).counts.predictionFeed, expected);
+	// Counts describe feeds this process processed; a restart does not invent them.
+	const restored = new NjtLiveService({ cacheDir, credentials, fetcher });
+	await restored.restore();
+	assert.equal(restored.health(now).counts.trains, 1);
+	assert.equal(restored.health(now).counts.predictionFeed, null);
+});
+
+test('health counts attribute every dropped vehicle position to one reason', async t => {
+	const { service, responses } = await fixture(t, []);
+	assert.equal(service.health(now).counts.positionFeed, null);
+	responses.getVehiclePositions = encode(feed([
+		update(),
+		{ ...vehicle(), is_deleted: true },
+		vehicle({ trip: { trip_id: 'bus', route_id: '100' } }),
+		vehicle({ trip: { trip_id: 'n0', route_id: 'HBLR' } }),
+		vehicle({ vehicle: {} }),
+		vehicle({ vehicle: { id: 'late' }, timestamp: now + 61 }),
+		vehicle({ vehicle: { id: 'null-island' }, position: { latitude: 0, longitude: 0 } }),
+		vehicle(),
+		vehicle({ trip: { route_id: 'RvLN' }, vehicle: { id: 'river' } }),
+	]));
+	await service.refreshPositions();
+	assert.deepEqual(service.health(now).counts.positionFeed, {
+		entities: 9, vehicles: 8, accepted: 2, notNewer: 0, deleted: 1, notLightRail: 1,
+		routeMismatch: 1, invalidVehicle: 1, invalidTimestamp: 1, invalidCoordinates: 1,
+	});
+	assert.equal(service.health(now).counts.positions, 2);
+	await service.refreshPositions();
+	assert.equal(service.health(now).counts.positionFeed?.accepted, 0);
+	assert.equal(service.health(now).counts.positionFeed?.notNewer, 2);
+});
+
+test('captured G2 identities reach all 62 catalog boards, including Silver Lake and the Newark Penn arrival platform', async t => {
+	const { service, responses, cacheDir, fetcher } = await fixture(t, []);
+	responses.getGTFS = capturedIdentity();
+	await service.refreshStatic();
+	const trips = capturedTrips();
+	assert.deepEqual([...new Set(trips.map(trip => trip.routeId))], ['HBLR', 'NLR', 'RvLN']);
+	responses.getTripUpdates = encode(feed(trips.map(trip => liveUpdate(trip, now))));
+	await service.refreshPredictions();
+	assert.equal(njtCatalog.length, 62);
+	assert.deepEqual(njtCatalog.filter(s => !service.board(s, now).departures.length).map(s => `${s.id} ${s.name}`), []);
+	const counts = service.health(now).counts.predictionFeed!;
+	assert.equal(counts.unmappedStop, 0);
+	assert.equal(counts.accepted, trips.length);
+	assert.equal(counts.predictedStops, trips.reduce((sum, trip) => sum + trip.stops.length, 0));
+	const silverLake = service.board(station('30761'), now).departures;
+	assert.ok(silverLake.length && silverLake.every(d => d.stopId === '30540' && d.route === 'NJT-NLR'));
+	const penn = service.board(station('30771'), now).departures;
+	assert.ok(penn.some(d => d.stopId === '31061') && penn.some(d => d.stopId === '30771'));
+	const restored = new NjtLiveService({ cacheDir, credentials, fetcher });
+	await restored.restore();
+	assert.equal(restored.board(station('30761'), now).njt?.cacheError, null);
+	assert.deepEqual(restored.board(station('30761'), now).departures, silverLake);
+	assert.deepEqual(restored.board(station('30771'), now).departures, penn);
+});
+
+// Sanitized 2026-11-07 daytime production capture (Saturday midday, light rail in
+// service): every light rail trip update is an exact static trip whose stop
+// updates are all NO_DATA, and the position feed carries no light rail vehicles.
+test('2026-11-07 daytime capture: health explains empty boards as upstream NO_DATA, and the same trips with times fill them', async t => {
+	const capture = JSON.parse(await readFile(new URL('fixtures/njt-g2-light-rail-2026-11-07-capture.json', import.meta.url), 'utf8'));
+	const at: number = capture.tripUpdates.fetchedAt, samples: { tripId: string; tripRelationship: string; stops: { stopId: string; sequence: number; relationship: string }[] }[] = capture.tripUpdates.samples;
+	const { service, responses } = await fixture(t, []);
+	t.mock.method(Date, 'now', () => at * 1000);
+	responses.getGTFS = capturedIdentity();
+	await service.refreshStatic();
+	const bus = [1, 2, 3].map(index => ({ id: `bus-${index}`, trip_update: { trip: { trip_id: `bus-trip-${index}`, schedule_relationship: 'SCHEDULED' },
+		stop_time_update: [{ stop_id: '15260', stop_sequence: 1, schedule_relationship: 'SCHEDULED', arrival: { time: at + 60 }, departure: { time: at + 60 } }] } }));
+	const lightRail = samples.map(trip => ({ id: trip.tripId, trip_update: { trip: { trip_id: trip.tripId, schedule_relationship: trip.tripRelationship },
+		stop_time_update: trip.stops.map(stop => ({ stop_id: stop.stopId, stop_sequence: stop.sequence, schedule_relationship: stop.relationship })) } }));
+	responses.getTripUpdates = encode(feed([...bus, ...lightRail], capture.tripUpdates.header.timestamp));
+	responses.getVehiclePositions = encode(feed([1, 2, 3].map(index => vehicle({ vehicle: { id: `bus-${index}` }, timestamp: at - 20,
+		trip: { trip_id: `bus-trip-${index}`, route_id: '1', start_time: '11:00:00' } })), capture.vehiclePositions.header.timestamp));
+	await service.refreshPredictions();
+	await service.refreshPositions();
+	const stops = samples.reduce((sum, trip) => sum + trip.stops.length, 0);
+	assert.deepEqual(service.health(at).counts.predictionFeed, { ...tripUpdateCounts(), entities: 13, tripUpdates: 13, unknownTrip: 3, noPredictedStops: 10, stopUpdates: stops, noData: stops });
+	assert.deepEqual(service.health(at).counts.positionFeed, { ...positionCounts(), entities: 3, vehicles: 3, notLightRail: 3 });
+	// The production-scale counts tell the same story.
+	const captured = capture.tripUpdates.counts;
+	assert.equal(captured.accepted, 0);
+	assert.equal(captured.noData, captured.stopUpdates);
+	assert.equal(captured.unmappedStop, 0);
+	assert.equal(captured.tripUpdates - captured.unknownTrip, captured.noPredictedStops);
+	assert.equal(capture.vehiclePositions.counts.notLightRail, capture.vehiclePositions.counts.vehicles);
+	for (const station of njtCatalog) {
+		const board = service.board(station, at);
+		assert.deepEqual([board.departures, board.vehiclePositions, board.njt?.predictions.error, board.njt?.positions.error], [[], [], null, null], station.id);
+	}
+	// The join itself is sound: the same trips with explicit times fill every Newark and River LINE board.
+	responses.getTripUpdates = encode(feed(samples.map(trip => liveUpdate({ tripId: trip.tripId, stops: trip.stops.map(stop => stop.stopId) }, at)), capture.tripUpdates.header.timestamp + 30));
+	await service.refreshPredictions();
+	assert.equal(service.health(at).counts.predictionFeed?.accepted, 10);
+	assert.equal(service.health(at).counts.predictionFeed?.unmappedStop, 0);
+	assert.deepEqual(njtCatalog.filter(s => s.routes[0] !== 'NJT-HBLR' && !service.board(s, at).departures.length).map(s => s.id), []);
+	assert.ok(service.board(station('30761'), at).departures.some(d => d.stopId === '30540'));
+	assert.ok(service.board(station('30771'), at).departures.some(d => d.stopId === '31061'));
 });

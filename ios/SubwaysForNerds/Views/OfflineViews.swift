@@ -102,6 +102,7 @@ struct SavedTripsView: View {
 				}
 				if app.savedTrips.isEmpty { Text("Use Save trip offline in train details to keep a train here.").foregroundStyle(.secondary) }
 			}
+			AppFooterSection()
 		}
 		.themedList().navigationTitle("Saved trains").navigationBarTitleDisplayMode(.inline)
 		.task { await app.reloadOfflineStatus() }
@@ -175,6 +176,7 @@ struct OfflineSettingsView: View {
 				Toggle("Widgets follow my ride", isOn: Binding(get: { preferences.widgetsFollowActiveRide }, set: { value in update { $0.widgetsFollowActiveRide = value } }))
 					.accessibilityIdentifier("offlineWidgetsFollowRide")
 			}
+			AppFooterSection()
 		}
 		.themedList().navigationTitle("Offline").navigationBarTitleDisplayMode(.inline)
 		.task { await app.reloadOfflineStatus() }

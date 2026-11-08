@@ -6,7 +6,10 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import kotlin.math.pow
 
-/** One of the ten portable themes. IDs are shared with the web and iOS clients. */
+/**
+ * One of the ten portable themes. IDs are shared with the web and iOS clients and persisted in
+ * settings, synced accounts and .nerds files, so a renamed theme keeps its old ID.
+ */
 @Immutable
 data class AppTheme(
 	val id: String,
@@ -25,13 +28,13 @@ data class AppTheme(
 			AppTheme("subway", "Subway console", "Your next move, in focus", Color(0xFFC7F36B), Color(0xFF111610), Color(0xFFF6F9F1), dark = true),
 			AppTheme("nyc-ferry", "NYC Ferry", "A little familiar blue", Color(0xFF0075B8), Color(0xFFF2FAFF), Color(0xFF12334B), dark = false),
 			AppTheme("night", "Night", "For the late train home", Color(0xFF7FD4FF), Color(0xFF0D1728), Color(0xFFEAF6FF), dark = true),
-			AppTheme("hello-kitty", "Hello Kitty", "Pink with a purpose", Color(0xFFB62461), Color(0xFFFFF1F6), Color(0xFF48233A), dark = false),
-			AppTheme("cinnamoroll", "Cinnamoroll", "Sky blue and quiet", Color(0xFF257AA9), Color(0xFFEEF9FF), Color(0xFF28465A), dark = false),
-			AppTheme("pompompurin", "Pompompurin", "Butter yellow, brown beret", Color(0xFF8D5E14), Color(0xFFFFF7CF), Color(0xFF543814), dark = false),
-			AppTheme("kuromi", "Kuromi", "A little dark and twisty", Color(0xFFCB9DE8), Color(0xFF21152C), Color(0xFFFAEFFF), dark = true),
-			AppTheme("windows-xp", "Windows XP", "Next stop: 2001", Color(0xFF245CB5), Color(0xFFECE9D8), Color(0xFF182B4A), dark = false),
+			AppTheme("hello-kitty", "Strawberry Milk", "Pink with a purpose", Color(0xFFB62461), Color(0xFFFFF1F6), Color(0xFF48233A), dark = false),
+			AppTheme("cinnamoroll", "Cloud Nine", "Sky blue and quiet", Color(0xFF257AA9), Color(0xFFEEF9FF), Color(0xFF28465A), dark = false),
+			AppTheme("pompompurin", "Custard", "Butter yellow, caramel brown", Color(0xFF8D5E14), Color(0xFFFFF7CF), Color(0xFF543814), dark = false),
+			AppTheme("kuromi", "Plum Punk", "A little dark and twisty", Color(0xFFCB9DE8), Color(0xFF21152C), Color(0xFFFAEFFF), dark = true),
+			AppTheme("windows-xp", "Millennium", "Next stop: 2001", Color(0xFF245CB5), Color(0xFFECE9D8), Color(0xFF182B4A), dark = false),
 			AppTheme("hacker", "Hacker", "Mind the terminal gap", Color(0xFF00FF41), Color(0xFF050C07), Color(0xFFBAFFCB), dark = true),
-			AppTheme("burger-king", "Burger King", "Have it your way", Color(0xFFD62300), Color(0xFFF5EBDC), Color(0xFF502314), dark = false),
+			AppTheme("burger-king", "Diner", "Order up", Color(0xFFD62300), Color(0xFFF5EBDC), Color(0xFF502314), dark = false),
 		)
 
 		/** Unknown theme IDs stay stored in settings and display the default palette until supported. */
@@ -68,7 +71,8 @@ data class AppPalette(
 			val background = theme.background
 			val card = if (theme.dark) lerp(background, theme.ink, 0.07f) else lerp(background, Color.White, 0.7f)
 			val raised = if (theme.dark) lerp(background, theme.ink, 0.13f) else lerp(background, theme.ink, 0.06f)
-			val muted = readable(lerp(background, theme.ink, 0.72f), theme.ink, listOf(card, background))
+			// Raised is the dialog surface (surfaceContainerHigh), where muted text and the app footer also appear.
+			val muted = readable(lerp(background, theme.ink, 0.72f), theme.ink, listOf(card, background, raised))
 			val action = readable(theme.accent, theme.ink, listOf(card, background))
 			val onAccent = if (contrastRatio(Color.White, theme.accent) >= contrastRatio(Color(0xFF0B0F0A), theme.accent)) Color.White else Color(0xFF0B0F0A)
 			return AppPalette(

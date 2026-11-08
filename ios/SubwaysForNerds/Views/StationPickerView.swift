@@ -91,6 +91,7 @@ struct StationPickerView: View {
 				ListHeader("\(matches.count) station \(matches.count == 1 ? "complex" : "complexes") · \(nearbyLocation != nil ? "closest first" : nearbySort && app.locating ? "finding your location" : "favorites first")")
 					.accessibilityIdentifier("nearbyStationSummary")
 			}
+			AppFooterSection()
 		}
 		.themedList().navigationTitle(nearbySort ? "Stations near you" : "Find a station").navigationBarTitleDisplayMode(.inline)
 		.searchable(text: $query, prompt: "Station, line, or borough")

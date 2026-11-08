@@ -22,31 +22,68 @@ private struct SavedSnapshot: Codable, Sendable {
 public actor OfflineFleetStore {
 	private let directory: URL
 	private var saved: SavedSnapshot?
+	/// False while `active.json` exists but could not be read (before the first unlock, or an I/O
+	/// error). Nothing is cleaned up until it has been read, and every use tries again.
+	private var restored: Bool
 	private var downloadID: UUID?
 	private let decoder = JSONDecoder()
 
 	public init(directory: URL) throws {
 		self.directory = directory
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		// Best effort: it is applied again on every launch.
 		var excluded = directory
 		var values = URLResourceValues(); values.isExcludedFromBackup = true
-		try excluded.setResourceValues(values)
-		if let data = try? Data(contentsOf: directory.appendingPathComponent("active.json")),
-			let active = try? JSONDecoder().decode(SavedSnapshot.self, from: data),
-			active.fileName == URL(fileURLWithPath: active.fileName).lastPathComponent,
-			FileManager.default.fileExists(atPath: directory.appendingPathComponent(active.fileName).path) {
-			saved = active
-		}
-		// A terminated update can leave a large candidate behind before pointer activation.
-		// This directory is owned by one store; keep only the snapshot named by the pointer.
-		for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-			if let database = SnapshotFiles.databaseName(for: file.lastPathComponent), database != saved?.fileName {
-				SnapshotFiles.removeDatabase(at: directory.appendingPathComponent(database))
-			}
+		try? excluded.setResourceValues(values)
+		if let restored = Self.restore(in: directory) {
+			saved = restored.snapshot
+			self.restored = true
+		} else {
+			saved = nil
+			restored = false
 		}
 	}
 
-	public func manifest() -> FleetOfflineManifest? { saved?.manifest }
+	private struct Restored { let snapshot: SavedSnapshot? }
+
+	/// Reads the active pointer and, only after a definite read, removes what it does not name.
+	/// Nil when the pointer exists but cannot be read yet.
+	private static func restore(in directory: URL) -> Restored? {
+		let pointer = directory.appendingPathComponent("active.json")
+		var snapshot: SavedSnapshot?
+		do {
+			let data = try Data(contentsOf: pointer)
+			if let active = try? JSONDecoder().decode(SavedSnapshot.self, from: data),
+				active.fileName == URL(fileURLWithPath: active.fileName).lastPathComponent,
+				FileManager.default.fileExists(atPath: directory.appendingPathComponent(active.fileName).path) {
+				snapshot = active
+			}
+		} catch {
+			guard SnapshotFiles.isMissing(error) else { return nil }
+		}
+		// A terminated update can leave a large candidate behind before pointer activation.
+		// This directory is owned by one store; keep only the snapshot named by the pointer.
+		for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+			if let database = SnapshotFiles.databaseName(for: name), database != snapshot?.fileName {
+				SnapshotFiles.removeDatabase(at: directory.appendingPathComponent(database))
+			}
+		}
+		// A download in progress keeps its archive and resume data; stale transfer files go.
+		PendingFleetDownload.removeUnreferenced(in: directory)
+		return Restored(snapshot: snapshot)
+	}
+
+	/// Retries a pointer that could not be read at launch.
+	private func restoreIfNeeded() {
+		guard !restored, let value = Self.restore(in: directory) else { return }
+		saved = value.snapshot
+		restored = true
+	}
+
+	public func manifest() -> FleetOfflineManifest? {
+		restoreIfNeeded()
+		return saved?.manifest
+	}
 
 	public func download(manifest: FleetOfflineManifest, apiBaseURL: URL,
 		progress: @escaping @Sendable (FleetDownloadProgress) -> Void = { _ in }) async throws {
@@ -58,16 +95,57 @@ public actor OfflineFleetStore {
 		}
 	}
 
+	/// Downloads and installs a pack while the caller waits, through the same transfer delegate the
+	/// app's background session uses. Resume data from a failed attempt continues the next one.
 	public func download(pack: FleetPackManifest, apiBaseURL: URL,
+		configuration: URLSessionConfiguration = FleetArchiveTransfer.foregroundConfiguration(),
 		progress: @escaping @Sendable (FleetDownloadProgress) -> Void = { _ in }) async throws {
 		try SnapshotFiles.validate(pack)
 		let url = try SnapshotFiles.downloadURL(pack.downloadURL, relativeTo: apiBaseURL)
-		try await performDownload(id: pack.id, url: url, expectedBytes: pack.archiveByteLength,
-			spaceBytes: pack.archiveByteLength + pack.estimatedSavedByteLength, progress: progress) {
-			try install(file: $0, pack: pack, progress: progress)
+		guard downloadID == nil else { throw OfflineFleetError.invalid("A fleet download is already running.") }
+		try SnapshotFiles.requireSpace(in: directory, bytes: pack.archiveByteLength + pack.estimatedSavedByteLength)
+		let token = UUID(); downloadID = token
+		defer { if downloadID == token { downloadID = nil } }
+		let resumeFile = directory.appendingPathComponent("resume-\(safeID(pack.id)).json")
+		// The transfer moves the archive into its own folder, apart from any background download's files.
+		let staging = FileManager.default.temporaryDirectory.appendingPathComponent("sfn-fleet-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: staging) }
+		let transfer = FleetArchiveTransfer(configuration: configuration, directory: staging)
+		defer { transfer.invalidate() }
+		progress(FleetDownloadProgress(stage: .downloading, completedBytes: 0, totalBytes: pack.archiveByteLength))
+		let task = transfer.start(url: url, packID: pack.id, expectedBytes: pack.archiveByteLength,
+			resumeData: SnapshotFiles.resumeData(at: resumeFile, for: url))
+		let file: URL = try await withTaskCancellationHandler {
+			for await event in transfer.events {
+				switch event {
+				case .progress(_, task, let received, let total):
+					progress(FleetDownloadProgress(stage: .downloading, completedBytes: received, totalBytes: total))
+				case .finished(_, task, let file):
+					return file
+				case .failed(_, task, let failure):
+					try? FileManager.default.removeItem(at: resumeFile)
+					throw failure.error
+				case .interrupted(_, task, let data, _):
+					if downloadID == token, let data { try? SnapshotFiles.saveResumeData(data, at: resumeFile, for: url) }
+					else { try? FileManager.default.removeItem(at: resumeFile) }
+					try Task.checkCancellation()
+					throw OfflineFleetError.invalid("The fleet download stopped before it finished. Try again to continue.")
+				default:
+					continue
+				}
+			}
+			throw CancellationError()
+		} onCancel: {
+			Task { await transfer.cancel(taskIdentifiers: nil) }
 		}
+		try Task.checkCancellation()
+		guard downloadID == token else { throw CancellationError() }
+		try install(file: file, pack: pack, progress: progress)
+		try? FileManager.default.removeItem(at: resumeFile)
 	}
 
+	/// The v1 snapshot path. Fleet packs (v2) download through `FleetArchiveTransfer` instead.
 	private func performDownload(id: String, url: URL, expectedBytes: Int64, spaceBytes: Int64,
 		progress: @escaping @Sendable (FleetDownloadProgress) -> Void, install: (URL) throws -> Void) async throws {
 		guard downloadID == nil else { throw OfflineFleetError.invalid("A fleet download is already running.") }
@@ -127,6 +205,7 @@ public actor OfflineFleetStore {
 	}
 
 	public func install(file: URL, pack: FleetPackManifest, progress: @Sendable (FleetDownloadProgress) -> Void = { _ in }) throws {
+		restoreIfNeeded()
 		try SnapshotFiles.validate(pack)
 		try Task.checkCancellation()
 		try SnapshotFiles.requireSpace(in: directory, bytes: 16 * 1_024 * 1_024)
@@ -171,6 +250,7 @@ public actor OfflineFleetStore {
 
 	/// Also used by integration tests and fixture-based UI tests.
 	public func install(file: URL, manifest: FleetOfflineManifest, progress: @Sendable (FleetDownloadProgress) -> Void = { _ in }) throws {
+		restoreIfNeeded()
 		try SnapshotFiles.validate(manifest)
 		try Task.checkCancellation()
 		try SnapshotFiles.requireSpace(in: directory, bytes: manifest.byteLength)
@@ -221,12 +301,17 @@ public actor OfflineFleetStore {
 		let pointer = directory.appendingPathComponent("active.json")
 		if FileManager.default.fileExists(atPath: pointer.path) { try FileManager.default.removeItem(at: pointer) }
 		saved = nil
-		for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+		restored = true
+		// A download in progress, or its unacknowledged outcome, belongs to the coordinator.
+		let pending = PendingFleetDownload.read(from: directory)
+		for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+			where !PendingFleetDownload.keeps(file.lastPathComponent, after: pending) && file.lastPathComponent != FleetDownloadCoordinator.outcomeFileName {
 			try? FileManager.default.removeItem(at: file)
 		}
 	}
 
 	public func page(query: [String: String]) throws -> FleetPage {
+		restoreIfNeeded()
 		guard let saved else { throw OfflineFleetError.unavailable }
 		let db = try SnapshotDatabase(file: directory.appendingPathComponent(saved.fileName))
 		let grouping = query["view"] == "cars" ? "id" : "COALESCE(json_extract(data,'$.fixedSet'),id)"
@@ -278,6 +363,7 @@ public actor OfflineFleetStore {
 	}
 
 	public func detail(id: String, offset: Int = 0, limit: Int = 200) throws -> FleetDetail {
+		restoreIfNeeded()
 		guard let saved else { throw OfflineFleetError.unavailable }
 		let db = try SnapshotDatabase(file: directory.appendingPathComponent(saved.fileName))
 		let membership = try db.rows("SELECT data FROM consists WHERE id=?", values: [id]).first?.first

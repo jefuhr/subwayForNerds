@@ -53,9 +53,14 @@ struct SystemStatusTests {
 		#expect(StorageMeasure.bytes(at: root.appendingPathComponent("one.json")) == 100)
 		#expect(StorageMeasure.bytes(at: [root.appendingPathComponent("one.json"), nested, root.appendingPathComponent("missing.json")]) == 350)
 		#expect(StorageMeasure.bytes(at: root.appendingPathComponent("missing", isDirectory: true)) == 0)
-		let volume = StorageMeasure.volume(containing: root)
-		#expect((volume.free ?? 0) > 0)
-		#expect((volume.total ?? 0) >= (volume.free ?? 0))
+	}
+
+	@Test func freeSpacePrefersWhatIOSWouldPurgeForAnImportantWrite() {
+		// The URL lookup lives in the app target so the widget binary has no disk-space API.
+		#expect(StorageMeasure.volume(importantFree: 8_000, free: 5_000, total: 64_000) == StorageVolume(free: 8_000, total: 64_000))
+		// iOS reports 0 for important usage when it can't estimate; plain free space is used instead.
+		#expect(StorageMeasure.volume(importantFree: 0, free: 5_000, total: 64_000) == StorageVolume(free: 5_000, total: 64_000))
+		#expect(StorageMeasure.volume(importantFree: nil, free: nil, total: nil) == StorageVolume(free: nil, total: nil))
 	}
 
 	@Test func memoryShareIsAPercentOfPhysicalMemory() {

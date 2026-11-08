@@ -110,6 +110,8 @@ struct WidgetPreviewView: View {
 						.environment(\.colorScheme, .dark)
 				}
 				Text("Widget view preview · \(name(family)) · \(scenario)").font(.caption).accessibilityIdentifier("widgetPreviewDescription")
+				// The app screen ends with the footer; the widget preview above it does not get one.
+				AppFooter().frame(maxWidth: .infinity, alignment: .leading)
 			}.padding()
 		}.navigationTitle("Widget previews").navigationBarTitleDisplayMode(.inline)
 	}

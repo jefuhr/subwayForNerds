@@ -597,7 +597,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		XCTAssertTrue(app.staticTexts["nearbyStationSummary"].waitForExistence(timeout: 5))
 		let sorted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'closest first'"), object: app.staticTexts["nearbyStationSummary"])
 		XCTAssertEqual(XCTWaiter.wait(for: [sorted], timeout: 5), .completed)
-		XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("445 station complexes"), "Nearby shows the entire fixture catalog")
+		XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("520 station complexes"), "Nearby shows the entire fixture catalog")
 		XCTAssertEqual(nearest.element(boundBy: 0).identifier, "station_119", "The nearest station comes first even when it is not a favorite")
 		XCTAssertTrue(app.buttons["Favorite 1 Av"].exists)
 		screenshot("board-all-nearby-stations", app: app)
@@ -621,7 +621,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 			XCTAssertTrue(app.navigationBars["Stations near you"].waitForExistence(timeout: 5))
 			let sorted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'closest first'"), object: app.staticTexts["nearbyStationSummary"])
 			XCTAssertEqual(XCTWaiter.wait(for: [sorted], timeout: 5), .completed)
-			XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("445 station complexes"), "A previous search must not narrow the nearby list")
+			XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("520 station complexes"), "A previous search must not narrow the nearby list")
 			screenshot("nearby-mode", app: app)
 			app.buttons["Done"].tap()
 
@@ -638,7 +638,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		app.buttons["nearbyFromBoard"].tap()
 		XCTAssertTrue(app.navigationBars["Stations near you"].waitForExistence(timeout: 5))
 		XCTAssertTrue(app.staticTexts["Location is disabled. You can still search for any station."].waitForExistence(timeout: 5))
-		let catalog = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS '445 station complexes'"), object: app.staticTexts["nearbyStationSummary"])
+		let catalog = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS '520 station complexes'"), object: app.staticTexts["nearbyStationSummary"])
 		XCTAssertEqual(XCTWaiter.wait(for: [catalog], timeout: 10), .completed)
 		XCTAssertTrue(app.searchFields.firstMatch.exists)
 		screenshot("nearby-location-unavailable", app: app)
@@ -877,13 +877,18 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		XCTAssertEqual(app.switches["widgetFollowAppStation"].value as? String, "0")
 		XCTAssertEqual(Double(app.textFields["widgetRadiusFeet"].value as? String ?? ""), 5)
 		app.navigationBars.buttons.firstMatch.tap()
+		// A tap during the pop transition is dropped, so wait for the pushed screen to leave.
+		XCTAssertTrue(app.textFields["widgetRadiusFeet"].waitForNonExistence(timeout: 5))
 		// Changing display units must preserve the same physical radius.
 		scrollTo(app.buttons["distanceUnits_auto"], in: app, towardTop: true)
 		for (unit, expected) in [("m", 1609.344), ("km", 1.609344), ("ft", 5280.0), ("mi", 1.0)] {
-			scrollTo(app.buttons["distanceUnits_" + unit], in: app); app.buttons["distanceUnits_" + unit].tap()
+			let chip = app.buttons["distanceUnits_" + unit]
+			scrollTo(chip, in: app); chip.tap()
+			XCTAssertTrue(chip.wait(for: \.isSelected, toEqual: true, timeout: 5), "The \(unit) chip is selected before the radius is read")
 			scrollTo(app.buttons["stationSelectionSettings"], in: app); app.buttons["stationSelectionSettings"].tap()
 			XCTAssertEqual(Double(app.textFields["appRadiusFeet"].value as? String ?? "") ?? -1, expected, accuracy: 0.0000001)
 			app.navigationBars.buttons.firstMatch.tap()
+			XCTAssertTrue(app.textFields["appRadiusFeet"].waitForNonExistence(timeout: 5))
 		}
 		scrollTo(app.buttons["widgetPreviews"], in: app); app.buttons["widgetPreviews"].tap()
 		let canvas = app.otherElements["widgetPreviewCanvas"]

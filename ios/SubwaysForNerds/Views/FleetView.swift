@@ -39,8 +39,14 @@ struct FleetSplitView: View {
 				if let selection {
 					FleetDetailView(id: selection.id, kind: selection.kind, preferSaved: app.useSavedFleet)
 				} else {
-					ContentUnavailableView("Choose a car or consist", systemImage: "train.side.front.car")
-						.themedList()
+					// The empty detail column is its own screen area, so it ends with the footer too.
+					VStack(spacing: 0) {
+						ContentUnavailableView("Choose a car or consist", systemImage: "train.side.front.car")
+						AppFooter().frame(maxWidth: .infinity, alignment: .leading).padding()
+					}
+					.accessibilityElement(children: .contain)
+					.accessibilityIdentifier("fleetDetailPlaceholder")
+					.themedList()
 				}
 			}
 			.id(selection)
@@ -164,6 +170,7 @@ struct FleetView: View {
 			LoadingBar(title: "Loading fleet inventory", progress: progress ?? LoadProgress(fraction: nil, detail: "Starting the fleet search…"))
 				.accessibilityIdentifier("fleetLoading")
 		}
+		AppFooterSection()
 	}
 
 	private var moreFiltersLabel: String {
@@ -319,6 +326,7 @@ struct FleetDetailView: View {
 				LoadingBar(title: "Loading car history", progress: progress ?? LoadProgress(fraction: nil, detail: "Waiting to request this car's history…"))
 					.accessibilityIdentifier("fleetDetailLoading")
 			}
+			AppFooterSection()
 		}.themedList().navigationTitle("Car & consist details").navigationBarTitleDisplayMode(.inline)
 			.navigationDestination(item: $liveTrip) { TrainDetailView(tripKey: $0) }
 			.task(id: loadKey) {

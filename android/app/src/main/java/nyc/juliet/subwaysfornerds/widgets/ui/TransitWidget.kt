@@ -223,7 +223,7 @@ private fun WidgetBody(snapshot: WidgetSnapshot, now: Double, forcedLockScreen: 
 			if (message != null && !hasRows) {
 				Spacer(GlanceModifier.height(6.dp))
 				Row(verticalAlignment = Alignment.Top) {
-					Image(ImageProvider(R.drawable.kitty), contentDescription = null, modifier = GlanceModifier.size(18.dp))
+					Image(ImageProvider(R.drawable.ic_brand_mark), contentDescription = null, modifier = GlanceModifier.size(18.dp))
 					Spacer(GlanceModifier.width(6.dp))
 					Text(message, style = TextStyle(color = colors.ink, fontSize = metrics.destination), maxLines = 4)
 				}

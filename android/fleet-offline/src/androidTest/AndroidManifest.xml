@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test APK only: the resume test answers one Range request on loopback over plain HTTP. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+	<uses-permission android:name="android.permission.INTERNET" />
+	<application android:usesCleartextTraffic="true" />
+</manifest>

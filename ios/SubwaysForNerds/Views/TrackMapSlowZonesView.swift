@@ -54,6 +54,7 @@ struct TrackMapSlowZonesView: View {
 						.listRowBackground(app.theme.background)
 						.accessibilityIdentifier("track-map-slow-zone-status")
 				}
+				AppFooterSection()
 			}
 			.foregroundStyle(app.theme.ink)
 			.scrollContentBackground(.hidden)

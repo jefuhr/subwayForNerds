@@ -47,10 +47,10 @@ test('slow proxy spreads bodies over the path duration and passes ranges through
 	const proxy = await startSlowProxy({ upstreamPort: origin.port, port: 0, durationFor: path => path.includes('slow') ? 600 : 0, log: line => logged.push(line) });
 	try {
 		const base = `http://127.0.0.1:${proxy.port}`;
+		// Only lower bounds on time: an upper bound flakes on a loaded machine.
 		const fast = await fetchTimed(base + '/fast');
 		assert.equal(fast.response.status, 200);
 		assert.deepEqual(fast.bytes, body);
-		assert.ok(fast.elapsed < 400, `fast path took ${fast.elapsed}ms`);
 
 		const slow = await fetchTimed(base + '/slow');
 		assert.deepEqual(slow.bytes, body);

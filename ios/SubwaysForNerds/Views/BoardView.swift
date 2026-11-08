@@ -161,6 +161,7 @@ struct BoardView: View {
 					} header: { ListHeader("Feed check") }
 				}
 			}
+			AppFooterSection()
 		}
 		.themedList()
 		.tint(app.theme.selection)

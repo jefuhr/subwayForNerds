@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import AppFooter from './AppFooter';
 
 export default function Modal({ title, eyebrow, children, close, fullscreen = false }: { title: string; eyebrow?: string; children: React.ReactNode; close: () => void; fullscreen?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -37,6 +38,8 @@ export default function Modal({ title, eyebrow, children, close, fullscreen = fa
     <div className="sheet-inner">
       <header className="sheet-heading"><div>{eyebrow && <span className="eyebrow">{eyebrow}</span>}<h2>{title}</h2></div><button className="icon-button" aria-label="Close panel" onClick={close}><X size={20} /></button></header>
       {children}
+      {/* Fullscreen sheets scroll an inner panel on phones, so their content ends that panel with the footer. */}
+      {!fullscreen && <AppFooter />}
     </div>
   </dialog>;
 }

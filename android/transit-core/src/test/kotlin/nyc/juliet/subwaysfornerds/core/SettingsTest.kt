@@ -24,6 +24,15 @@ class SettingsTest {
 		assertEquals(NerdsCodec.validate(settings), decoded.settings)
 		assertFalse(encoded.contains("activeRide")); assertFalse(encoded.contains("session"))
 	}
+	@Test fun renamedThemesKeepTheirSavedIdsThroughImportAndExport() {
+		// Theme names changed for store review; the persisted IDs did not, so older files keep their theme.
+		val fixture = NerdsCodec.decode(javaClass.getResource("/fixtures/settings.nerds")!!.readText())
+		assertEquals("hello-kitty", fixture.settings.theme)
+		for (id in listOf("hello-kitty", "cinnamoroll", "pompompurin", "kuromi", "windows-xp", "burger-king")) {
+			val encoded = NerdsCodec.encode(fixture.settings.copy(theme = id), "602", Instant.parse("2026-11-07T12:00:00Z"))
+			assertEquals(id, NerdsCodec.decode(encoded).settings.theme)
+		}
+	}
 	@Test fun legacyVersionsMigrateWithoutLosingNativeFields() {
 		val current = TransitJson.encodeToJsonElement(Settings.serializer(), Settings()).jsonObject
 		for (version in 1..6) {

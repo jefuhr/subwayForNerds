@@ -51,11 +51,91 @@ stop names appear only when reported stop identities can be resolved. A recent
 GPS observation does not establish that a vehicle is carrying passengers or
 still operating its assigned trip.
 
+## Station Identity
+
+Catalog stations use NJ TRANSIT GIS station codes. A bus G2 stop joins a station
+when its `stop_id` or `stop_code` equals that code, or through an explicit alias in
+`server/njt.ts`. Names and coordinate proximity are never used. The 2026-10-11
+static archive needed two aliases: `30540` is Silver Lake (catalog `30761`), and
+`31061` is the Newark Penn arrival platform (catalog `30771`). Via-Penn and Broad
+Street trips depart from `31061`. Without these aliases, the Silver Lake board
+stayed empty and Newark Penn lost those departures even when the feed carried
+times. A test replays every light rail stop referenced by that archive and
+expects departures on all 62 boards.
+
 ## Coverage and Diagnostics
 
 `/api/v1/health` reports NJT independently from MTA and PATH. Prediction access,
 position access, static identity readiness, and position-cache errors must be
 assessed separately. Existing station IDs remain stable for favorites.
+
+`njt.counts.predictionFeed` and `njt.counts.positionFeed` explain the latest feed
+this process accepted. They are `null` after a restart until the first successful
+poll. A rejected feed keeps the previous counts along with the previous snapshot.
+
+Every trip update entity in `predictionFeed` falls into exactly one bucket, so
+`tripUpdates` equals the sum of the buckets:
+
+- **`accepted`**: the entity produced a train.
+- **Drop reasons**: otherwise the entity counts under its first failed check, in this
+  order:
+  - `unknownTrip`: the `trip_id` is not a static light rail trip. Bus trips land here.
+    `unknownLightRailTrip` is the subset that still declares `HBLR`, `NLR` or `RvLN`.
+  - `canceled`: `is_deleted`, `CANCELED` or `DELETED`.
+  - `routeMismatch`: a declared `route_id` differs from the static route.
+  - `invalidTimestamp`: the entity timestamp is invalid. The server rejects the whole
+    feed in this case, so health always reports 0.
+  - `noPredictedStops`: the entity passed every check above but kept no stop.
+
+Stop counts cover only the stop updates of entities that passed every entity check.
+Each stop counts once, as `predictedStops` or under its first failed check: `noData`,
+`skipped`, `unmappedStop`, `noTime` (no arrival or departure time, for example
+delay-only), then `past` (the time is not after the fetch). `stopUpdates` is the
+total. `entities` counts every feed entity, including non-trip-update entities.
+
+`positionFeed` uses the same rules for each vehicle entity. Each one counts as
+`accepted` (a newer latest observation was retained), `notNewer`, or its first
+failed check: `deleted`, `notLightRail`, `routeMismatch`, `invalidVehicle`,
+`invalidTimestamp`, then `invalidCoordinates`.
+
+### One-shot capture
+
+`scripts/njt-capture.ts` is a read-only diagnostic for empty boards. It makes
+exactly one `authenticateUser` call, then calls `getTripUpdates` and
+`getVehiclePositions` once each. `getGTFS` is called once only with `--static`;
+otherwise the capture reads `<state-dir>/njt-live-static.json`. It refuses any
+repeated or unlisted request, writes nothing, and prints a JSON summary to stdout.
+The summary covers header timestamps, entity counts, and the drop counts described
+above, overall and per route. It also includes schedule relationship histograms,
+time field presence, and up to five samples per route. Samples contain only IDs,
+relationships, integers, and times.
+
+```sh
+node_modules/.bin/tsx --no-cache --env-file-if-exists=.env scripts/njt-capture.ts [--static] [--state-dir <dir>]
+```
+
+The capture uses the server's logic (`acceptTripUpdates` and `assessPosition`) on a
+single snapshot, starting from an empty baseline. Its counts are what a freshly
+started server would report for its first poll of that feed. A running server
+compares each feed with what it already retains, so two differences are expected:
+
+- A vehicle observation the server already holds is `notNewer` in health but
+  `accepted` in the capture.
+- A trip timestamp that regresses against the server's retained trains is visible
+  only to the server.
+
+The counts describe the assessed feed, not a committed snapshot. If the server
+would refuse the whole feed, for example because a known trip is timestamped more
+than 60 seconds ahead or regresses within the feed, `tripUpdates.error` carries the
+server's reason and the command exits non-zero. Accepted trips in that feed would
+not be published.
+
+Every string value that contains a credential or the token is withheld whole,
+however short the secret. Numbers and object keys, which are fixed schema names or
+enum labels, are never altered. Each token is minted separately, and NJ TRANSIT
+may limit how many can be minted. A new mint might also invalidate the token the
+server is using, and the server waits up to three hours before minting again. Run
+the capture only when an explanation is needed.
 
 The initial authenticated check verified two River LINE vehicle positions and
 all three systems in the bus G2 static archive. Newark trip updates contained
@@ -63,3 +143,25 @@ all three systems in the bus G2 static archive. Newark trip updates contained
 upstream coverage can change by service period. The implementation handles all
 three systems, while the UI reports the data actually received and preserves
 links to official departures, schedules, and service alerts.
+
+### Daytime evidence: November 7, 2026
+
+On Saturday, November 7, 2026, light rail was in service, yet all 62 production
+boards were empty. One capture at 11:55 AM Eastern (`scripts/njt-capture.ts`, header
+age 18 seconds) located the cause upstream, not in our joins:
+
+- **Trip updates**: 818 entities. 806 were bus trips, which carried 31,839 stop
+  updates with predicted times. The other 12 were light rail (NLR 6, River LINE 6,
+  HBLR 0), and every one was an exact static trip match. All 225 light rail stop
+  updates were `NO_DATA` with no arrival or departure times. That left no predicted
+  stops and no stations with predictions. Health would have shown `accepted: 0`,
+  `noPredictedStops: 12`, and `noData` equal to `stopUpdates`, with no
+  `unmappedStop`.
+- **Vehicle positions**: 761 vehicles, all `notLightRail`. The feed carried no
+  light rail GPS.
+
+The same capture showed Silver Lake (`njt-lr-30761`) unmapped in the production
+identity. Live NLR trips listed `30540` and `31061`, so the station aliases above
+were needed even before predictions return. A sanitized subset is kept in
+`test/fixtures/njt-g2-light-rail-2026-11-07-capture.json`. The capture used one
+separate token mint, and the server kept polling without authentication errors.

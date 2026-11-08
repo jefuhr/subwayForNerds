@@ -88,6 +88,10 @@ supported. Command-F opens station search and Command-R refreshes departures.
 ## Local Track Map Resources
 
 The Map tab renders the original track-map PDF with a separate train overlay.
+It is a delayed feature, off by default and left out of the 0.8.0 store release.
+Builds show it only with `SFN_TRACK_MAP_ENABLED = YES` (in `Local.xcconfig`, or
+on the `xcodebuild` command line as `scripts/test-track-map-ios.sh` does); without
+it the tab is hidden and the build leaves any prepared map resources out of the app.
 Prepare the version-matched PDF and topology before a local native build:
 
 ```sh

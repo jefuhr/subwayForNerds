@@ -13,4 +13,10 @@ ENABLE_USER_SCRIPT_SANDBOXING = YES
 SFN_WIDGET_BUNDLE_IDENTIFIER = nyc.juliet.subwaysfornerds.widgets
 SFN_APP_GROUP_IDENTIFIER = group.nyc.juliet.subwaysfornerds
 SFN_GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.unconfigured
+// The track map is a delayed feature. Builds leave out the Map tab and any locally prepared artwork
+// unless SFN_TRACK_MAP_ENABLED = YES, which scripts/test-track-map-ios.sh passes.
+SFN_TRACK_MAP_ENABLED = NO
+SFN_TRACK_MAP_EXCLUDED_NO = NYC_full_trackmap.pdf topology.json
+SFN_TRACK_MAP_EXCLUDED_YES =
+EXCLUDED_SOURCE_FILE_NAMES = $(inherited) $(SFN_TRACK_MAP_EXCLUDED_$(SFN_TRACK_MAP_ENABLED))
 #include? "Local.xcconfig"

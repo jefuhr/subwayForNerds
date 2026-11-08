@@ -9,11 +9,16 @@ import org.junit.Test
 
 class TrackMapNavigationTest {
 	@Test fun mapSitsBetweenBoardAndFleetWithoutRenumberingExistingTabs() {
-		assertEquals(listOf(AppTab.BOARD, AppTab.MAP, AppTab.FLEET, AppTab.SETTINGS), AppTab.ordered)
+		assertEquals(listOf(AppTab.BOARD, AppTab.MAP, AppTab.FLEET, AppTab.SETTINGS), AppTab.shown(trackMap = true))
 		assertEquals(listOf(0, 1, 2), listOf(AppTab.BOARD, AppTab.FLEET, AppTab.SETTINGS).map { it.ordinal })
 		assertEquals(listOf("BOARD", "FLEET", "SETTINGS"), listOf(AppTab.BOARD, AppTab.FLEET, AppTab.SETTINGS).map { it.name })
 		assertEquals("tab_map", "tab_${AppTab.MAP.name.lowercase()}")
 		assertEquals("Map", AppTab.MAP.title)
+	}
+
+	/** The map is a delayed feature: builds leave its tab out unless the track map is enabled. */
+	@Test fun theMapTabIsLeftOutUnlessTheTrackMapIsEnabled() {
+		assertEquals(listOf(AppTab.BOARD, AppTab.FLEET, AppTab.SETTINGS), AppTab.shown(trackMap = false))
 	}
 
 	@Test fun trainsOpenOnTheMapStackAndStationBoardsReturnToTheMap() {

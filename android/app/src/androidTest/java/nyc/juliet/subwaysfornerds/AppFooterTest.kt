@@ -1,11 +1,11 @@
 package nyc.juliet.subwaysfornerds
 
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -58,17 +58,24 @@ class AppFooterTest {
 		assertFooterEnds("boardList", "app-footer-board-light")
 	}
 
-	/** The map isn't a list: the footer sits with the artwork credit, or under the notice when the artwork isn't installed. */
+	/** The map isn't a list: the footer has its own row below the artwork, or sits under the notice when the artwork isn't installed. */
+	@RequiresTrackMapFixture
 	@Test fun trackMapShowsTheFooter() {
 		compose.waitUntilAtLeastOneExists(hasTestTag("boardScreen"), 10_000)
 		compose.onNodeWithTag("tab_map").performClick()
-		compose.waitUntilAtLeastOneExists(hasTestTag("track-map-status"), 10_000)
-		// Other tabs stay composed out of view, so the map's footer is the one beside its status line.
-		compose.onNode(hasTestTag(FOOTER) and hasAnySibling(hasTestTag("track-map-status")))
-			.assertIsDisplayed()
+		compose.waitUntilAtLeastOneExists(hasTestTag("track-map-canvas") or hasTestTag("track-map-status"), 10_000)
+		// Other tabs stay composed out of view, and the map's layout changes as its artwork loads, so the map's
+		// footer is the one footer on screen: the row below the artwork, or under the notice without it.
+		compose.waitUntil(10_000) { displayedFooter() != null }
+		displayedFooter()!!
 			.assert(hasText(versionLine))
 			.assert(hasText(LICENSED))
 		compose.onRoot().saveScreenshot("app-footer-map-dark")
+	}
+
+	private fun displayedFooter(): SemanticsNodeInteraction? {
+		val footers = compose.onAllNodes(hasTestTag(FOOTER))
+		return (0 until footers.fetchSemanticsNodes().size).map { footers[it] }.firstOrNull { runCatching { it.assertIsDisplayed() }.isSuccess }
 	}
 
 	/** Scrolls the list to its footer, then past it: the footer stays on screen because nothing follows it. */

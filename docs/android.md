@@ -51,6 +51,11 @@ Offline cache quotas and retention protect manually saved trips and the active r
 
 ## Local Track Map Resources
 
+The Map tab is a delayed feature, off by default and left out of the 0.8.0 store
+release. Builds show it only with `-Psfn.trackMap=true`, which
+`scripts/test-track-map-android.sh` passes; without it the tab is hidden and the
+build leaves any prepared `track-map` assets out of the APK.
+
 Prepare the matching PDF and topology before building the native Map tab:
 
 ```sh

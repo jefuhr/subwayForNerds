@@ -36,10 +36,12 @@ for ((attempt=0; attempt<60; attempt++)); do
 done
 [[ "$ready" == true ]] || { echo 'Fixture server did not start.' >&2; exit 1; }
 result="artifacts/native-ui-$(date +%Y%m%d-%H%M%S).xcresult"
-# TrackMapUITests need the track-map fixture and run through scripts/test-track-map-ios.sh.
+# The map is off by default. TrackMapUITests and the map footer test need it and the track-map
+# fixture, so they run through scripts/test-track-map-ios.sh.
 xcodebuild test -project ios/SubwaysForNerds.xcodeproj -scheme SubwaysForNerds \
 	-destination "platform=iOS Simulator,id=$simulator_id" -destination-timeout 120 \
 	-resultBundlePath "$result" -collect-test-diagnostics never \
 	-derivedDataPath ios/DerivedData/Simulator -jobs "${SFN_BUILD_JOBS:-2}" -parallel-testing-enabled NO \
 	-skip-testing:SubwaysForNerdsUITests/TrackMapUITests \
+	-skip-testing:SubwaysForNerdsUITests/AppFooterUITests/testTrackMapShowsTheFooter \
 	CODE_SIGNING_ALLOWED=NO "$@" 2>&1 | tee artifacts/native-ui-tests.log

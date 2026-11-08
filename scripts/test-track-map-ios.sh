@@ -36,5 +36,6 @@ TEST_RUNNER_SFN_WIDGET_QA_API="http://127.0.0.1:$sfn_fixture_port/subwaysForNerd
 	-destination "platform=iOS Simulator,id=$SFN_SIMULATOR_ID" -destination-timeout 120 \
 	-derivedDataPath ios/DerivedData/TrackMap -resultBundlePath "$sfn_result_dir/tests.xcresult" \
 	-jobs "${SFN_BUILD_JOBS:-2}" -parallel-testing-enabled NO -collect-test-diagnostics never \
-	-only-testing:SubwaysForNerdsUITests/TrackMapUITests CODE_SIGNING_ALLOWED=NO "$@" \
+	-only-testing:SubwaysForNerdsUITests/TrackMapUITests -only-testing:SubwaysForNerdsUITests/AppFooterUITests/testTrackMapShowsTheFooter \
+	SFN_TRACK_MAP_ENABLED=YES CODE_SIGNING_ALLOWED=NO "$@" \
 	2>&1 | tee "$sfn_result_dir/xcodebuild.log"

@@ -34,6 +34,8 @@ gradle.taskGraph.whenReady {
 	if ("assembleRelease" in requested) logger.warn("assembleRelease will build an unsigned APK. $problem")
 }
 
+val trackMap = providers.gradleProperty("sfn.trackMap").orNull == "true"
+
 android {
 	namespace = "nyc.juliet.subwaysfornerds"
 	compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -47,7 +49,11 @@ android {
 		// Leaves out suites bound to another dedicated AVD; the Android Gradle plugin reports
 		// assumption skips as failures.
 		testInstrumentationRunnerArguments["filter"] = "nyc.juliet.subwaysfornerds.DedicatedAvdFilter"
+		// The track map is a delayed feature: builds leave out its tab and any locally prepared
+		// artwork unless -Psfn.trackMap=true, which scripts/test-track-map-android.sh passes.
+		buildConfigField("boolean", "TRACK_MAP", trackMap.toString())
 	}
+	if (!trackMap) androidResources.ignoreAssetsPatterns += "<dir>track-map"
 	signingConfigs {
 		if (uploadSigningProblem == null) create("release") {
 			storeFile = uploadStoreFile

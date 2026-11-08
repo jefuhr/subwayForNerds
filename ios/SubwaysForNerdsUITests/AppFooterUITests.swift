@@ -72,7 +72,19 @@ import XCTest
 		XCTAssertGreaterThan(footer.frame.height, 40, "The footer did not grow with Dynamic Type: \(footer.frame)")
 	}
 
+	/// The track map is held back from the 0.8.0 store release, so default builds show no Map tab.
+	func testDefaultBuildsLeaveOutTheMapTab() {
+		let app = launch()
+		for name in ["Board", "Fleet", "Settings"] { XCTAssertTrue(app.tab(name).waitForExistence(timeout: 10), "No \(name) tab") }
+		XCTAssertFalse(app.tab("Map").exists, "Store builds must not show the Map tab")
+		let attachment = XCTAttachment(screenshot: app.screenshot())
+		attachment.name = "deferred-track-map-tabs"
+		attachment.lifetime = .keepAlways
+		add(attachment)
+	}
+
 	/// The map isn't a list: the footer has its own row below the map, or sits under the notice when the artwork isn't installed.
+	/// It needs SFN_TRACK_MAP_ENABLED=YES, so it runs through scripts/test-track-map-ios.sh.
 	func testTrackMapShowsTheFooter() {
 		let app = launch()
 		app.tab("Map").tap()

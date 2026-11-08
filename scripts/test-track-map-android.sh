@@ -10,4 +10,5 @@ export FIXTURE_TRACK_MAP=1
 exec bash "$(dirname "$0")/test-android-e2e.sh" \
 	-x :fleet-offline:connectedDebugAndroidTest \
 	-Pandroid.testInstrumentationRunnerArguments.annotation=nyc.juliet.subwaysfornerds.RequiresTrackMapFixture \
+	-Psfn.trackMap=true \
 	--max-workers=2 "$@"

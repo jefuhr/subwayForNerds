@@ -16,6 +16,15 @@ import Foundation
 /// Saved trips and the active ride's trip are never expired or evicted for space.
 public actor OfflineTransitStore {
 	public static let formatVersion = 1
+	/// A response may outlive the model that requested it. A clear invalidates
+	/// automatic responses across store instances in this process using this cache
+	/// partition. Requests cannot outlive the process, so no disk format changes.
+	public struct AutomaticCacheToken: Sendable, Equatable {
+		fileprivate let partition: String
+		fileprivate let generation: UUID?
+	}
+	private static let automaticCacheLock = NSRecursiveLock()
+	nonisolated(unsafe) private static var automaticCacheGenerations: [String: UUID] = [:]
 	/// Access times are best effort: they are kept in memory and written with the
 	/// next index write, or at most this often on reads alone.
 	public static let accessFlushInterval: TimeInterval = 60
@@ -45,6 +54,13 @@ public actor OfflineTransitStore {
 
 	public func setPreferences(_ preferences: OfflinePreferences) { self.preferences = preferences }
 
+	public func automaticCacheToken(endpoint: String) -> AutomaticCacheToken {
+		Self.automaticCacheLock.withLock {
+			let partition = root.resolvingSymlinksInPath().standardizedFileURL.path + "\u{1f}" + OfflineEndpoint.key(endpoint)
+			return AutomaticCacheToken(partition: partition, generation: Self.automaticCacheGenerations[partition])
+		}
+	}
+
 	func injectIndexWriteFailures(_ count: Int) { failingIndexWrites = count }
 
 	// MARK: Boards
@@ -53,23 +69,26 @@ public actor OfflineTransitStore {
 	/// moved forward; the save time renews only when a prediction feed did, so an
 	/// alerts or car-assignment update never makes stale predictions look fresh.
 	@discardableResult
-	public func saveBoard(_ board: Board, endpoint: String, viewedStationID: String? = nil, distanceMeters: Double? = nil) throws -> OfflineSaveResult {
-		migrateLegacyBoardsIfNeeded(endpoint: endpoint)
-		let identity = OfflineIdentity.board(endpoint: endpoint, stationID: board.station.id)
-		return try recording(.board, identity) {
-			let now = clock()
-			let existing: CachedBoard? = read(.board, identity)
-			let merged = OfflinePlanner.mergeBoard(board, into: existing?.board)
-			guard merged.advanced else {
-				try repairIndexEntry(.board, identity)
-				noteAccess(identity, now: now)
-				return .unchanged
+	public func saveBoard(_ board: Board, endpoint: String, viewedStationID: String? = nil, distanceMeters: Double? = nil, automaticToken: AutomaticCacheToken? = nil) throws -> OfflineSaveResult {
+		try Self.automaticCacheLock.withLock {
+			if let automaticToken, automaticToken != automaticCacheToken(endpoint: endpoint) { return .unchanged }
+			migrateLegacyBoardsIfNeeded(endpoint: endpoint)
+			let identity = OfflineIdentity.board(endpoint: endpoint, stationID: board.station.id)
+			return try recording(.board, identity) {
+				let now = clock()
+				let existing: CachedBoard? = read(.board, identity)
+				let merged = OfflinePlanner.mergeBoard(board, into: existing?.board)
+				guard merged.advanced else {
+					try repairIndexEntry(.board, identity)
+					noteAccess(identity, now: now)
+					return .unchanged
+				}
+				let savedAt = merged.predictionsAdvanced ? now : existing?.savedAt ?? now
+				let retained = OfflinePlanner.retainedBoard(merged.board, preferences: preferences)
+				try write(CachedBoard(endpoint: endpoint, board: retained, savedAt: savedAt, accessedAt: now, viewedStationID: viewedStationID ?? existing?.viewedStationID, distanceMeters: distanceMeters ?? existing?.distanceMeters), kind: .board, identity: identity, endpoint: endpoint, key: board.station.id, savedAt: savedAt, manual: false)
+				evictAfterSave()
+				return .stored
 			}
-			let savedAt = merged.predictionsAdvanced ? now : existing?.savedAt ?? now
-			let retained = OfflinePlanner.retainedBoard(merged.board, preferences: preferences)
-			try write(CachedBoard(endpoint: endpoint, board: retained, savedAt: savedAt, accessedAt: now, viewedStationID: viewedStationID ?? existing?.viewedStationID, distanceMeters: distanceMeters ?? existing?.distanceMeters), kind: .board, identity: identity, endpoint: endpoint, key: board.station.id, savedAt: savedAt, manual: false)
-			evictAfterSave()
-			return .stored
 		}
 	}
 
@@ -89,17 +108,25 @@ public actor OfflineTransitStore {
 	/// manual save of a PATH key stores the candidate the user saw, even over a newer
 	/// automatic snapshot that may describe the next train in that position.
 	@discardableResult
-	public func saveTrip(_ detail: TripDetail, endpoint: String, departure: Departure? = nil, manuallySaved: Bool? = nil) throws -> OfflineSaveResult {
-		var candidate = CachedTrip(tripKey: detail.train.key, endpoint: endpoint, detail: detail, departure: departure, savedAt: 0, accessedAt: 0)
-		return try recording(manuallySaved == true ? .savedTrip : .trip, candidate.id) {
-			let existing: CachedTrip? = read(.trip, candidate.id)
-			if candidate.departure == nil, !Self.isFirstPositionalSave(candidate.tripKey, existing: existing, manuallySaved: manuallySaved) { candidate.departure = existing?.departure }
-			candidate.boardingStationID = existing?.boardingStationID
-			candidate.boardingStationName = existing?.boardingStationName
-			return try store(candidate, existing: existing, manuallySaved: manuallySaved) { old, new in
-				guard let newTime = new.sourceTimestamp else { return false }
-				guard let oldTime = old.sourceTimestamp else { return true }
-				return newTime > oldTime || (!old.isComplete && newTime >= oldTime)
+	public func saveTrip(_ detail: TripDetail, endpoint: String, departure: Departure? = nil, manuallySaved: Bool? = nil, automaticToken: AutomaticCacheToken? = nil) throws -> OfflineSaveResult {
+		try Self.automaticCacheLock.withLock {
+			var candidate = CachedTrip(tripKey: detail.train.key, endpoint: endpoint, detail: detail, departure: departure, savedAt: 0, accessedAt: 0)
+			return try recording(manuallySaved == true ? .savedTrip : .trip, candidate.id) {
+				let existing: CachedTrip? = read(.trip, candidate.id)
+				if let automaticToken {
+					let current = automaticCacheToken(endpoint: endpoint)
+					guard automaticToken.partition == current.partition else { return .unchanged }
+					if automaticToken.generation != current.generation,
+						manuallySaved != true, existing?.manuallySaved != true, activeRide(endpoint: endpoint)?.tripKey != candidate.tripKey { return .unchanged }
+				}
+				if candidate.departure == nil, !Self.isFirstPositionalSave(candidate.tripKey, existing: existing, manuallySaved: manuallySaved) { candidate.departure = existing?.departure }
+				candidate.boardingStationID = existing?.boardingStationID
+				candidate.boardingStationName = existing?.boardingStationName
+				return try store(candidate, existing: existing, manuallySaved: manuallySaved) { old, new in
+					guard let newTime = new.sourceTimestamp else { return false }
+					guard let oldTime = old.sourceTimestamp else { return true }
+					return newTime > oldTime || (!old.isComplete && newTime >= oldTime)
+				}
 			}
 		}
 	}
@@ -205,24 +232,27 @@ public actor OfflineTransitStore {
 	/// and the active ride's trip stay. Removed entries are reported as evicted.
 	@discardableResult
 	public func removeAutomaticEntries(endpoint: String) throws -> OfflineEvictionReport {
-		try recording(.eviction, OfflineEndpoint.key(endpoint)) {
-			try requireWritable()
-			let partition = OfflineEndpoint.key(endpoint)
-			var index = loadIndex()
-			let protected = protectedIdentities()
-			var report = OfflineEvictionReport()
-			for entry in index.entries.values.sorted(by: { $0.identity < $1.identity }) where entry.endpoint == partition && !entry.manual && !protected.contains(entry.identity) {
-				if entry.kind == .trip, let trip: CachedTrip = read(.trip, entry.identity), trip.manuallySaved {
-					index.entries[entry.identity]?.manual = true
-					continue
+		try Self.automaticCacheLock.withLock {
+			try recording(.eviction, OfflineEndpoint.key(endpoint)) {
+				try requireWritable()
+				Self.automaticCacheGenerations[automaticCacheToken(endpoint: endpoint).partition] = UUID()
+				let partition = OfflineEndpoint.key(endpoint)
+				var index = loadIndex()
+				let protected = protectedIdentities()
+				var report = OfflineEvictionReport()
+				for entry in index.entries.values.sorted(by: { $0.identity < $1.identity }) where entry.endpoint == partition && !entry.manual && !protected.contains(entry.identity) {
+					if entry.kind == .trip, let trip: CachedTrip = read(.trip, entry.identity), trip.manuallySaved {
+						index.entries[entry.identity]?.manual = true
+						continue
+					}
+					let url = fileURL(entry.kind, entry.identity)
+					if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+					index.entries.removeValue(forKey: entry.identity)
+					if entry.kind == .trip { report.evictedTripKeys.append(entry.key) } else { report.evictedStationIDs.append(entry.key) }
 				}
-				let url = fileURL(entry.kind, entry.identity)
-				if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-				index.entries.removeValue(forKey: entry.identity)
-				if entry.kind == .trip { report.evictedTripKeys.append(entry.key) } else { report.evictedStationIDs.append(entry.key) }
+				try saveIndex(index)
+				return report
 			}
-			try saveIndex(index)
-			return report
 		}
 	}
 

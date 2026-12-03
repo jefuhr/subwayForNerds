@@ -14,15 +14,31 @@ final class FixtureAPI: URLProtocol, @unchecked Sendable {
 	private static let lock = NSLock()
 	nonisolated(unsafe) private static var responses: [String: Data] = [:]
 	nonisolated(unsafe) private static var counts: [String: Int] = [:]
+	nonisolated(unsafe) private static var held = Set<String>()
+	nonisolated(unsafe) private static var pending: [String: [(FixtureAPI, Data?)]] = [:]
 	static func set(_ path: String, _ data: Data) { lock.withLock { responses[path] = data } }
 	static func requests(_ path: String) -> Int { lock.withLock { counts[path, default: 0] } }
 	static func reset() { lock.withLock { responses = [:]; counts = [:] } }
+	static func hold(_ path: String) { lock.withLock { _ = held.insert(path) } }
+	static func release(_ path: String) {
+		let requests = lock.withLock { held.remove(path); return pending.removeValue(forKey: path) ?? [] }
+		for (request, data) in requests { request.respond(data) }
+	}
 	override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
 	override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 	override func startLoading() {
 		guard let url = request.url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
 		let key = components.path + (components.queryItems?.first { $0.name == "key" }.map { "?key=" + ($0.value ?? "") } ?? "")
-		let data = Self.lock.withLock { Self.counts[key, default: 0] += 1; return Self.responses[key] }
+		let (data, held) = Self.lock.withLock {
+			Self.counts[key, default: 0] += 1
+			let data = Self.responses[key]
+			if Self.held.contains(key) { Self.pending[key, default: []].append((self, data)); return (data, true) }
+			return (data, false)
+		}
+		if !held { respond(data) }
+	}
+	private func respond(_ data: Data?) {
+		guard let url = request.url else { return }
 		let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
 		client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
 		client?.urlProtocol(self, didLoad: data ?? Data("{}".utf8))
@@ -524,17 +540,32 @@ struct NativeStartupTests {
 		FixtureAPI.set(api + "stations", try JSONEncoder().encode([viewed, close, far]))
 		for station in [viewed, close, far] { FixtureAPI.set(api + "stations/\(station.id)/board", board(station, source: source)) }
 		for (key, minutes) in [("t1", 5.0), ("t2", 9.0), ("t3", 14.0), ("t4", 7.0)] { FixtureAPI.set(api + "trips?key=\(key)", trip(key, minutes: minutes, source: source)) }
+		try await automaticClearFetchRegressions(directory: directory.appendingPathComponent("clear-fetch"), stations: [viewed, close, far],
+			board: JSONDecoder().decode(Board.self, from: board(viewed, source: source)),
+			details: ["t1": JSONDecoder().decode(TripDetail.self, from: trip("t1", minutes: 5, source: source)),
+				"t2": JSONDecoder().decode(TripDetail.self, from: trip("t2", minutes: 9, source: source))])
 
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		try JSONEncoder().encode([viewed, close, far]).write(to: directory.appendingPathComponent("stations.json"))
 		try DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json")).save(DeviceSettings(settings: PortableSettings(), lastStation: "viewed"))
 		let model = AppModel(stateDirectory: directory)
 		let endpoint = model.endpoint
-		var foreground = Task { await model.runWhileActive() }
-		try await waitFor("viewed board snapshots", timeout: 1000) { model.readiness.boardSaved && model.readiness.wanted.count == 3 && model.readiness.savedCount == 3 }
-		try expect(model.readiness.wanted == ["t1", "t2", "t4"], "Two full trips per line and direction must be chosen, got \(model.readiness.wanted)")
-		try await waitFor("nearby board", timeout: 1000) { FixtureAPI.requests(api + "stations/close/board") > 0 }
 		let store = try expectValue(model.transitStore, "The offline store must open")
+		let expectedTrips = ["t1", "t2", "t4"]
+		var foreground = Task { await model.runWhileActive() }
+		try await waitForAsync("viewed board and complete trip snapshots", timeout: 1000) {
+			guard model.boardSavedAt != nil, await store.board(stationID: "viewed", endpoint: endpoint) != nil else { return false }
+			for key in expectedTrips {
+				guard await store.trip(key: key, endpoint: endpoint)?.isComplete == true else { return false }
+			}
+			return true
+		}
+		let trackedTrips = model.trackedFetches.compactMap { target -> String? in
+			if case .trip(let key) = target { return key }
+			return nil
+		}
+		try expect(trackedTrips == expectedTrips, "Two full trips per line and direction must be chosen, got \(trackedTrips)")
+		try await waitFor("nearby board", timeout: 1000) { FixtureAPI.requests(api + "stations/close/board") > 0 }
 		for _ in 0..<100 { if await store.board(stationID: "close", endpoint: endpoint) != nil { break }; try await Task.sleep(for: .milliseconds(10)) }
 		try expect(await store.board(stationID: "close", endpoint: endpoint)?.viewedStationID == "viewed", "Boards near the viewed station must be cached with their viewed station")
 		try expect(FixtureAPI.requests(api + "stations/far/board") == 0, "Stations beyond the radius of the viewed station must not be fetched")
@@ -557,7 +588,7 @@ struct NativeStartupTests {
 		await model.setSimulatedOutage(true)
 		try expect(!model.connected && model.endpoint == endpoint, "A simulated outage must keep the same endpoint")
 		await model.refreshBoard()
-		try expect(model.board?.station.id == "viewed" && model.boardIsCached && model.boardError?.contains("offline estimates") == true, "An outage must keep the viewed board as labeled offline estimates, got \(model.boardError ?? "nil")")
+		try expect(model.board?.station.id == "viewed" && model.boardIsCached && model.boardError == nil, "An outage must retain the viewed board for the offline estimate card without a missing-board error, got \(model.boardError ?? "nil")")
 		try expect(model.boardSavedAt != nil, "A board saved while live must say it was saved, not 'not saved offline', after the connection drops")
 		let clock = ContinuousClock()
 		let started = clock.now
@@ -616,7 +647,10 @@ struct NativeStartupTests {
 
 		await third.startRide("t1", detail: nil)
 		await third.removeAutomaticOfflineData()
-		try expect(await third.cachedTrip("t4") == nil && third.isTripSaved("t1") && third.activeRide?.tripKey == "t1" && third.activeRideTrip != nil && third.offlineActionError == nil, "Clearing automatic downloads keeps saved trains and the active ride")
+		try expect(await third.cachedTrip("t4") == nil, "Clearing automatic downloads must remove the automatic t4 snapshot")
+		try expect(third.isTripSaved("t1"), "Clearing automatic downloads must keep the manually saved t1 trip")
+		try expect(third.activeRide?.tripKey == "t1" && third.activeRideTrip != nil, "Clearing automatic downloads must keep the active ride and its snapshot, got ride \(String(describing: third.activeRide?.tripKey)) and snapshot \(String(describing: third.activeRideTrip?.tripKey))")
+		try expect(third.offlineActionError == nil, "Clearing automatic downloads must succeed, got \(third.offlineActionError ?? "nil")")
 		await third.endRide()
 		print("PASS: clearing automatic downloads keeps saved trains and the active ride")
 
@@ -638,6 +672,50 @@ struct NativeStartupTests {
 		try expect(third.offlineFailures.isEmpty, "Save failures can be dismissed")
 		print("PASS: failed offline saves are visible without hiding live data")
 		try await offlineReviewRegressions(directory: directory.appendingPathComponent("review"), stations: [viewed, close, far], source: source)
+	}
+
+	@MainActor static func automaticClearFetchRegressions(directory: URL, stations: [Station], board: Board, details: [String: TripDetail]) async throws {
+		let path = "/subwaysForNerds/api/v1/trips?key=t4"
+		let before = FixtureAPI.requests(path)
+		FixtureAPI.hold(path)
+		defer { FixtureAPI.release(path) }
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		try JSONEncoder().encode(stations).write(to: directory.appendingPathComponent("stations.json"))
+		try DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json")).save(DeviceSettings(settings: PortableSettings(), lastStation: "viewed"))
+		let cache = OfflineTransitStore(directory: directory.appendingPathComponent("OfflineTransit", isDirectory: true))
+		let endpoint = ProcessInfo.processInfo.environment["SFN_API_BASE_URL"]!
+		try await cache.saveBoard(board, endpoint: endpoint)
+		try await cache.saveTrip(details["t1"]!, endpoint: endpoint, manuallySaved: true)
+		try await cache.saveTrip(details["t2"]!, endpoint: endpoint)
+		try await cache.setActiveRide(ActiveRide(tripKey: "t2", boardingStationID: "viewed", startedAt: Date().timeIntervalSince1970), endpoint: endpoint)
+		let model = AppModel(stateDirectory: directory)
+		model.openTrip("t4")
+		let foreground = Task { await model.runWhileActive() }
+		defer { model.suspend(background: true); foreground.cancel() }
+		try await waitFor("held automatic t4 response", timeout: 500) { FixtureAPI.requests(path) > before }
+		let clearingModel = AppModel(stateDirectory: directory)
+		await clearingModel.restoreOffline()
+		await clearingModel.removeAutomaticOfflineData()
+		FixtureAPI.release(path)
+		try await waitFor("old t4 fetch to finish", timeout: 500) { model.liveTrips["t4"]?.detail != nil && model.fetchesInFlight == 0 }
+		try expect(await model.cachedTrip("t4") == nil, "An automatic response started before clear must not recreate its deleted snapshot")
+		let saved = await model.cachedTrip("t1")
+		try expect(model.isTripSaved("t1") && saved?.isComplete == true, "Clear must keep the manually saved complete trip")
+		try expect(model.activeRide?.tripKey == "t2" && model.activeRideTrip?.isComplete == true, "Clear must keep the active ride and its complete snapshot")
+		let refreshed = await model.refreshTrip("t4")
+		let fresh = await model.cachedTrip("t4")
+		try expect(refreshed == .completed && fresh?.isComplete == true, "A fresh request after clear may cache normally")
+		let beforeBackground = FixtureAPI.requests(path)
+		FixtureAPI.hold(path)
+		let backgroundFetch = Task { await model.refreshTrip("t4") }
+		try await waitFor("held background response", timeout: 500) { FixtureAPI.requests(path) > beforeBackground }
+		try await cache.removeTrip(key: "t4", endpoint: endpoint)
+		await stop(model, task: foreground, background: true)
+		FixtureAPI.release(path)
+		let backgroundOutcome = await backgroundFetch.value
+		let background = await model.cachedTrip("t4")
+		try expect(backgroundOutcome == .completed && background?.isComplete == true, "An ordinary background completion still caches when no clear invalidated it")
+		print("PASS: clear across models invalidates an in-flight automatic snapshot while keeping saved trips, rides, live details, fresh downloads and ordinary background completions")
 	}
 
 	@MainActor static func offlineReviewRegressions(directory: URL, stations: [Station], source: TimeInterval) async throws {
@@ -830,6 +908,14 @@ struct NativeStartupTests {
 	@MainActor static func waitFor(_ message: String = "condition", timeout: Int = 300, _ condition: @MainActor () -> Bool) async throws {
 		for _ in 0..<timeout {
 			if condition() { return }
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		throw Failure.expectation("Timed out waiting for \(message)")
+	}
+
+	@MainActor static func waitForAsync(_ message: String, timeout: Int = 300, _ condition: @MainActor () async -> Bool) async throws {
+		for _ in 0..<timeout {
+			if await condition() { return }
 			try await Task.sleep(for: .milliseconds(10))
 		}
 		throw Failure.expectation("Timed out waiting for \(message)")

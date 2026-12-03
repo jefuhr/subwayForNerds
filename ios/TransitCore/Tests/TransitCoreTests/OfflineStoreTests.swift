@@ -66,6 +66,65 @@ struct OfflineStoreTests {
 	let endpoint = OfflineFixtures.endpoint
 	let t0 = OfflineFixtures.start
 
+	@Test func clearInvalidatesAutomaticResponsesAcrossStoreInstancesAndProductionAliases() async throws {
+		let directory = OfflineFixtures.temporaryDirectory(); defer { try? FileManager.default.removeItem(at: directory) }
+		let old = makeStore(directory, clock: TestClock(t0))
+		let current = makeStore(directory, clock: TestClock(t0))
+		let token = await old.automaticCacheToken(endpoint: endpoint)
+		let board = OfflineFixtures.board(departures: [OfflineFixtures.departure("auto")])
+		try await old.saveBoard(board, endpoint: endpoint)
+		try await old.saveTrip(OfflineFixtures.detail("auto"), endpoint: endpoint)
+		try await current.removeAutomaticEntries(endpoint: "https://subwaysfornerds.juliet.nyc/api/v1/")
+		#expect(try await old.saveBoard(board, endpoint: endpoint, automaticToken: token) == .unchanged)
+		#expect(try await old.saveTrip(OfflineFixtures.detail("auto", timestamp: t0 + 60), endpoint: endpoint, automaticToken: token) == .unchanged)
+		#expect(await current.board(stationID: "101", endpoint: endpoint) == nil)
+		#expect(await current.trip(key: "auto", endpoint: endpoint) == nil)
+		let fresh = await old.automaticCacheToken(endpoint: endpoint)
+		#expect(try await old.saveTrip(OfflineFixtures.detail("auto"), endpoint: endpoint, automaticToken: fresh) == .stored)
+		#expect(await current.trip(key: "auto", endpoint: endpoint)?.isComplete == true)
+	}
+
+	@Test func clearKeepsSavedAndRiddenTripsEligibleForInFlightUpdates() async throws {
+		let directory = OfflineFixtures.temporaryDirectory(); defer { try? FileManager.default.removeItem(at: directory) }
+		let old = makeStore(directory, clock: TestClock(t0)), current = makeStore(directory, clock: TestClock(t0))
+		try await old.saveTrip(OfflineFixtures.detail("saved"), endpoint: endpoint, manuallySaved: true)
+		try await old.saveTrip(OfflineFixtures.detail("ride"), endpoint: endpoint)
+		try await old.setActiveRide(ActiveRide(tripKey: "ride", startedAt: t0), endpoint: endpoint)
+		let token = await old.automaticCacheToken(endpoint: endpoint)
+		try await current.removeAutomaticEntries(endpoint: endpoint)
+		for key in ["saved", "ride"] {
+			#expect(try await old.saveTrip(OfflineFixtures.detail(key, timestamp: t0 + 60), endpoint: endpoint, automaticToken: token) == .stored)
+			#expect(await current.trip(key: key, endpoint: endpoint)?.sourceTimestamp == t0 + 60)
+		}
+		#expect(await current.savedTrips(endpoint: endpoint).map(\.tripKey) == ["saved"])
+		#expect(await current.activeRide(endpoint: endpoint)?.tripKey == "ride")
+		#expect(try await old.saveTrip(OfflineFixtures.detail("explicit"), endpoint: endpoint, manuallySaved: true, automaticToken: token) == .stored)
+	}
+
+	@Test func automaticClearTokensAreIsolatedByCacheDirectoryAndEndpoint() async throws {
+		let directory = OfflineFixtures.temporaryDirectory(); defer { try? FileManager.default.removeItem(at: directory) }
+		let first = makeStore(directory.appendingPathComponent("one"), clock: TestClock(t0))
+		let second = makeStore(directory.appendingPathComponent("two"), clock: TestClock(t0))
+		let debug = "http://127.0.0.1:8092/api/v1/"
+		let otherEndpoint = await first.automaticCacheToken(endpoint: debug)
+		let otherDirectory = await second.automaticCacheToken(endpoint: endpoint)
+		try await first.removeAutomaticEntries(endpoint: endpoint)
+		#expect(try await first.saveTrip(OfflineFixtures.detail("debug"), endpoint: debug, automaticToken: otherEndpoint) == .stored)
+		#expect(try await second.saveTrip(OfflineFixtures.detail("other"), endpoint: endpoint, automaticToken: otherDirectory) == .stored)
+		#expect(try await first.saveTrip(OfflineFixtures.detail("wrong-partition"), endpoint: endpoint, automaticToken: otherEndpoint) == .unchanged)
+		try await first.saveTrip(OfflineFixtures.detail("saved"), endpoint: endpoint, manuallySaved: true)
+		try await first.saveTrip(OfflineFixtures.detail("ride"), endpoint: endpoint)
+		try await first.setActiveRide(ActiveRide(tripKey: "ride", startedAt: t0), endpoint: endpoint)
+		for token in [otherEndpoint, otherDirectory] {
+			for key in ["saved", "ride"] {
+				#expect(try await first.saveTrip(OfflineFixtures.detail(key, timestamp: t0 + 60), endpoint: endpoint, automaticToken: token) == .unchanged)
+				#expect(await first.trip(key: key, endpoint: endpoint)?.sourceTimestamp == t0)
+			}
+			#expect(try await first.saveTrip(OfflineFixtures.detail("explicit-wrong"), endpoint: endpoint, manuallySaved: true, automaticToken: token) == .unchanged)
+			#expect(await first.trip(key: "explicit-wrong", endpoint: endpoint) == nil)
+		}
+	}
+
 	private func makeStore(_ directory: URL, clock: TestClock, legacy: URL? = nil, readOnly: Bool = false) -> OfflineTransitStore {
 		OfflineTransitStore(directory: directory, legacyBoardDirectory: legacy, readOnly: readOnly, clock: clock.function)
 	}

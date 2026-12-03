@@ -110,10 +110,11 @@ jobs:
           xcrun --sdk iphonesimulator --show-sdk-version
       - run: npm ci
       - name: Native logic and startup integration tests
+        shell: bash
         run: |
           npm run test:native
-          bash scripts/test-native-startup.sh
-          bash scripts/test-native-account-choices.sh
+          bash scripts/test-native-startup.sh 2>&1 | tee artifacts/native-startup.log
+          bash scripts/test-native-account-choices.sh 2>&1 | tee artifacts/native-account-choices.log
       - name: Compile app, widget and UI tests for the simulator
         shell: bash
         run: |

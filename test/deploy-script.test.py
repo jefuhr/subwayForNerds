@@ -24,6 +24,31 @@ def event(kind, **fields):
 		output.write(json.dumps(dict(kind=kind, **fields)) + '\n')
 def finish(code=0): sys.exit(code)
 if name == 'sleep': finish()
+if name == 'gh':
+	path = args[-1]
+	event('ci', path=path)
+	if fail == 'ci-unavailable': finish(1)
+	sha = os.environ['DEPLOY_TEST_SHA']
+	run = dict(id=123, run_attempt=1, head_sha=sha, head_branch='main', event='push',
+		path='.github/workflows/pr-checks.yml', head_repository={'full_name': 'jefuhr/subwayForNerds'},
+		status='completed', conclusion='success')
+	if fail == 'ci-pending': run.update(status='queued', conclusion=None)
+	if fail == 'ci-failed': run['conclusion'] = 'failure'
+	if fail == 'ci-wrong-sha': run['head_sha'] = 'a' * 40
+	if '/workflows/pr-checks.yml/runs?' in path:
+		print(json.dumps({'total_count': 1, 'workflow_runs': [run]}))
+	elif '/runs/123/jobs?' in path:
+		names = ['Android build, lint, and native tests', 'iOS build and native tests', 'Web E2E (Chromium and WebKit)']
+		jobs = [dict(id=i+1, name=name, head_sha=sha, run_id=123, run_attempt=1, status='completed', conclusion='success') for i, name in enumerate(names)]
+		if fail == 'ci-skipped': jobs[1]['conclusion'] = 'skipped'
+		if fail == 'ci-missing': jobs.pop()
+		if fail == 'ci-duplicate': jobs.append(jobs[0])
+		if fail == 'ci-stale-attempt': jobs[1]['run_attempt'] = 0
+		print(json.dumps({'total_count': len(jobs), 'jobs': jobs}))
+	elif path.endswith('/runs/123'):
+		print(json.dumps(run))
+	else: finish(96)
+	finish()
 if name == 'npm':
 	action = args[-1]
 	event('npm', action=action)
@@ -120,6 +145,7 @@ class DeploymentTests(unittest.TestCase):
 			file.write_text(body)
 		(self.repo / 'node_modules').mkdir()
 		self.git('init', '-q', '-b', 'mobile' if APP == 'did' else 'main')
+		self.git('remote', 'add', 'origin', 'https://github.com/jefuhr/subwayForNerds.git')
 		self.git('add', '.')
 		self.git('-c', 'user.name=Deploy Test', '-c', 'user.email=deploy@example.invalid', 'commit', '-qm', 'previous')
 		self.previous = self.git('rev-parse', 'HEAD').stdout.strip()
@@ -135,16 +161,17 @@ class DeploymentTests(unittest.TestCase):
 		stub = self.bin / 'stub'
 		stub.write_text(f'#!{sys.executable}\n' + STUB)
 		stub.chmod(0o700)
-		for name in ('ssh', 'npm', 'curl', 'sleep'):
+		for name in ('ssh', 'npm', 'curl', 'sleep', 'gh'):
 			(self.bin / name).symlink_to(stub)
 
 	def git(self, *args):
 		return subprocess.run(['git', '-C', str(self.repo), *args], check=True, text=True, capture_output=True)
 
-	def run_script(self, *args, fail=''):
+	def run_script(self, *args, fail='', ci_sha=None):
 		env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'],
 				   BACKUP_DIR=str(self.backups), DEPLOY_TEST_ROOT=str(self.root),
-				   DEPLOY_TEST_APP=APP, DEPLOY_TEST_FAIL=fail, DEPLOY_TEST_OLD_SHA=self.previous)
+				   DEPLOY_TEST_APP=APP, DEPLOY_TEST_FAIL=fail, DEPLOY_TEST_OLD_SHA=self.previous,
+				   DEPLOY_TEST_SHA=ci_sha or self.sha, GITHUB_TOKEN='', GH_TOKEN='')
 		env[APP.upper() + '_REPO'] = str(self.repo)
 		env.pop(APP.upper() + '_BRANCH', None)
 		# The HTTPS failure fixture exercises every retry; self-hosted CI can be busy
@@ -161,6 +188,24 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertTrue(all(event['kind'] == 'ssh' for event in self.events()))
 		self.assertFalse(self.backups.exists())
+
+	def test_ci_gate_blocks_host_access_even_when_local_checks_are_skipped(self):
+		for fail in ('ci-unavailable', 'ci-pending', 'ci-failed', 'ci-skipped', 'ci-missing', 'ci-wrong-sha', 'ci-duplicate', 'ci-stale-attempt'):
+			for args in ((), ('--skip-tests', '--no-build', '--force')):
+				with self.subTest(fail=fail, args=args):
+					result = self.run_script(*args, fail=fail)
+					self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+					self.assertTrue(all(event['kind'] == 'ci' for event in self.events()), self.events())
+					self.assertFalse(self.backups.exists())
+
+	def test_ci_gate_checks_the_resolved_release_sha_instead_of_checkout_head(self):
+		result = self.run_script('--branch', self.previous, ci_sha=self.previous)
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		events = self.events()
+		self.assertEqual(events[0]['kind'], 'ci')
+		self.assertIn('head_sha=' + self.previous, events[0]['path'])
+		self.assertLess(next(i for i, event in enumerate(events) if event['kind'] == 'ci'),
+			next(i for i, event in enumerate(events) if event['kind'] == 'ssh'))
 
 	def test_success_ships_selected_commit_and_records_it_after_verification(self):
 		result = self.run_script()

@@ -132,6 +132,7 @@ export class FleetPackService {
       worker.once('exit', async code => {
         clearTimeout(timeout);
         let published: FleetPackManifest | undefined;
+        let terminalError: string | undefined;
         try {
           if (failure || !result || code !== 0 || this.stopped) throw failure || new Error(`Pack worker exited (${code})`);
           const base = process.env.APP_BASE || '/subwaysForNerds/';
@@ -144,12 +145,13 @@ export class FleetPackService {
           this.error = '';
           await this.cleanup(manifest.id).catch(error => { this.error = `Pack cleanup failed: ${error}`; });
           published = manifest;
-        } catch (error) { job.state = 'unavailable'; job.error = String(error); this.error = job.error; }
+        } catch (error) { terminalError = String(error); }
         finally {
           await rm(destination, { force: true }).catch(() => {});
           await rm(join(this.directory, `.building-${jobId}.json`), { force: true }).catch(() => {});
           this.active = undefined;
           if (published) { job.manifest = published; job.state = 'ready'; }
+          else { job.error = terminalError; this.error = terminalError || ''; job.state = 'unavailable'; }
           resolve();
         }
       });
@@ -195,9 +197,12 @@ export class FleetPackService {
     const candidates = await Promise.all([...this.retained.values()].map(async manifest => ({ manifest,
       info: await stat(join(this.directory, `${manifest.id}.jsonl.gz`)).catch(() => undefined) })));
     candidates.sort((a, b) => (a.info?.mtimeMs || 0) - (b.info?.mtimeMs || 0));
+    // A failed replacement must leave the newest good pack available, even when
+    // reclaiming all older packs cannot make enough room for the new build.
+    const protectedId = candidates.at(-1)?.manifest.id;
     for (const { manifest } of candidates) {
       if (free() >= required) break;
-      if (this.leases.has(manifest.id)) continue;
+      if (manifest.id === protectedId || this.leases.has(manifest.id)) continue;
       await this.remove(manifest);
     }
   }

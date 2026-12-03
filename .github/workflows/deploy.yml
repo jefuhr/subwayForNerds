@@ -1,7 +1,9 @@
 name: Deploy production
 
 on:
-  push:
+  workflow_run:
+    workflows: ['PR checks']
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -13,24 +15,30 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   deploy:
     concurrency:
       group: deploy-${{ github.repository }}-production
       cancel-in-progress: false
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: [self-hosted, macOS, ARM64, production-deploy]
     timeout-minutes: 30
     env:
       CI: 'true'
       SFN_REPO: ${{ github.workspace }}
-      DEPLOY_SHA: ${{ github.sha }}
-      DEPLOY_DRY_RUN: ${{ inputs.dry_run || false }}
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEPLOY_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.DEPLOY_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -53,9 +61,16 @@ jobs:
         shell: bash
         run: |
           bash -n deploy/deploy-sfn.sh
+          node --test test/deploy-ci.test.mjs
           python3 test/deploy-script.test.py
+      - name: Require successful checks for the deployment SHA
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node deploy/check-ci.mjs
       - name: Deploy the triggering commit
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           export BACKUP_DIR="$HOME/backups"
           task_args=(--branch "$DEPLOY_SHA")

@@ -86,7 +86,10 @@ struct WidgetTests {
 			for index in (0..<8).reversed() {
 				group.addTask {
 					let store = WidgetSharedStore(directory: directory)
-					try store.saveBoard(Board(station: boardStation, generatedAt: Double(index + 1)))
+					let timestamp = Double(index + 1)
+					try store.saveBoard(Board(station: boardStation, generatedAt: timestamp,
+						sources: [SourceState(id: "test", timestamp: timestamp)],
+						departures: [OfflineFixtures.departure("trip-\(index)", feed: "test", timestamp: timestamp)]))
 					try store.saveSelection(stationID: String(index), location: WidgetCoordinate(latitude: 40, longitude: -74, timestamp: Double(index + 1)))
 				}
 			}
@@ -94,8 +97,52 @@ struct WidgetTests {
 		}
 		let store = WidgetSharedStore(directory: directory)
 		#expect(store.board(stationID: "a")?.generatedAt == 8)
+		#expect(store.board(stationID: "a")?.sources.first?.timestamp == 8)
+		#expect(store.board(stationID: "a")?.departures.first?.tripKey == "trip-7")
 		#expect(store.selection()?.stationID == "7")
 		#expect(store.selection()?.location?.timestamp == 8)
+	}
+
+	@Test func generatedAtAloneDoesNotAdvanceWidgetSourceAge() throws {
+		let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let store = WidgetSharedStore(directory: directory)
+		try store.saveBoard(Board(station: station("empty"), generatedAt: 5))
+		try store.saveBoard(Board(station: station("empty"), generatedAt: 8))
+		#expect(store.board(stationID: "empty")?.generatedAt == 5, "A new response clock without source advancement cannot renew the saved snapshot")
+		try store.saveBoard(Board(station: station("a"), generatedAt: 5,
+			sources: [SourceState(id: "test", timestamp: 200, fetchedAt: 201)],
+			departures: [OfflineFixtures.departure("newer", feed: "test", timestamp: 200)]))
+		try store.saveBoard(Board(station: station("a"), generatedAt: 9999,
+			sources: [SourceState(id: "test", timestamp: 100, fetchedAt: 9999)],
+			departures: [OfflineFixtures.departure("older", feed: "test", timestamp: 100)]))
+		let saved = try #require(store.board(stationID: "a"))
+		#expect(saved.generatedAt == 5)
+		#expect(saved.sources.first?.timestamp == 200 && saved.sources.first?.fetchedAt == 201)
+		#expect(saved.departures.map(\.tripKey) == ["newer"])
+	}
+
+	@Test func concurrentBoardFeedMergesPreserveEachAdvancedSource() async throws {
+		let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let station = station("a"), timestamp = OfflineFixtures.start
+		let feeds = (0..<8).map { "feed-\($0)" }
+		try WidgetSharedStore(directory: directory).saveBoard(Board(station: station, generatedAt: timestamp,
+			sources: feeds.map { SourceState(id: $0, timestamp: timestamp) }))
+		try await withThrowingTaskGroup(of: Void.self) { group in
+			for (index, feed) in feeds.enumerated() {
+				group.addTask {
+					let update = Board(station: station, generatedAt: timestamp + 60,
+						sources: [SourceState(id: feed, timestamp: timestamp + 60)],
+						departures: [OfflineFixtures.departure(feed, route: String(index), feed: feed, timestamp: timestamp + 60)])
+					try WidgetSharedStore(directory: directory).saveBoard(update)
+				}
+			}
+			try await group.waitForAll()
+		}
+		let saved = try #require(WidgetSharedStore(directory: directory).board(stationID: "a"))
+		#expect(saved.sources.count == feeds.count && saved.sources.allSatisfy { $0.timestamp == timestamp + 60 })
+		#expect(Set(saved.departures.map(\.tripKey)) == Set(feeds))
 	}
 
 	@Test func projectionBalancesDirectionsFiltersBeforeLimitingAndExcludesCanceled() {

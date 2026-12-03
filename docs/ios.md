@@ -88,7 +88,10 @@ supported. Command-F opens station search and Command-R refreshes departures.
 ## Local Track Map Resources
 
 The Map tab renders the original track-map PDF with a separate train overlay.
-Prepare the version-matched PDF and topology before a local native build:
+The first distribution candidate defers this feature: Release builds do not expose
+the Map tab and exclude the prepared PDF and traced topology, even if local map
+resources exist in the checkout. Debug builds keep the existing map behavior.
+Prepare the version-matched PDF and topology only for a local Debug native build:
 
 ```sh
 node scripts/prepare-track-map.mjs --pdf /path/to/NYC_full_trackmap.pdf
@@ -98,8 +101,23 @@ The preparation command verifies the PDF SHA-256 against
 `data/track-map/nyc-2.6.8-v1.json` and copies resources to both native projects.
 Generated resource directories are ignored by Git. The source artwork is by
 vanshnookenraggen; written consent is still required before distributing an app
-that includes it. Without local resources, the Map tab reports that the map is
-unavailable and departure boards remain usable.
+that includes it. Without local resources, the Debug Map tab reports that the map
+is unavailable and departure boards remain usable.
+
+Before any distribution, check the actual archived app and exported IPA (including
+embedded extensions) for forbidden map paths and known artwork fingerprints:
+
+```sh
+python3 scripts/check-ios-map-free.py /path/to/SubwaysForNerds.xcarchive/Products/Applications/SubwaysForNerds.app
+python3 scripts/check-ios-map-free.py /path/to/exported.ipa
+```
+
+The focused source/packaging-policy regression checks run without Xcode:
+`python3 test/ios-map-free.test.py`. After a coordinated simulator slot, run
+`MapFreeReleaseUITests` using `xcodebuild test -configuration Release` on a dedicated
+iOS simulator, selecting only that test class and retaining the result bundle.
+This exercises the actual Release navigation; Debug fixture overrides are not
+available in Release. Keep the existing map acceptance suite on Debug.
 
 The API path is `track-map/{mapVersion}/snapshot`. Track evidence and estimated
 position are separate. Unknown or unreviewed track assignments stay near a

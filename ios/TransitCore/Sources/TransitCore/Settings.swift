@@ -242,8 +242,11 @@ private enum SettingsValidation {
 public struct SettingsSyncState: Codable, Sendable {
 	public var userID: String
 	public var baseline: PortableSettings
+	public var nativeBaseline: PortableSettings?
 	public var revision: Int
-	public init(userID: String, baseline: PortableSettings, revision: Int) { self.userID = userID; self.baseline = baseline; self.revision = revision }
+	public init(userID: String, baseline: PortableSettings, revision: Int, nativeBaseline: PortableSettings? = nil) {
+		self.userID = userID; self.baseline = baseline; self.revision = revision; self.nativeBaseline = nativeBaseline
+	}
 }
 public struct DeviceSettings: Codable, Sendable {
 	public var settings: PortableSettings

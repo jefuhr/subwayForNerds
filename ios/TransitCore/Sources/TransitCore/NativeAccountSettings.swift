@@ -13,22 +13,43 @@ public struct AccountSettingsRevision: Codable, Sendable {
 /// request fixture. Credential ownership and generation/cancellation checks
 /// remain in AccountModel; this type only prepares the settings transaction.
 public enum NativeAccountSettings {
-	public static func merge(base: PortableSettings?, local: PortableSettings, remote: PortableSettings?) throws -> SettingsMerge {
-		if let base, let remote {
-			return try SettingsMerge.merge(base: BetaAvailability.settings(base), local: local, remote: BetaAvailability.settings(remote))
+	public struct Transaction: Sendable {
+		public let base: PortableSettings
+		public let remote: PortableSettings
+		public let merged: SettingsMerge
+		public func outgoing(preserving wire: PortableSettings?) -> PortableSettings {
+			// A native no-op must never rewrite any part of the fresh wire
+			// revision, even if its native representation is lossy.
+			if let wire, merged.settings == remote { return wire }
+			return wire.map { BetaAvailability.forAccount(merged.settings, preserving: $0) } ?? merged.settings
 		}
-		return try SettingsMerge.merge(base: local, local: local, remote: local)
 	}
 
-	public static func outgoing(_ settings: PortableSettings, remote: PortableSettings?) -> PortableSettings {
-		remote.map { BetaAvailability.forAccount(settings, preserving: $0) } ?? settings
+	public static func prepare(sync: SettingsSyncState?, local: PortableSettings, remote: PortableSettings?, choices: [String: String] = [:]) throws -> Transaction {
+		guard let sync, let remote else {
+			return Transaction(base: local, remote: local, merged: try SettingsMerge.merge(base: local, local: local, remote: local, choices: choices))
+		}
+		// Legacy device records cannot distinguish every historical intent.
+		// Reconstruct only existing all-route overlays with hidden-only wire
+		// backing, using the *old wire metadata*, never the current edit.
+		let base = sync.nativeBaseline.map(BetaAvailability.settings)
+			?? overlayProjection(sync.baseline, preserving: local, backedBy: sync.baseline)
+		let projected = overlayProjection(remote, preserving: base, backedBy: sync.baseline)
+		let merged = try SettingsMerge.merge(base: base, local: local, remote: projected, choices: choices)
+		return Transaction(base: base, remote: projected, merged: merged)
 	}
 
-	/// The wire format cannot express a native all-route override together
-	/// with an explicit web-only route list. Preserve a *deliberately present*
-	/// native all-route override from the resolved transaction, never infer one
-	/// from the accepted hidden-only row. Deletions therefore remain absent.
+	/// Preserve a deliberately present all-route override in the accepted
+	/// native state, not one inferred from a hidden-only account row.
 	public static func acceptedProjection(_ settings: PortableSettings, preserving desired: PortableSettings) -> PortableSettings {
+		overlayProjection(settings, preserving: desired, backedBy: nil)
+	}
+
+	/// When reading a later wire revision, only overlays already backed by
+	/// hidden-only rows in the previous wire revision may carry over. Their
+	/// metadata follows the current wire row. A visible replacement or
+	/// deletion is an ordinary remote edit and cannot revive an overlay.
+	private static func overlayProjection(_ settings: PortableSettings, preserving native: PortableSettings, backedBy previous: PortableSettings?) -> PortableSettings {
 		var projected = BetaAvailability.settings(settings)
 		func permitted(_ id: String) -> Bool {
 			BetaAvailability.allows(id) && (!id.hasPrefix("combined:") || projected.combinedStations[id] != nil)
@@ -37,14 +58,20 @@ public enum NativeAccountSettings {
 			guard let routes else { return false }
 			return !routes.isEmpty && routes.allSatisfy { !BetaAvailability.allows($0) }
 		}
-		for (id, row) in desired.stations where permitted(id) && row.routes.isEmpty && hiddenOnly(settings.stations[id]?.routes) {
-			projected.stations[id] = row
+		for (id, row) in native.stations where permitted(id) && row.routes.isEmpty {
+			if var wire = settings.stations[id], hiddenOnly(wire.routes), previous == nil || hiddenOnly(previous?.stations[id]?.routes) {
+				wire.routes = []; projected.stations[id] = wire
+			}
 		}
-		for (id, row) in desired.widgets.stations where permitted(id) && row.routes.isEmpty && hiddenOnly(settings.widgets.stations[id]?.routes) {
-			projected.widgets.stations[id] = row
+		for (id, row) in native.widgets.stations where permitted(id) && row.routes.isEmpty {
+			if var wire = settings.widgets.stations[id], hiddenOnly(wire.routes), previous == nil || hiddenOnly(previous?.widgets.stations[id]?.routes) {
+				wire.routes = []; projected.widgets.stations[id] = wire
+			}
 		}
-		for (id, row) in desired.transfers.stations where permitted(id) && row.routes.isEmpty && hiddenOnly(settings.transfers.stations[id]?.routes) {
-			projected.transfers.stations[id] = row
+		for (id, row) in native.transfers.stations where permitted(id) && row.routes.isEmpty {
+			if var wire = settings.transfers.stations[id], hiddenOnly(wire.routes), previous == nil || hiddenOnly(previous?.transfers.stations[id]?.routes) {
+				wire.routes = []; projected.transfers.stations[id] = wire
+			}
 		}
 		return projected
 	}

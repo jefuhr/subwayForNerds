@@ -114,6 +114,7 @@ struct NativeStartupTests {
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		try await betaAvailabilityRegressions(directory: directory.appendingPathComponent("beta-availability"))
 		try await accountImportReviewRegression(directory: directory.appendingPathComponent("review-account-import"))
+		try await accountOverlayReviewRegression(directory: directory.appendingPathComponent("review-account-overlay"))
 		try transferFilterRegressions(directory: directory.appendingPathComponent("transfer-filters"))
 		try await transferBoardingRegressions(directory: directory.appendingPathComponent("transfer-boarding"))
 		let stations = [
@@ -287,26 +288,7 @@ struct NativeStartupTests {
 		config.protocolClasses = [ReviewAccountFixture.self]
 		let session = URLSession(configuration: config)
 		defer { session.invalidateAndCancel() }
-		func sync() async throws {
-			let request = NativeAccountSettings.readRequest(baseURL: ReviewAccountFixture.base, token: nil)
-			let (data, _) = try await session.data(for: request)
-			let remote = try JSONDecoder().decode(AccountSettingsRevision.self, from: data)
-			let local = app.portableSettings
-			let merged = try NativeAccountSettings.merge(base: app.settingsSync?.baseline, local: local, remote: remote.settings)
-			try expect(merged.conflicts.isEmpty, "Import must have a conflict-free account merge")
-			let outgoing = NativeAccountSettings.outgoing(merged.settings, remote: remote.settings)
-			let accepted: AccountSettingsRevision
-			if outgoing == remote.settings { accepted = remote }
-			else {
-				let put = try NativeAccountSettings.writeRequest(baseURL: ReviewAccountFixture.base, token: nil, settings: outgoing, revision: remote.revision)
-				let (acceptedData, _) = try await session.data(for: put)
-				accepted = try JSONDecoder().decode(AccountSettingsRevision.self, from: acceptedData)
-			}
-			let settings = try expectValue(accepted.settings, "Local account fixture must retain the PUT")
-			let acceptedNative = NativeAccountSettings.acceptedProjection(settings, preserving: merged.settings)
-			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: acceptedNative)
-			try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: "fixture-account", baseline: settings, revision: accepted.revision))
-		}
+		func sync() async throws { try await reviewAccountSync(app: app, session: session) }
 		// Import a replacement containing no override at all, then sync it.
 		var imported = PortableSettings()
 		imported.theme = "nyc-ferry"
@@ -339,6 +321,96 @@ struct NativeStartupTests {
 		try expect(ReviewAccountFixture.snapshot().1 == 2 && app.settingsSync?.revision == 9, "Both revision-guarded writes completed")
 		try expect(app.portableSettings.stations["602"]?.routes == ["1"] && app.portableSettings.widgets.stations["602"]?.routes == ["2"] && app.portableSettings.transfers.stations["602"]?.routes == ["3"], "Hidden routes do not reappear in native settings")
 		print("PASS: actual .nerds import followed by local account GET/If-Match PUT preserves hidden board, widget and transfer memberships without reviving native rows on receipt, relaunch or unchanged sync; second replacement preserves both sets")
+	}
+
+	@MainActor static func reviewAccountSync(app: AppModel, session: URLSession) async throws {
+		let request = NativeAccountSettings.readRequest(baseURL: ReviewAccountFixture.base, token: nil)
+		let (data, _) = try await session.data(for: request)
+		let remote = try JSONDecoder().decode(AccountSettingsRevision.self, from: data)
+		let local = app.portableSettings
+		let transaction = try NativeAccountSettings.prepare(sync: app.settingsSync, local: local, remote: remote.settings)
+		let merged = transaction.merged
+		try expect(merged.conflicts.isEmpty, "Fixture must have a conflict-free account merge")
+		let outgoing = transaction.outgoing(preserving: remote.settings)
+		let accepted: AccountSettingsRevision
+		if outgoing == remote.settings { accepted = remote }
+		else {
+			let put = try NativeAccountSettings.writeRequest(baseURL: ReviewAccountFixture.base, token: nil, settings: outgoing, revision: remote.revision)
+			let (acceptedData, _) = try await session.data(for: put)
+			accepted = try JSONDecoder().decode(AccountSettingsRevision.self, from: acceptedData)
+		}
+		let settings = try expectValue(accepted.settings, "Local account fixture must retain the PUT")
+		let acceptedNative = NativeAccountSettings.acceptedProjection(settings, preserving: merged.settings)
+		let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: acceptedNative)
+		try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: "fixture-account", baseline: settings, revision: accepted.revision, nativeBaseline: acceptedNative))
+	}
+
+	@MainActor static func accountOverlayReviewRegression(directory: URL) async throws {
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		let group = "combined:00000000-0000-0000-0000-000000000042"
+		let ids = ["602", group]
+		var web = PortableSettings()
+		web.combinedStations[group] = .init(name: "Mixed", stationIDs: ["602", "603", "njt-lr-30829"])
+		for id in ids {
+			web.stations[id] = StationPreference(direction: "SOUTH", routes: ["NJT-HBLR"], view: .family)
+			web.widgets.stations[id] = StationPreference(direction: "SOUTH", routes: ["NJT-NLR"])
+			web.transfers.stations[id] = TransferStationPreference(direction: "SOUTH", routes: ["NJT-RIVER"])
+		}
+		ReviewAccountFixture.seed(web)
+		var stored = DeviceSettings(settings: BetaAvailability.settings(web), lastStation: "602")
+		stored.sync = SettingsSyncState(userID: "fixture-account", baseline: web, revision: 7, nativeBaseline: stored.settings)
+		let store = DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json"))
+		try store.save(stored)
+		var app = AppModel(stateDirectory: directory)
+		let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [ReviewAccountFixture.self]
+		let session = URLSession(configuration: config)
+		defer { session.invalidateAndCancel() }
+
+		var imported = app.portableSettings
+		for id in ids {
+			imported.stations[id] = StationPreference(direction: "NORTH", view: .corridor)
+			imported.widgets.stations[id] = StationPreference(direction: "NORTH")
+			imported.transfers.stations[id] = TransferStationPreference(direction: "NORTH")
+		}
+		let url = directory.appendingPathComponent("overlay.nerds")
+		try NerdsSettingsFile(settings: imported, lastStation: "602").data().write(to: url)
+		app.previewSettingsFile(url)
+		try app.importSettings(try expectValue(app.pendingSettingsImport, "Overlay import"))
+		try await reviewAccountSync(app: app, session: session)
+		let (revision, writes) = ReviewAccountFixture.snapshot()
+		try expect(writes == 1 && revision.revision == 8 && app.portableSettings == imported, "Deliberate overlay accepted on both station and group")
+		try expect(try store.load()?.sync?.nativeBaseline == imported, "Accepted native baseline persists independently of wire")
+
+		// Simulate a later web edit with the same local HTTP revision guard.
+		web = try expectValue(revision.settings, "Accepted wire")
+		for id in ids {
+			web.stations[id]?.direction = "SOUTH"
+			web.stations[id]?.view = .family
+			web.widgets.stations[id] = nil
+			web.transfers.stations[id]?.direction = "SOUTH"
+		}
+		let request = try NativeAccountSettings.writeRequest(baseURL: ReviewAccountFixture.base, token: nil, settings: web, revision: revision.revision)
+		let (data, _) = try await session.data(for: request)
+		let edited = try JSONDecoder().decode(AccountSettingsRevision.self, from: data)
+		try expect(edited.revision == 9 && ReviewAccountFixture.snapshot().1 == 2, "Web edit committed on next revision")
+		try await reviewAccountSync(app: app, session: session)
+		for round in 1...2 {
+			let (remote, count) = ReviewAccountFixture.snapshot()
+			try expect(remote.settings == web && remote.revision == 9 && count == 2, "Unchanged iOS must not undo later web edits or send an extra PUT (round \(round))")
+			for id in ids {
+				try expect(app.portableSettings.stations[id] == StationPreference(direction: "SOUTH", view: .family), "Retain the local all-route overlay but honor latest web board metadata")
+				try expect(app.portableSettings.widgets.stations[id] == nil, "Honor deleted web widget override")
+				try expect(app.portableSettings.transfers.stations[id] == TransferStationPreference(direction: "SOUTH"), "Honor latest web transfer direction")
+			}
+			try expect(app.settingsSync?.nativeBaseline == app.portableSettings && app.settingsSync?.baseline == web, "Persist separate accepted native and wire baselines")
+			if round == 1 {
+				app = AppModel(stateDirectory: directory)
+				try await reviewAccountSync(app: app, session: session)
+			}
+		}
+		try expect(Set(app.portableSettings.combinedStations[group]?.stationIDs ?? []) == ["602", "603"], "Combined group keeps two permitted members")
+		try expect(Set(web.combinedStations[group]?.stationIDs ?? []) == ["602", "603", "njt-lr-30829"], "Wire group retains excluded membership")
+		print("PASS: later revision-guarded web edits survive unchanged native sync, relaunch and another sync for station and mixed combined group; no extra PUT")
 	}
 
 	@MainActor static func betaAvailabilityRegressions(directory: URL) async throws {

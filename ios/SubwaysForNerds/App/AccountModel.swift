@@ -59,6 +59,7 @@ final class AccountModel {
 	@ObservationIgnored private var lastObservedSettings: PortableSettings?
 	@ObservationIgnored private var conflictBase: PortableSettings?
 	@ObservationIgnored private var conflictRemote: AccountSettingsRevision?
+	@ObservationIgnored private var conflictRemoteNative: PortableSettings?
 	@ObservationIgnored private let apple = AppleAccountLogin()
 	init() {
 		#if DEBUG
@@ -147,7 +148,7 @@ final class AccountModel {
 			}
 			let result: AccountResponse = try await request("auth/" + provider + "/exchange", method: "POST", body: JSONSerialization.data(withJSONObject: ["challenge": challenge.id, "identityToken": identityToken, "code": code]))
 			if let sessionToken = result.token ?? token { try vault.write(sessionToken); token = sessionToken }
-			generation += 1; account = result.account; error = nil; first = nil; conflicts = []; conflictBase = nil; conflictRemote = nil
+			generation += 1; account = result.account; error = nil; first = nil; conflicts = []; conflictBase = nil; conflictRemote = nil; conflictRemoteNative = nil
 			signingIn = false; await sync()
 		} catch {
 			let failure = error as NSError
@@ -179,7 +180,7 @@ final class AccountModel {
 	}
 	private func disconnect() throws {
 		try vault.write(nil); token = nil; generation += 1; debounce?.cancel(); GIDSignIn.sharedInstance.signOut()
-		account = nil; first = nil; conflicts = []; conflictBase = nil; conflictRemote = nil; status = "Not signed in"; error = nil
+		account = nil; first = nil; conflicts = []; conflictBase = nil; conflictRemote = nil; conflictRemoteNative = nil; status = "Not signed in"; error = nil
 		if let app { try app.acceptSettings(app.portableSettings, sync: nil) }
 	}
 	private func invalidateSession() {
@@ -189,18 +190,18 @@ final class AccountModel {
 	func chooseInitial(remote: Bool) async {
 		guard let first, let settings = first.settings, let account, let app else { return }
 		do {
-			try app.acceptSettings(remote ? settings : app.portableSettings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: first.revision))
+			try app.acceptSettings(remote ? settings : app.portableSettings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: first.revision, nativeBaseline: BetaAvailability.settings(settings)))
 			self.first = nil; error = nil; await sync()
 		} catch { self.error = error.localizedDescription }
 	}
 	func resolve(_ choices: [String: String]) async {
-		guard let base = conflictBase, let remote = conflictRemote, let settings = remote.settings, let account, let app else { return }
+		guard let base = conflictBase, let remote = conflictRemote, let settings = remote.settings, let remoteNative = conflictRemoteNative, let account, let app else { return }
 		guard conflicts.allSatisfy({ AccountConflictChoices.isExplicit(choices[$0.path]) }) else { return }
 		do {
-			let merged = try SettingsMerge.merge(base: BetaAvailability.settings(base), local: app.portableSettings, remote: BetaAvailability.settings(settings), choices: choices)
+			let merged = try SettingsMerge.merge(base: base, local: app.portableSettings, remote: remoteNative, choices: choices)
 			guard merged.conflicts.isEmpty else { conflicts = merged.conflicts; return }
-			try app.acceptSettings(merged.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: remote.revision))
-			conflicts = []; conflictBase = nil; conflictRemote = nil; error = nil; await sync()
+			try app.acceptSettings(merged.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: remote.revision, nativeBaseline: remoteNative))
+			conflicts = []; conflictBase = nil; conflictRemote = nil; conflictRemoteNative = nil; error = nil; await sync()
 		} catch { self.error = error.localizedDescription }
 	}
 	func sync() async {
@@ -213,20 +214,21 @@ final class AccountModel {
 			guard requestGeneration == generation, !Task.isCancelled else { return }
 			if let message = app.settingsError { throw SettingsError.message(message) }
 			let local = app.portableSettings
-			let baseline = app.settingsSync?.userID == account.id ? app.settingsSync?.baseline : nil
-			if baseline == nil, let settings = remote.settings, BetaAvailability.settings(settings) != local { first = remote; status = "Choose settings to start syncing"; return }
-			let merged = try NativeAccountSettings.merge(base: baseline, local: local, remote: remote.settings)
-			if !merged.conflicts.isEmpty { conflictBase = baseline; conflictRemote = remote; conflicts = merged.conflicts; status = "Choose which changes to keep"; return }
-			let outgoing = NativeAccountSettings.outgoing(merged.settings, remote: remote.settings)
+			let sync = app.settingsSync?.userID == account.id ? app.settingsSync : nil
+			if sync == nil, let settings = remote.settings, BetaAvailability.settings(settings) != local { first = remote; status = "Choose settings to start syncing"; return }
+			let transaction = try NativeAccountSettings.prepare(sync: sync, local: local, remote: remote.settings)
+			let merged = transaction.merged
+			if !merged.conflicts.isEmpty { conflictBase = transaction.base; conflictRemoteNative = transaction.remote; conflictRemote = remote; conflicts = merged.conflicts; status = "Choose which changes to keep"; return }
+			let outgoing = transaction.outgoing(preserving: remote.settings)
 			let accepted: AccountSettingsRevision
 			if outgoing == remote.settings { accepted = remote }
 			else { accepted = try await requestResponse(NativeAccountSettings.writeRequest(baseURL: baseURL, token: token, settings: outgoing, revision: remote.revision)) }
 			guard requestGeneration == generation, !Task.isCancelled, let settings = accepted.settings else { return }
 			let acceptedNative = NativeAccountSettings.acceptedProjection(settings, preserving: merged.settings)
 			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: acceptedNative)
-			try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: accepted.revision))
+			try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: accepted.revision, nativeBaseline: acceptedNative))
 			lastObservedSettings = rebase.settings
-			if !rebase.conflicts.isEmpty { conflictBase = local; conflictRemote = accepted; conflicts = rebase.conflicts; status = "Choose which changes to keep" }
+			if !rebase.conflicts.isEmpty { conflictBase = local; conflictRemote = accepted; conflictRemoteNative = acceptedNative; conflicts = rebase.conflicts; status = "Choose which changes to keep" }
 			else { status = rebase.settings == acceptedNative ? "Settings synced" : "Changes waiting to sync" }
 		} catch {
 			guard requestGeneration == generation, !Task.isCancelled else { return }

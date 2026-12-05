@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -271,6 +272,43 @@ test('v2 low disk cleans staging and reports unavailable', async () => {
 			} finally { await packs.stop(); }
 		}
 	} finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('v2 low disk remains preparing until staging cleanup completes', async t => {
+	const dir = await mkdtemp(join(tmpdir(), 'sfn-pack-space-cleanup-'));
+	const source = join(dir, 'fleet.sqlite'), output = join(dir, 'packs'), store = seed(source);
+	const packs = new FleetPackService(source, output, { availableBytesForTests: [Number.MAX_SAFE_INTEGER, 0] });
+	let cleanupStarted!: () => void, releaseCleanup!: () => void;
+	const started = new Promise<void>(resolve => { cleanupStarted = resolve; });
+	const released = new Promise<void>(resolve => { releaseCleanup = resolve; });
+	const remove = fs.rm;
+	try {
+		await packs.start();
+		// Force the same interleaving that occurs when filesystem requests lag
+		// behind status polling on a busy server. Do not delay worker exit.
+		t.mock.method(fs, 'rm', async (path: Parameters<typeof remove>[0], options: Parameters<typeof remove>[1]) => {
+			if (typeof path === 'string' && path.startsWith(join(output, '.building-')) && path.endsWith('.jsonl.gz')) {
+				cleanupStarted();
+				await released;
+			}
+			return remove(path, options);
+		});
+		syncBuiltinESMExports();
+		const job = await packs.request(selection, now);
+		await Promise.race([started, ready(packs, job.jobId).then(() => { throw new Error('Pack completed before staging cleanup started'); })]);
+		assert.ok((await readdir(output)).some(name => name.endsWith('.jsonl.gz')), 'The low-disk worker must have created staging');
+		assert.equal(packs.status(job.jobId)?.state, 'preparing');
+		releaseCleanup();
+		assert.equal((await ready(packs, job.jobId))?.state, 'unavailable');
+		assert.deepEqual(await readdir(output), []);
+	} finally {
+		releaseCleanup();
+		await packs.stop();
+		t.mock.restoreAll();
+		syncBuiltinESMExports();
+		store.close();
+		await rm(dir, { recursive: true, force: true });
+	}
 });
 
 test('v2 failed replacement leaves the previous artifact readable after restart', async () => {

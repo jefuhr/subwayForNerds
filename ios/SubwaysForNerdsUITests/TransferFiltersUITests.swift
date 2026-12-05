@@ -39,7 +39,12 @@ final class TransferFiltersUITests: XCTestCase {
 		// Back again reaches the original train, with its boarding station captured before the station change.
 		app.navigationBars.buttons.element(boundBy: 0).tap()
 		XCTAssertTrue(app.descendants(matching: .any)["trainDetails"].firstMatch.waitForExistence(timeout: 10))
-		XCTAssertTrue(app.staticTexts["Boarding at 14 St-Union Sq"].waitForExistence(timeout: 5))
+		// The returned details list retains its scroll position at Connections.
+		// Materialize its header and assert the actual label through the stable ID.
+		let boarding = app.staticTexts["boardingStation"]
+		for _ in 0..<12 where !(boarding.exists && boarding.isHittable) { app.swipeDown() }
+		XCTAssertTrue(boarding.waitForExistence(timeout: 5))
+		XCTAssertEqual(boarding.label, "Boarding at 14 St-Union Sq")
 		returnToBoardList(in: app)
 		XCTAssertTrue(app.buttons["selectedStation"].label.contains("6 Av"), "The board stays on the opened station: \(app.buttons["selectedStation"].label)")
 

@@ -794,7 +794,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 	"exportedAt": "2026-10-06T12:00:00Z",
 	"lastStation": "602",
 	"settings": {
-		"favorites": ["602", "future:station"],
+		"favorites": ["602", "future:station", "njt-lr-30829"],
 		"theme": "hello-kitty",
 		"stations": {"602": {"direction": "SOUTH", "routes": ["4", "6"], "view": "family"}},
 		"widgets": {
@@ -807,12 +807,15 @@ final class SubwaysForNerdsUITests: XCTestCase {
 """.utf8).base64EncodedString()
 		let app = launch(settingsFile: encoded)
 		XCTAssertTrue(app.navigationBars["Import settings"].waitForExistence(timeout: 10))
+		XCTAssertTrue(app.staticTexts["2 favorite stations · 0 cars · 0 consists"].exists)
+		XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "njt-lr-30829")).firstMatch.exists)
 		app.buttons["Cancel"].tap()
 		scrollTo(app.buttons["theme_subway"], in: app)
 		XCTAssertTrue(app.buttons["theme_subway"].isSelected)
 		app.terminate()
 		let restored = launch(reset: false, settingsFile: encoded)
 		XCTAssertTrue(restored.navigationBars["Import settings"].waitForExistence(timeout: 10))
+		XCTAssertTrue(restored.staticTexts["2 favorite stations · 0 cars · 0 consists"].exists)
 		let confirm = restored.buttons["confirmSettingsImport"]
 		scrollTo(confirm, in: restored); confirm.tap()
 		scrollTo(restored.buttons["theme_hello-kitty"], in: restored)

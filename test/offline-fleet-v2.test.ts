@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import fsPromises, { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -274,41 +274,71 @@ test('v2 low disk cleans staging and reports unavailable', async () => {
 	} finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('v2 low disk remains preparing until staging cleanup completes', async t => {
-	const dir = await mkdtemp(join(tmpdir(), 'sfn-pack-space-cleanup-'));
+test('v2 failed builds remain preparing until staging cleanup completes', async t => {
+	for (const availableBytesForTests of [[0], [Number.MAX_SAFE_INTEGER, 0]]) {
+		await t.test(`available bytes: ${availableBytesForTests.join(', ')}`, { timeout: 10_000 }, async t => {
+			const dir = await mkdtemp(join(tmpdir(), 'sfn-pack-cleanup-'));
+			const source = join(dir, 'fleet.sqlite'), output = join(dir, 'packs'), store = seed(source);
+			const packs = new FleetPackService(source, output, { availableBytesForTests });
+			let cleanupStarted!: () => void, releaseCleanup!: () => void;
+			const started = new Promise<void>(resolve => { cleanupStarted = resolve; });
+			const released = new Promise<void>(resolve => { releaseCleanup = resolve; });
+			const remove = fsPromises.rm;
+			t.mock.method(fsPromises, 'rm', async (path: Parameters<typeof remove>[0], options: Parameters<typeof remove>[1]) => {
+				if (String(path).startsWith(join(output, '.building-'))) {
+					cleanupStarted();
+					await released;
+				}
+				return remove(path, options);
+			});
+			syncBuiltinESMExports();
+			try {
+				await packs.start();
+				const job = await packs.request(selection, now);
+				await started;
+				assert.equal(packs.status(job.jobId)?.state, 'preparing', 'Terminal status must wait for staging cleanup');
+				releaseCleanup();
+				const failed = await ready(packs, job.jobId);
+				assert.equal(failed?.state, 'unavailable');
+				assert.match(failed?.error ?? '', /Insufficient disk space/);
+				assert.equal(failed?.progress, undefined);
+				assert.deepEqual(await readdir(output), []);
+			} finally {
+				releaseCleanup();
+				await packs.stop();
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+				store.close();
+				await rm(dir, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
+test('v2 low disk reclamation preserves the last good artifact during a failed replacement', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'sfn-pack-reclaim-'));
 	const source = join(dir, 'fleet.sqlite'), output = join(dir, 'packs'), store = seed(source);
-	const packs = new FleetPackService(source, output, { availableBytesForTests: [Number.MAX_SAFE_INTEGER, 0] });
-	let cleanupStarted!: () => void, releaseCleanup!: () => void;
-	const started = new Promise<void>(resolve => { cleanupStarted = resolve; });
-	const released = new Promise<void>(resolve => { releaseCleanup = resolve; });
-	const remove = fs.rm;
+	let packs = new FleetPackService(source, output);
 	try {
 		await packs.start();
-		// Force the same interleaving that occurs when filesystem requests lag
-		// behind status polling on a busy server. Do not delay worker exit.
-		t.mock.method(fs, 'rm', async (path: Parameters<typeof remove>[0], options: Parameters<typeof remove>[1]) => {
-			if (typeof path === 'string' && path.startsWith(join(output, '.building-')) && path.endsWith('.jsonl.gz')) {
-				cleanupStarted();
-				await released;
-			}
-			return remove(path, options);
-		});
-		syncBuiltinESMExports();
-		const job = await packs.request(selection, now);
-		await Promise.race([started, ready(packs, job.jobId).then(() => { throw new Error('Pack completed before staging cleanup started'); })]);
-		assert.ok((await readdir(output)).some(name => name.endsWith('.jsonl.gz')), 'The low-disk worker must have created staging');
-		assert.equal(packs.status(job.jobId)?.state, 'preparing');
-		releaseCleanup();
-		assert.equal((await ready(packs, job.jobId))?.state, 'unavailable');
-		assert.deepEqual(await readdir(output), []);
-	} finally {
-		releaseCleanup();
+		const initial = await packs.request(selection, now);
+		const saved = (await ready(packs, initial.jobId))!.manifest!;
+		const bytes = await readFile(join(output, `${saved.id}.jsonl.gz`));
 		await packs.stop();
-		t.mock.restoreAll();
-		syncBuiltinESMExports();
-		store.close();
-		await rm(dir, { recursive: true, force: true });
-	}
+		packs = new FleetPackService(source, output, { reserveBytes: Number.MAX_SAFE_INTEGER });
+		await packs.start();
+		const replacement = await packs.request({ equipment: [], yards: [], historyDays: 30 }, now);
+		assert.equal((await ready(packs, replacement.jobId))?.state, 'unavailable');
+		assert.deepEqual(await readFile(join(output, `${saved.id}.jsonl.gz`)), bytes);
+		const previous = await packs.artifact(saved.id);
+		assert.equal(previous?.stat.size, saved.archiveByteLength);
+		await previous?.file.close(); previous?.release();
+		assert.ok(!(await readdir(output)).some(name => name.startsWith('.building-')));
+		await packs.stop();
+		packs = new FleetPackService(source, output);
+		await packs.start();
+		assert.equal((await packs.request(selection, now)).manifest?.id, saved.id, 'The previous manifest must survive restart');
+	} finally { await packs.stop(); store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test('v2 failed replacement leaves the previous artifact readable after restart', async () => {

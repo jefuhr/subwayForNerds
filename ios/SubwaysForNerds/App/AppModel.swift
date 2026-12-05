@@ -913,9 +913,9 @@ final class AppModel {
 	}
 
 	@discardableResult
-	private func storeBoard(_ value: Board, endpoint requestedEndpoint: String, viewed: String? = nil, distance: Double? = nil) async -> Bool {
+	private func storeBoard(_ value: Board, endpoint requestedEndpoint: String, viewed: String? = nil, distance: Double? = nil, token: OfflineTransitStore.AutomaticCacheToken?) async -> Bool {
 		guard let transitStore else { return false }
-		let saved = (try? await transitStore.saveBoard(value, endpoint: requestedEndpoint, viewedStationID: viewed, distanceMeters: distance)) != nil
+		let saved = (try? await transitStore.saveBoard(value, endpoint: requestedEndpoint, viewedStationID: viewed, distanceMeters: distance, automaticToken: token)) != nil
 		let failures = await transitStore.failures()
 		let savedAt = saved ? await transitStore.board(stationID: value.station.id, endpoint: requestedEndpoint)?.savedAt : nil
 		guard requestedEndpoint == endpoint else { return saved }
@@ -927,10 +927,10 @@ final class AppModel {
 		return saved
 	}
 
-	private func storeTrip(_ detail: TripDetail, key: String) async {
+	private func storeTrip(_ detail: TripDetail, key: String, token: OfflineTransitStore.AutomaticCacheToken?) async {
 		guard let transitStore else { return }
 		let requestedEndpoint = endpoint
-		_ = try? await transitStore.saveTrip(detail, endpoint: requestedEndpoint, departure: boardDeparture(key))
+		_ = try? await transitStore.saveTrip(detail, endpoint: requestedEndpoint, departure: boardDeparture(key), automaticToken: token)
 		let failures = await transitStore.failures()
 		guard requestedEndpoint == endpoint else { return }
 		offlineFailures = failures
@@ -1006,6 +1006,7 @@ final class AppModel {
 		let requestedEndpoint = endpoint
 		let generation = boardGeneration
 		let client = api
+		let cacheToken = await transitStore?.automaticCacheToken(endpoint: requestedEndpoint)
 		let target = OfflineFetchTarget.board(stationID: id)
 		// Only a board the screen is still waiting for reports its download.
 		let tracked = board == nil && id == stationID ? trackFetch(target) : nil
@@ -1016,7 +1017,7 @@ final class AppModel {
 			guard requestedEndpoint == endpoint else { return }
 			if combinedStations[stationID] != nil, selectedMemberIDs.contains(id), generation == boardGeneration {
 				_ = try? widgetStore?.saveBoard(value, endpoint: requestedEndpoint)
-				let saved = await storeBoard(value, endpoint: requestedEndpoint)
+				let saved = await storeBoard(value, endpoint: requestedEndpoint, token: cacheToken)
 				let savedAt = saved ? await transitStore?.board(stationID: id, endpoint: requestedEndpoint)?.savedAt : nil
 				guard requestedEndpoint == endpoint, generation == boardGeneration, selectedMemberIDs.contains(id) else { return }
 				memberBoards[id] = MemberBoardSnapshot(station: value.station, board: value, cached: !connected, savedAt: savedAt, error: nil)
@@ -1032,13 +1033,13 @@ final class AppModel {
 				now = fixedNow ?? Date().timeIntervalSince1970
 				recordRecent(id)
 				persist()
-				await storeBoard(value, endpoint: requestedEndpoint)
+				await storeBoard(value, endpoint: requestedEndpoint, token: cacheToken)
 				planOffline()
 				return
 			}
 			let viewed = station
 			let distance = viewed.map { Display.distanceMeters(lat1: $0.lat, lon1: $0.lon, lat2: value.station.lat, lon2: value.station.lon) }
-			await storeBoard(value, endpoint: requestedEndpoint, viewed: viewed?.id, distance: distance)
+			await storeBoard(value, endpoint: requestedEndpoint, viewed: viewed?.id, distance: distance, token: cacheToken)
 			if realStationIDs(favorites).contains(id) {
 				_ = try? widgetStore?.saveBoard(value, endpoint: requestedEndpoint)
 				syncWidgets(reload: false)
@@ -1065,6 +1066,7 @@ final class AppModel {
 	private func performTrip(_ key: String) async {
 		let requestedEndpoint = endpoint
 		let client = api
+		let cacheToken = await transitStore?.automaticCacheToken(endpoint: requestedEndpoint)
 		let target = OfflineFetchTarget.trip(key: key)
 		let tracked = openTrips[key] != nil && liveTrips[key]?.detail == nil ? trackFetch(target) : nil
 		defer { endFetch(target, token: tracked?.token) }
@@ -1075,7 +1077,7 @@ final class AppModel {
 			let open = openTrips[key] != nil
 			if open { liveTrips[key] = LiveTrip(detail: value) }
 			if !OfflineIdentity.isPositionalTrip(key), snapshotKeys.contains(key) || activeRide?.tripKey == key || isTripSaved(key) || open && offlinePreferences.saveOpenedTrips {
-				await storeTrip(value, key: key)
+				await storeTrip(value, key: key, token: cacheToken)
 			}
 		} catch {
 			// A trip missing from the feed is not a cancellation; any snapshot stays as saved.

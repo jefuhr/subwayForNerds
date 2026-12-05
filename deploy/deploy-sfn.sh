@@ -70,6 +70,11 @@ die() { printf '\n\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
 git -C "$REPO" rev-parse --verify --quiet "$BRANCH" >/dev/null || die "no branch '$BRANCH' in $REPO"
 
 LOCAL_SHA=$(git -C "$REPO" rev-parse "$BRANCH")
+if [[ "$DRY_RUN" == 0 ]]; then
+  say "requiring successful remote Android, iOS and web checks for $LOCAL_SHA"
+  node "$(dirname -- "${BASH_SOURCE[0]}")/check-ci.mjs" --sha "$LOCAL_SHA" --repo "$REPO" ||
+    die "required GitHub CI checks are unavailable or unsuccessful — refusing to deploy"
+fi
 DEPLOYED_SHA=$("${SSH[@]}" "cat $APP_DIR/DEPLOYED_SHA 2>/dev/null" || true)
 
 say "deploying ${BRANCH} → ${HOST}${APP_DIR}"

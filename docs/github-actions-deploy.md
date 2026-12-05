@@ -1,8 +1,22 @@
 # GitHub Actions deployment
 
-`Deploy production` runs on pushes to `main` and manual dispatches of that branch. A manual run on another branch is skipped. Set `dry_run` to inspect the host without backing up, building, restarting, or recording a release. The workflow deploys the exact triggering SHA, including on reruns.
+`Deploy production` runs after `PR checks` completes for a push to `main`, and on manual dispatches of that branch. A manual run on another branch is skipped. Automatic runs check out and deploy `workflow_run.head_sha`; manual runs use the dispatch SHA. They never substitute the current default-branch SHA for the commit that was checked.
 
-The workflow uses `deploy/deploy-sfn.sh` from the checked-out commit, with `SFN_REPO` pointing to its isolated Actions workspace. It does not deploy uncommitted files from the existing local app folder. Tests and builds remain enabled on real deployments. The existing hosted CI workflows continue independently; deployment uses the script's own test/build gates.
+Both paths run `deploy/check-ci.mjs` immediately before the production script. It requires the latest `PR checks` run for that exact SHA to be a completed, successful push run from this repository's `main`, sourced from `.github/workflows/pr-checks.yml`. Each required job must appear exactly once, report the same SHA, run ID and attempt, and have status `completed` and conclusion `success`:
+
+- `Android build, lint, and native tests`
+- `iOS build and native tests`
+- `Web E2E (Chromium and WebKit)`
+
+Pending, failed, cancelled, skipped, neutral, missing, duplicate, stale-attempt, wrong-SHA and unavailable evidence blocks deployment. The verifier uses the workflow-specific GitHub Actions API with `actions: read`, queries all conclusions instead of selecting an old success, and rechecks the run and latest run list after reading jobs. API errors, missing credentials, malformed responses and incomplete result pages fail closed. When retrying checks, use **Re-run all jobs** on that SHA's push-triggered `PR checks` run so all required jobs have successful results from the latest attempt; an earlier attempt cannot supply missing jobs.
+
+Set `dry_run` on a manual dispatch to inspect the host without requiring successful CI, backing up, building, restarting, or recording a release. The workflow passes `--dry-run` to the production script; the CI exception authorizes inspection only. An automatic run cannot enable this exception.
+
+The workflow uses `deploy/deploy-sfn.sh` from the checked-out commit, with `SFN_REPO` pointing to its isolated Actions workspace. It does not deploy uncommitted files from the existing local app folder. The script's own tests and builds remain enabled on real deployments, in addition to the required hosted checks.
+
+Direct command-line deployments run the same verifier against the resolved `--branch` commit before any host access. The repository comes from the checkout's GitHub `origin`; credentials come from `GITHUB_TOKEN` or the existing authenticated `gh` CLI, without printing tokens. Missing tools or access fail closed. `--skip-tests`, `--no-build`, and `--force` never bypass remote CI. Local tests, including successful uncommitted changes, cannot authorize a commit whose remote checks are unavailable or unsuccessful. Direct `--dry-run` remains an inspection without the remote CI requirement.
+
+The API contracts are documented in GitHub's [workflow run API](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow), [workflow jobs API](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run), and [`workflow_run` trigger reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
 
 ## Runner on this Mac
 
@@ -54,10 +68,11 @@ The deployment fixtures use temporary repositories and simulated SSH, npm, Docke
 
 ```sh
 python3 test/deploy-script.test.py
+node --test test/deploy-ci.test.mjs
 bash -n deploy/deploy-sfn.sh
 ```
 
-Before the first automatic deployment, run a dry run from a fresh production-branch checkout with `SFN_REPO` set to that checkout and `--branch` set to its full commit SHA. After publication, inspect the first deployment log, the public endpoints checked by the script, and the recorded `DEPLOYED_SHA`. Publishing this workflow to `main` immediately triggers a real deployment.
+Before the first automatic deployment, run a dry run from a fresh production-branch checkout with `SFN_REPO` set to that checkout and `--branch` set to its full commit SHA. After publication, inspect the first deployment log, the required check run and job results, the public endpoints checked by the script, and the recorded `DEPLOYED_SHA`. Publishing this workflow to `main` makes that push eligible for deployment only after its required checks succeed. Local verifier fixtures do not prove the published workflow ran or that a deployment occurred.
 
 ## Current production URLs and startup
 

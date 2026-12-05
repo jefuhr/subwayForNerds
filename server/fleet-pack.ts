@@ -200,9 +200,12 @@ export class FleetPackService {
     const candidates = await Promise.all([...this.retained.values()].map(async manifest => ({ manifest,
       info: await stat(join(this.directory, `${manifest.id}.jsonl.gz`)).catch(() => undefined) })));
     candidates.sort((a, b) => (a.info?.mtimeMs || 0) - (b.info?.mtimeMs || 0));
+    // A failed replacement must leave the newest good pack available, even when
+    // reclaiming all older packs cannot make enough room for the new build.
+    const protectedId = candidates.at(-1)?.manifest.id;
     for (const { manifest } of candidates) {
       if (free() >= required) break;
-      if (this.leases.has(manifest.id)) continue;
+      if (manifest.id === protectedId || this.leases.has(manifest.id)) continue;
       await this.remove(manifest);
     }
   }

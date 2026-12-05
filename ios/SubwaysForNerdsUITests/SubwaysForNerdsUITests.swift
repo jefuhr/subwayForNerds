@@ -25,11 +25,12 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		XCTAssertTrue(app.buttons["selectedStation"].waitForExistence(timeout: 10))
 		XCTAssertTrue(app.buttons["selectedStation"].label.contains("Hoboken"))
 		XCTAssertFalse(app.buttons["departure_njt-ui-njt-lr-30829"].exists)
-		let departure = app.buttons["departure_path-beta-fixture"]
+		let departure = app.buttons["departure_path|beta-fixture"]
 		XCTAssertTrue(departure.waitForExistence(timeout: 10))
 		app.buttons["toggleFavorite"].tap()
 		departure.tap()
 		XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "33rd Street")).firstMatch.waitForExistence(timeout: 10))
+		XCTAssertFalse(app.buttons["startRide"].exists, "PATH arrivals are positional, not ride identities")
 		screenshot("beta-path-allowed-trip", app: app)
 		app.terminate()
 		let offline = launch(reset: false, offline: true)

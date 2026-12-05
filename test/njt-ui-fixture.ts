@@ -44,7 +44,7 @@ export function installNjtUIFixture(service: TransitService) {
 	// accidentally hiding all New Jersey stations or regional departures.
 	const path = service.catalog.find(station => station.id === 'path-hob')!;
 	const part = path.parts[0];
-	const key = 'path-beta-fixture';
+	const key = 'path|beta-fixture';
 	const source = { id: 'path', timestamp: now, fetchedAt: now, error: null };
 	const train: Train = {
 		key, feed: 'path', tripId: key, route: 'PATH-HOB-33', destination: '33rd Street', direction: 'TO_NY',

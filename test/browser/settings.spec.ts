@@ -54,7 +54,7 @@ test('account sync preserves offline edits and requires explicit conflict resolu
 test('privacy remains a standalone document under the installed service worker',async({page})=>{
 	await page.goto('./');await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
 	await page.reload();await page.goto('./privacy.html');
-	await expect(page.getByRole('heading',{name:'Privacy',exact:true})).toBeVisible();
+	await expect(page.getByRole('heading',{name:'Subway Nerds privacy policy',exact:true})).toBeVisible();
 	await expect(page.getByRole('heading',{name:'Optional accounts'})).toBeVisible();
 });
 

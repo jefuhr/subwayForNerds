@@ -10,7 +10,7 @@ struct BetaAvailabilityTests {
 		web.transfers.stations["602"] = TransferStationPreference(direction: "SOUTH", routes: ["NJT-RIVER", "4"])
 		web.stations["603"] = StationPreference(routes: ["4"])
 		let base = BetaAvailability.settings(web)
-		#expect(base.stations["602"]?.routes == [] && base.widgets.stations["602"]?.routes == [])
+		#expect(base.stations["602"] == nil && base.widgets.stations["602"] == nil)
 		var imported = PortableSettings()
 		imported.theme = "nyc-ferry"
 		let file = try NerdsSettingsFile.decode(NerdsSettingsFile(settings: imported, lastStation: "602").data())
@@ -21,6 +21,11 @@ struct BetaAvailabilityTests {
 		#expect(outgoing.widgets.stations["602"] == web.widgets.stations["602"])
 		#expect(outgoing.transfers.stations["602"] == TransferStationPreference(direction: "SOUTH", routes: ["NJT-RIVER"]))
 		#expect(outgoing.stations["603"] == nil)
+		let accepted = BetaAvailability.settings(outgoing)
+		#expect(accepted.stations["602"] == nil && accepted.widgets.stations["602"] == nil && accepted.transfers.stations["602"] == nil)
+		let same = try NativeAccountSettings.merge(base: outgoing, local: accepted, remote: outgoing)
+		#expect(same.conflicts.isEmpty && same.settings == accepted)
+		#expect(NativeAccountSettings.outgoing(same.settings, remote: outgoing) == outgoing)
 		imported.stations["602"] = StationPreference(routes: ["1"])
 		imported.widgets.stations["602"] = StationPreference(routes: ["2"])
 		imported.transfers.stations["602"] = TransferStationPreference(routes: ["3"])
@@ -28,6 +33,45 @@ struct BetaAvailabilityTests {
 		#expect(Set(replaced.stations["602"]!.routes) == ["NJT-HBLR", "1"])
 		#expect(Set(replaced.widgets.stations["602"]!.routes) == ["NJT-NLR", "2"])
 		#expect(Set(replaced.transfers.stations["602"]!.routes) == ["NJT-RIVER", "3"])
+	}
+
+	@Test func hiddenOnlyRowsAreNotNativeOverridesButExplicitAllRouteRowsRemain() throws {
+		var web = PortableSettings()
+		web.stations["602"] = StationPreference(direction: "SOUTH", routes: ["NJT-HBLR"], view: .family)
+		web.widgets.stations["602"] = StationPreference(direction: "NORTH", routes: ["NJT-NLR"], view: .corridor)
+		web.transfers.stations["602"] = TransferStationPreference(direction: "SOUTH", routes: ["NJT-RIVER"])
+		web.stations["603"] = StationPreference(direction: "NORTH", routes: [], view: .corridor)
+		web.widgets.stations["603"] = StationPreference(direction: "SOUTH", routes: [])
+		web.transfers.stations["603"] = TransferStationPreference(direction: "NORTH", routes: [])
+		let native = BetaAvailability.settings(web)
+		#expect(native.stations["602"] == nil && native.widgets.stations["602"] == nil && native.transfers.stations["602"] == nil)
+		#expect(native.stations["603"] == web.stations["603"] && native.widgets.stations["603"] == web.widgets.stations["603"] && native.transfers.stations["603"] == web.transfers.stations["603"])
+		#expect(BetaAvailability.forAccount(native, preserving: web) == web)
+		#expect(BetaAvailability.settings(native) == native)
+	}
+
+	@Test func explicitLocalAllRouteOverrideSurvivesHiddenRemoteMembership() throws {
+		var remote = PortableSettings()
+		remote.stations["602"] = StationPreference(direction: "SOUTH", routes: ["NJT-HBLR"], view: .family)
+		remote.widgets.stations["602"] = StationPreference(direction: "SOUTH", routes: ["NJT-NLR"])
+		remote.transfers.stations["602"] = TransferStationPreference(direction: "SOUTH", routes: ["NJT-RIVER"])
+		var desired = BetaAvailability.settings(remote)
+		desired.stations["602"] = StationPreference(direction: "NORTH", routes: [], view: .corridor)
+		desired.widgets.stations["602"] = StationPreference(direction: "NORTH", routes: [])
+		desired.transfers.stations["602"] = TransferStationPreference(direction: "NORTH", routes: [])
+		let outgoing = NativeAccountSettings.outgoing(desired, remote: remote)
+		#expect(outgoing.stations["602"]?.routes == ["NJT-HBLR"])
+		#expect(outgoing.widgets.stations["602"]?.routes == ["NJT-NLR"])
+		#expect(outgoing.transfers.stations["602"]?.routes == ["NJT-RIVER"])
+		let accepted = NativeAccountSettings.acceptedProjection(outgoing, preserving: desired)
+		#expect(accepted == desired)
+		let next = try NativeAccountSettings.merge(base: outgoing, local: accepted, remote: outgoing)
+		#expect(next.conflicts.isEmpty && next.settings == desired)
+		#expect(NativeAccountSettings.outgoing(next.settings, remote: outgoing) == outgoing)
+		// If that explicit local override is deleted, the same remote-only
+		// row must not be revived by an unchanged account response.
+		let deleted = BetaAvailability.settings(outgoing)
+		#expect(NativeAccountSettings.acceptedProjection(outgoing, preserving: deleted) == deleted)
 	}
 
 	@Test func fleetRowsAndDetailsExcludeUnsupportedCarsAndYards() throws {
@@ -182,6 +226,22 @@ struct BetaAvailabilityTests {
 		#expect(betaWidget.ride(endpoint: endpoint) == nil)
 		try betaWidget.migrateBetaAvailability()
 		#expect(oldWidget.ride(endpoint: endpoint) == nil)
+	}
+
+	@Test func allRenderedAlertFieldsAndNestedSourceMustBeAvailable() throws {
+		let path = ServiceAlert(id: "path", title: "PATH notice", description: "Use PATH service", routes: ["PATH-HOB-WTC"], raw: .object(["translation": .array([.object(["text": .string("PATH service at https://www.panynj.gov/path")])])]))
+		var period = path; period.id = "period"; period.activePeriodLabel = "Until NJ Transit resumes service"
+		var translated = path; translated.id = "translated"; translated.raw = .object(["translations": .array([.object(["text": .string("Tickets accepted on New Jersey Transit")])])])
+		var domain = path; domain.id = "domain"; domain.description = "Updates: https://www.njtransit.com/service"
+		var plans = path; plans.id = "plans"; plans.planNumbers = ["NJT_SERVICE_42"]
+		var effect = path; effect.id = "effect"; effect.effect = "Use N.J. Transit"
+		var rawKey = path; rawKey.id = "raw-key"; rawKey.raw = .object(["See NJTRANSIT": .string("notice")])
+		for unsafe in [period, translated, domain, plans, effect, rawKey] {
+			#expect(BetaAvailability.alert(unsafe) == nil, "Unsafe alert \(unsafe.id) must not reach disclosure")
+		}
+		#expect(BetaAvailability.alert(path) == path)
+		var board = OfflineFixtures.board(departures: []); board.alerts = [period, translated, domain, plans, effect, rawKey, path]
+		#expect(BetaAvailability.board(board)?.alerts == [path])
 	}
 
 	@Test func mixedAlertAndOnwardHintsDoNotRevealExcludedIdentities() throws {

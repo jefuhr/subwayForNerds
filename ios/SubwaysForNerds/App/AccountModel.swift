@@ -222,11 +222,12 @@ final class AccountModel {
 			if outgoing == remote.settings { accepted = remote }
 			else { accepted = try await requestResponse(NativeAccountSettings.writeRequest(baseURL: baseURL, token: token, settings: outgoing, revision: remote.revision)) }
 			guard requestGeneration == generation, !Task.isCancelled, let settings = accepted.settings else { return }
-			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: BetaAvailability.settings(settings))
+			let acceptedNative = NativeAccountSettings.acceptedProjection(settings, preserving: merged.settings)
+			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: acceptedNative)
 			try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: accepted.revision))
 			lastObservedSettings = rebase.settings
 			if !rebase.conflicts.isEmpty { conflictBase = local; conflictRemote = accepted; conflicts = rebase.conflicts; status = "Choose which changes to keep" }
-			else { status = rebase.settings == BetaAvailability.settings(settings) ? "Settings synced" : "Changes waiting to sync" }
+			else { status = rebase.settings == acceptedNative ? "Settings synced" : "Changes waiting to sync" }
 		} catch {
 			guard requestGeneration == generation, !Task.isCancelled else { return }
 			if (error as? AccountFailure)?.code == 401 { invalidateSession() }

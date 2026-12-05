@@ -387,6 +387,41 @@ public actor OfflineFleetStore {
 		return try decoder.decode(FleetDetail.self, from: JSONSerialization.data(withJSONObject: json))
 	}
 
+	/// Native presentation read boundary; raw history count drives the SQLite offset.
+	public func betaDetail(id: String, offset: Int = 0, limit: Int = 200) throws -> (detail: FleetDetail, rawHistoryCount: Int) {
+		let raw = try detail(id: id, offset: offset, limit: limit)
+		let members = raw.history.flatMap(\.cars) + raw.cars.flatMap { $0.last?.cars ?? [] }
+		let excluded = try inventoryExcludedIDs(references: members)
+		return (BetaAvailability.fleet(raw, inventoryExcludedIDs: excluded), raw.history.count)
+	}
+
+	public func betaPage(query: [String: String]) throws -> FleetPage {
+		let raw = try page(query: query)
+		let members = raw.rows.flatMap(\.cars).flatMap { $0.last?.cars ?? [] }
+		return BetaAvailability.fleet(raw, inventoryExcludedIDs: try inventoryExcludedIDs(references: members))
+	}
+
+	/// Resolve only the movement members in this result against the active
+	/// immutable inventory. Unknown context members remain available; known
+	/// excluded equipment does not leak even when its car is off-page.
+	/// These synchronous actor-isolated reads share the same saved pointer
+	/// and use bounded parameter lists without writing to the pack.
+	private func inventoryExcludedIDs(references: [String]) throws -> Set<String> {
+		let ids = Array(Set(references))
+		guard !ids.isEmpty, let saved else { return [] }
+		let db = try SnapshotDatabase(file: directory.appendingPathComponent(saved.fileName))
+		var excluded = Set<String>()
+		for start in stride(from: 0, to: ids.count, by: 400) {
+			let chunk = Array(ids[start..<min(start + 400, ids.count)])
+			let placeholders = chunk.map { _ in "?" }.joined(separator: ",")
+			let cars = try db.rows("SELECT data FROM cars WHERE id IN (\(placeholders))", values: chunk).map {
+				try decoder.decode(FleetCar.self, from: Data($0[0].utf8))
+			}
+			excluded.formUnion(BetaAvailability.excludedCarIDs(cars))
+		}
+		return excluded
+	}
+
 	private func carJSON(_ raw: String) throws -> [String: Any] {
 		guard var car = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { throw OfflineFleetError.invalid("Invalid saved car record.") }
 		car["reporting"] = false

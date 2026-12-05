@@ -30,12 +30,22 @@ public enum BetaAvailability {
 		func permitted(_ key: String) -> Bool { allows(key) && (!key.hasPrefix("combined:") || result.combinedStations[key] != nil) }
 		result.favorites = value.favorites.filter(permitted)
 		result.hiddenRoutes = value.hiddenRoutes.filter { allows($0) }
+		// Empty routes in a native override mean all available routes. A
+		// nonempty remote list that projects to empty means *none* of its
+		// routes are available; carrying direction/view over would revive
+		// an unrelated native filter (including after deletion/import).
 		func filters(_ input: [String: StationPreference]) -> [String: StationPreference] {
-			input.filter { permitted($0.key) }.mapValues { var row = $0; row.routes = row.routes.filter { allows($0) }; return row }
+			input.filter { permitted($0.key) }.compactMapValues { original in
+				var row = original; row.routes = original.routes.filter { allows($0) }
+				return original.routes.isEmpty || !row.routes.isEmpty ? row : nil
+			}
 		}
 		result.stations = filters(value.stations)
 		result.widgets.stations = filters(value.widgets.stations)
-		result.transfers.stations = value.transfers.stations.filter { permitted($0.key) }.mapValues { var row = $0; row.routes = row.routes.filter { allows($0) }; return row }
+		result.transfers.stations = value.transfers.stations.filter { permitted($0.key) }.compactMapValues { original in
+			var row = original; row.routes = original.routes.filter { allows($0) }
+			return original.routes.isEmpty || !row.routes.isEmpty ? row : nil
+		}
 		return result
 	}
 
@@ -67,8 +77,8 @@ public enum BetaAvailability {
 		func restoreFilters(_ visible: [String: StationPreference], _ original: [String: StationPreference], _ projected: [String: StationPreference]) -> [String: StationPreference] {
 			var output = visible
 			for (id, value) in original {
-				if let prior = projected[id], var current = visible[id] {
-					current.routes = restoreMembership(current.routes, value.routes, prior.routes); output[id] = current
+				if var current = visible[id] {
+					current.routes = restoreMembership(current.routes, value.routes, projected[id]?.routes ?? []); output[id] = current
 				} else if projected[id] == nil { output[id] = value }
 				else {
 					// An import or a native reset may remove the entire visible
@@ -84,8 +94,8 @@ public enum BetaAvailability {
 		result.stations = restoreFilters(native.stations, web.stations, projectedWeb.stations)
 		result.widgets.stations = restoreFilters(native.widgets.stations, web.widgets.stations, projectedWeb.widgets.stations)
 		for (id, value) in web.transfers.stations {
-			if let prior = projectedWeb.transfers.stations[id], var current = native.transfers.stations[id] {
-				current.routes = restoreMembership(current.routes, value.routes, prior.routes); result.transfers.stations[id] = current
+			if var current = native.transfers.stations[id] {
+				current.routes = restoreMembership(current.routes, value.routes, projectedWeb.transfers.stations[id]?.routes ?? []); result.transfers.stations[id] = current
 			} else if projectedWeb.transfers.stations[id] == nil { result.transfers.stations[id] = value }
 			else {
 				var hidden = value
@@ -144,9 +154,6 @@ public enum BetaAvailability {
 		if let vehicle = value.vehiclePosition, !position(vehicle) { result.vehiclePosition = nil }
 		return result
 	}
-	private static func selector(_ value: AlertSelector) -> Bool {
-		allows(value.route) && allows(value.stop) && allows(value.trip)
-	}
 	private static func containsHidden(_ value: JSONValue?) -> Bool {
 		switch value {
 		case .string(let value): return !allows(value)
@@ -155,24 +162,40 @@ public enum BetaAvailability {
 		default: return false
 		}
 	}
+	private static func containsExcludedAlertText(_ value: JSONValue) -> Bool {
+		switch value {
+		case .string(let text): return !allows(text) || mentionsNJT(text)
+		case .array(let values): return values.contains(where: containsExcludedAlertText)
+		case .object(let values): return values.contains { !allows($0.key) || mentionsNJT($0.key) || containsExcludedAlertText($0.value) }
+		default: return false
+		}
+	}
 	public static func alert(_ value: ServiceAlert) -> ServiceAlert? {
-		// An alert's rider-facing prose is one indivisible notice. The
-		// wire contract has no separately attributed text per selector,
-		// so trimming a mixed notice's selectors does not make it safe.
-		guard allows(value.id),
-			value.routes.allSatisfy({ allows($0) }), value.stops.allSatisfy({ allows($0) }),
-			value.selectors.allSatisfy(selector), value.affectedSelectors?.allSatisfy(selector) != false,
-			!containsHidden(value.raw), !mentionsNJT(value.title), !mentionsNJT(value.description) else { return nil }
+		// The source disclosure renders the entire Codable alert, not just
+		// its title/description. Inspect that same complete shape (including
+		// nested translations, selectors, labels and dynamic keys) so new
+		// string fields cannot bypass the availability check.
+		guard let encoded = try? JSONEncoder().encode(value),
+			let disclosure = try? JSONDecoder().decode(JSONValue.self, from: encoded),
+			!containsExcludedAlertText(disclosure) else { return nil }
 		return value
 	}
 	private static func mentionsNJT(_ text: String) -> Bool {
-		text.range(of: #"\b(?:NJ\s+Transit|New\s+Jersey\s+Transit|NJT)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+		// Match provider identities and domains in prose, including common
+		// punctuation/spacing and underscore-delimited feed identifiers.
+		text.range(of: #"(?<![a-z0-9])(?:N[.\s]*J[.\s_-]*Transit|New[\s._-]+Jersey[\s._-]+Transit|NJT)(?![a-z0-9])"#, options: [.regularExpression, .caseInsensitive]) != nil
 	}
 	public static func board(_ value: Board) -> Board? {
 		guard let station = station(value.station) else { return nil }
 		var result = value; result.station = station
-		let suppressed = value.alerts.filter { alert($0) == nil }
-		let suppressedReferences = Set(suppressed.flatMap { [$0.id, $0.title] })
+		var suppressedReferences = Set<String>()
+		result.alerts = value.alerts.compactMap { original in
+			guard let allowed = alert(original) else {
+				suppressedReferences.insert(original.id); suppressedReferences.insert(original.title)
+				return nil
+			}
+			return allowed
+		}
 		result.departures = value.departures.compactMap(departure).map { original in
 			var row = original
 			row.alerts = row.alerts.filter { !suppressedReferences.contains($0) }
@@ -180,7 +203,6 @@ public enum BetaAvailability {
 			return row
 		}
 		result.sources = value.sources.filter { allows($0.id) }
-		result.alerts = value.alerts.compactMap(alert)
 		result.njt = nil; result.vehiclePositions = value.vehiclePositions?.filter(position)
 		return result
 	}
@@ -271,7 +293,7 @@ public enum BetaAvailability {
 	private static func carAllowed(_ value: FleetCar) -> Bool {
 		fleetLabelAllowed(value.id) && fleetLabelAllowed(value.equipment) && fleetLabelAllowed(value.category) && fleetLabelAllowed(value.number)
 	}
-	private static func excludedCarIDs(_ cars: [FleetCar]) -> Set<String> {
+	public static func excludedCarIDs(_ cars: [FleetCar]) -> Set<String> {
 		Set(cars.filter { !carAllowed($0) }.map(\.id))
 	}
 	private static func car(_ value: FleetCar, excludedIDs: Set<String>) -> FleetCar? {
@@ -285,9 +307,9 @@ public enum BetaAvailability {
 		if let yard = value.estimatedYard, !fleetLabelAllowed(yard.name) { result.estimatedYard = nil }
 		return result
 	}
-	public static func fleet(_ value: FleetPage) -> FleetPage {
+	public static func fleet(_ value: FleetPage, inventoryExcludedIDs: Set<String> = []) -> FleetPage {
 		var result = value
-		let excludedIDs = excludedCarIDs(value.rows.flatMap(\.cars))
+		let excludedIDs = inventoryExcludedIDs.union(excludedCarIDs(value.rows.flatMap(\.cars)))
 		result.rows = value.rows.compactMap { original in
 			guard allows(original.id), fleetLabelAllowed(original.kind) else { return nil }
 			var row = original; row.cars = original.cars.compactMap { car($0, excludedIDs: excludedIDs) }
@@ -301,8 +323,8 @@ public enum BetaAvailability {
 		result.coverage = value.coverage.filter { fleetLabelAllowed($0.category) }
 		return result
 	}
-	public static func fleet(_ value: FleetDetail) -> FleetDetail {
-		let excludedIDs = excludedCarIDs(value.cars)
+	public static func fleet(_ value: FleetDetail, inventoryExcludedIDs: Set<String> = []) -> FleetDetail {
+		let excludedIDs = inventoryExcludedIDs.union(excludedCarIDs(value.cars))
 		var result = value
 		result.cars = value.cars.compactMap { car($0, excludedIDs: excludedIDs) }
 		result.history = value.history.compactMap { observation($0, excludedIDs: excludedIDs) }

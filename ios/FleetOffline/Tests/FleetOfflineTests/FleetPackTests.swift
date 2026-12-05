@@ -21,12 +21,17 @@ import TransitCore
 		var allowed = try JSONSerialization.jsonObject(with: Data(fixture.eventJSON.utf8)) as! [String: Any]
 		allowed["next"] = ["stationId": "njt-lr-30829", "name": "Hidden"]
 		lines[5][3] = String(decoding: try JSONSerialization.data(withJSONObject: allowed), as: UTF8.self)
+		var car1 = try JSONSerialization.jsonObject(with: Data((lines[1][2] as! String).utf8)) as! [String: Any]
+		car1["last"] = allowed
+		lines[1][2] = String(decoding: try JSONSerialization.data(withJSONObject: car1), as: UTF8.self)
 		lines[lines.count - 1] = ["end", ["cars": 2, "consists": 1, "events": 2, "assertions": 1, "eventCars": 3, "matchedCars": 2, "linkedCars": 0]]
 		let (file, original) = try fixture.archive(lines: lines)
 		var pack = original; pack.counts.events = 2; pack.counts.eventCars = 3; pack.counts.matchedCars = 2; pack.counts.linkedCars = 0; pack.selection = selection
+		let originalArchive = try Data(contentsOf: file)
 		let store = try OfflineFleetStore(directory: directory)
 		try await store.install(file: file, pack: pack)
-		#expect(await store.manifest()?.pack == pack)
+		let installedManifest = try #require(await store.manifest())
+		#expect(installedManifest.pack == pack)
 		let sqlite = try #require(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first { $0.pathExtension == "sqlite" })
 		let originalDatabase = try Data(contentsOf: sqlite)
 		let rawPage = try await store.page(query: [:])
@@ -38,13 +43,26 @@ import TransitCore
 		#expect(await store.manifest()?.pack == pack)
 		let raw = try await store.detail(id: "car:1")
 		#expect(raw.history.count == 2)
-		let display = BetaAvailability.fleet(raw)
+		#expect(raw.history.first?.cars == ["car:2", "car:1", "car:context"])
+		let projected = try await store.betaDetail(id: "car:1")
+		let display = projected.detail
+		#expect(projected.rawHistoryCount == 2)
+		#expect(display.history.first?.cars == ["car:1", "car:context"])
+		#expect(display.cars.first?.last?.cars == ["car:1", "car:context"])
+		let filteredPage = try await store.betaPage(query: ["view": "cars", "equipment": "R1"])
+		#expect(filteredPage.rows.flatMap(\.cars).first?.last?.cars == ["car:1", "car:context"])
+		let firstPage = try await store.betaDetail(id: "car:1", offset: 0, limit: 1)
+		let secondPage = try await store.betaDetail(id: "car:1", offset: firstPage.rawHistoryCount, limit: 1)
+		#expect(firstPage.rawHistoryCount == 1 && firstPage.detail.history.first?.cars == ["car:1", "car:context"])
+		#expect(secondPage.rawHistoryCount == 1 && secondPage.detail.history.isEmpty)
 		#expect(display.history.count == 1 && display.history.first?.route == "L")
 		#expect(display.history.first?.next == nil)
 		let reopened = try OfflineFleetStore(directory: directory)
 		#expect(try await reopened.detail(id: "car:1") == raw)
-		#expect(await reopened.manifest()?.pack == pack)
+		#expect(try await reopened.betaDetail(id: "car:1").detail == display)
+		#expect(await reopened.manifest() == installedManifest)
 		#expect(try Data(contentsOf: sqlite) == originalDatabase)
+		#expect(try Data(contentsOf: file) == originalArchive)
 	}
 
 	@Test func selectivePackBuildsExistingQuerySchemaAndSurvivesRelaunch() async throws {

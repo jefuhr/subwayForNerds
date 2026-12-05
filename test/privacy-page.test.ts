@@ -9,9 +9,10 @@ const page = read('public/privacy.html');
 const text = page.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 const section = (id: string) => page.match(new RegExp(`<h2 id="${id}">[\\s\\S]*?(?=<h2|</main>)`))?.[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') ?? '';
 
-test('the policy names the store app', () => {
+test('the policy identifies the app, platforms, widgets and covered beta builds', () => {
 	assert.match(page, /<title>Privacy · Subway Nerds<\/title>/);
 	assert.doesNotMatch(text, /Subways for Nerds/);
+	assert.match(text, /This policy covers the website, the Android app, the iOS and Android widgets, and the 0\.1\.0 and 0\.8\.0 iOS TestFlight builds/);
 });
 
 test('background location is disclosed for Android widgets and never leaves the device', () => {
@@ -44,6 +45,39 @@ test('disabled accounts and the three log retention windows are disclosed', () =
 	assert.match(logs, /about 14 days/);
 	assert.match(logs, /about three months/);
 	assert.match(logs, /roughly a month/);
+});
+
+test('server analytics links browser visits and stores all three identifiers', () => {
+	const usage = section('usage');
+	assert.match(usage, /server stores the browser ID, session ID and event ID with each event/i);
+	assert.match(usage, /browser ID to count returning browsers/);
+	assert.match(usage, /resets the local identifiers.*previously linked events on the server/);
+});
+
+test('trip keys and fleet search text appear in web access logs, outside the application journal', () => {
+	const usage = section('usage');
+	assert.match(usage, /web server access log can include trip keys and fleet search text/);
+	assert.match(usage, /journal.*trip lookup occurred.*omits the query string containing the trip key/);
+	assert.doesNotMatch(usage, /path, which can identify a station, trip or car/);
+});
+
+test('the availability check and build configuration limit account features', () => {
+	const accounts = section('accounts');
+	assert.match(accounts, /fresh install.*checks whether accounts are available/);
+	assert.match(accounts, /no sign-in buttons/);
+	assert.match(accounts, /creates neither an account nor a provider identity/);
+	assert.match(accounts, /previously saved session token/);
+	assert.match(accounts, /compatible app build configured for that provider/);
+	assert.match(accounts, /0\.1\.0 TestFlight build is not configured for either/);
+});
+
+test('TestFlight reports identify the device and direct data requests to Juliet', () => {
+	const beta = section('testflight');
+	assert.match(beta, /automatically collects crash and usage reports and shares them with Juliet/);
+	assert.match(beta, /device identifier/);
+	assert.match(beta, /connection type, app uptime, free disk space and battery level/);
+	assert.match(beta, /access or deletion of your TestFlight data.*compliance@juliet\.nyc/);
+	assert.match(page.split('id="testflight"')[1].split('<h2')[0], /href="mailto:compliance@juliet\.nyc"/);
 });
 
 test('account deletion has a stable anchor with steps that work without the app', () => {

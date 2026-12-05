@@ -531,10 +531,20 @@ struct NativeStartupTests {
 		let model = AppModel(stateDirectory: directory)
 		let endpoint = model.endpoint
 		var foreground = Task { await model.runWhileActive() }
-		try await waitFor("viewed board snapshots", timeout: 1000) { model.readiness.boardSaved && model.readiness.wanted.count == 3 && model.readiness.savedCount == 3 }
-		try expect(model.readiness.wanted == ["t1", "t2", "t4"], "Two full trips per line and direction must be chosen, got \(model.readiness.wanted)")
-		try await waitFor("nearby board", timeout: 1000) { FixtureAPI.requests(api + "stations/close/board") > 0 }
 		let store = try expectValue(model.transitStore, "The offline store must open")
+		let expectedTrips = ["t1", "t2", "t4"]
+		try await waitFor("viewed board snapshots", timeout: 1000) {
+			guard model.boardSavedAt != nil,
+			      await store.board(stationID: "viewed", endpoint: endpoint) != nil else { return false }
+			let completeTrips = await store.cachedTrips(endpoint: endpoint).filter(\.isComplete)
+			return completeTrips.map(\.tripKey).sorted() == expectedTrips
+		}
+		let wanted = model.trackedFetches.compactMap { target -> String? in
+			if case let .trip(key) = target { return key }
+			return nil
+		}
+		try expect(wanted == expectedTrips, "Two full trips per line and direction must be chosen, got \(wanted)")
+		try await waitFor("nearby board", timeout: 1000) { FixtureAPI.requests(api + "stations/close/board") > 0 }
 		for _ in 0..<100 { if await store.board(stationID: "close", endpoint: endpoint) != nil { break }; try await Task.sleep(for: .milliseconds(10)) }
 		try expect(await store.board(stationID: "close", endpoint: endpoint)?.viewedStationID == "viewed", "Boards near the viewed station must be cached with their viewed station")
 		try expect(FixtureAPI.requests(api + "stations/far/board") == 0, "Stations beyond the radius of the viewed station must not be fetched")
@@ -557,7 +567,10 @@ struct NativeStartupTests {
 		await model.setSimulatedOutage(true)
 		try expect(!model.connected && model.endpoint == endpoint, "A simulated outage must keep the same endpoint")
 		await model.refreshBoard()
-		try expect(model.board?.station.id == "viewed" && model.boardIsCached && model.boardError?.contains("offline estimates") == true, "An outage must keep the viewed board as labeled offline estimates, got \(model.boardError ?? "nil")")
+		try expect(model.board?.station.id == "viewed" && model.boardIsCached && model.boardError == nil, "An outage must keep the viewed board in offline mode without a redundant error, got \(model.boardError ?? "nil")")
+		// BoardView labels cached boards with its offline estimate card, not boardError.
+		let boardEstimate = OfflineDisplay.estimateLabel(timestamp: model.board.flatMap(AppModel.predictionSourceTimestamp), now: model.now, preferences: model.offlinePreferences)
+		try expect(boardEstimate.hasPrefix("Offline estimate"), "The cached board must have an offline estimate label, got \(boardEstimate)")
 		try expect(model.boardSavedAt != nil, "A board saved while live must say it was saved, not 'not saved offline', after the connection drops")
 		let clock = ContinuousClock()
 		let started = clock.now
@@ -614,9 +627,14 @@ struct NativeStartupTests {
 		try expect(third.activeRide == nil && third.isTripSaved("t1"), "An ended ride stays ended and remaining saved trains stay after relaunch")
 		print("PASS: saved trains are removed only explicitly, rides end explicitly, and offline preferences validate and persist")
 
+		// Online browsing immediately saves automatic snapshots again. Isolate the
+		// eviction action from simultaneous downloads, without dropping coverage.
+		await third.setSimulatedOutage(true)
+		try expect(await third.cachedTrip("t4") != nil, "A cached automatic trip must exist before clearing downloads")
 		await third.startRide("t1", detail: nil)
 		await third.removeAutomaticOfflineData()
-		try expect(await third.cachedTrip("t4") == nil && third.isTripSaved("t1") && third.activeRide?.tripKey == "t1" && third.activeRideTrip != nil && third.offlineActionError == nil, "Clearing automatic downloads keeps saved trains and the active ride")
+		let automaticTrip = await third.cachedTrip("t4")
+		try expect(automaticTrip == nil && third.isTripSaved("t1") && third.activeRide?.tripKey == "t1" && third.activeRideTrip != nil && third.offlineActionError == nil, "Clearing automatic downloads keeps saved trains and the active ride (t4 present: \(automaticTrip != nil), t1 saved: \(third.isTripSaved("t1")), ride: \(third.activeRide?.tripKey ?? "nil"), ride snapshot: \(third.activeRideTrip != nil), error: \(third.offlineActionError ?? "nil"))")
 		await third.endRide()
 		print("PASS: clearing automatic downloads keeps saved trains and the active ride")
 
@@ -627,6 +645,7 @@ struct NativeStartupTests {
 			try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
 		}
 		FixtureAPI.set(api + "stations/viewed/board", board(viewed, source: source + 40))
+		await third.setSimulatedOutage(false)
 		third.api = TransitAPI(baseURL: third.baseURL)
 		await third.refreshBoard()
 		try await waitFor("visible save failure", timeout: 300) { !third.offlineFailures.isEmpty }
@@ -827,9 +846,9 @@ struct NativeStartupTests {
 		throw Failure.expectation("Expected \(id), got \(app.stationID)")
 	}
 
-	@MainActor static func waitFor(_ message: String = "condition", timeout: Int = 300, _ condition: @MainActor () -> Bool) async throws {
+	@MainActor static func waitFor(_ message: String = "condition", timeout: Int = 300, _ condition: @MainActor () async -> Bool) async throws {
 		for _ in 0..<timeout {
-			if condition() { return }
+			if await condition() { return }
 			try await Task.sleep(for: .milliseconds(10))
 		}
 		throw Failure.expectation("Timed out waiting for \(message)")

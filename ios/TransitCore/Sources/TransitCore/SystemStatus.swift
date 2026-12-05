@@ -230,10 +230,21 @@ public enum StorageMeasure {
 	public static func bytes(at urls: [URL]) -> Int64 { urls.reduce(0) { $0 + bytes(at: $1) } }
 
 	/// Free space counts what iOS would purge for an important write, like a fleet download.
-	public static func volume(containing url: URL) -> (free: Int64?, total: Int64?) {
-		let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey])
-		let important = values?.volumeAvailableCapacityForImportantUsage.flatMap { $0 > 0 ? $0 : nil }
-		return (important ?? values?.volumeAvailableCapacity.map(Int64.init), values?.volumeTotalCapacity.map(Int64.init))
+	/// iOS reports 0 for that figure when it can't estimate it, so plain free space is used then.
+	/// Reading the volume is app-only (SubwaysForNerds/App/StorageVolume.swift): disk-space APIs
+	/// here would also be linked into the widget, which must not declare a reason for them.
+	public static func volume(importantFree: Int64?, free: Int?, total: Int?) -> StorageVolume {
+		StorageVolume(free: importantFree.flatMap { $0 > 0 ? $0 : nil } ?? free.map(Int64.init), total: total.map(Int64.init))
+	}
+}
+
+/// Free and total bytes on the volume holding the app's data, when iOS reports them.
+public struct StorageVolume: Sendable, Equatable {
+	public var free: Int64?
+	public var total: Int64?
+	public init(free: Int64?, total: Int64?) {
+		self.free = free
+		self.total = total
 	}
 }
 

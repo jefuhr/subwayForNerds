@@ -91,6 +91,7 @@ struct ContextView: View {
 						.accessibilityIdentifier("contextLoading")
 				}
 			}
+			AppFooterSection()
 		}.themedList().navigationTitle(station.name).navigationBarTitleDisplayMode(.inline)
 			.refreshable { await refresh() }
 			.task(id: "\(phase)|\(app.endpoint)|\(app.connected)") { if phase == .active && !station.isCombined && station.departureMode != "external" { await poll(every: 60) { await refresh() } } }
@@ -166,6 +167,7 @@ struct AlertsView: View {
 					RawJSONView(value: alert, title: "Alert scope, selectors & source").font(.subheadline)
 				}
 			}
+			AppFooterSection()
 		}.themedList().navigationTitle("Service alerts").navigationBarTitleDisplayMode(.inline)
 			.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
 	}

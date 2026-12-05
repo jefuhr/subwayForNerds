@@ -40,6 +40,7 @@ import nyc.juliet.subwaysfornerds.ui.LaunchOptions
 import nyc.juliet.subwaysfornerds.ui.UiFlags
 import nyc.juliet.subwaysfornerds.ui.account.SessionVault
 import nyc.juliet.subwaysfornerds.ui.data.AccountService
+import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
 import nyc.juliet.subwaysfornerds.ui.data.LocationException
 import nyc.juliet.subwaysfornerds.ui.data.LocationPermission
 import nyc.juliet.subwaysfornerds.ui.data.LocationSource
@@ -312,8 +313,11 @@ class NativeNetworkAcceptanceRule : TestRule {
 		evidence.note("persisted settings (theme=${settings.theme}, favorites=${settings.favorites}) lastStation=$lastStation apiBase=$endpoint")
 	}
 
-	/** Production stores and HTTP client for the next activity; accounts are disabled and location never runs. */
-	fun installApp(widgets: WidgetHooks = SilentWidgetHooks()) {
+	/**
+	 * Production stores and HTTP client for the next activity; accounts are disabled and location never
+	 * runs. Fleet storage is off unless a test passes the production one.
+	 */
+	fun installApp(widgets: WidgetHooks = SilentWidgetHooks(), fleet: FleetStorage? = null) {
 		val base = endpoint
 		val now = fixedNow
 		AppContainer.launchOptions = null
@@ -322,7 +326,7 @@ class NativeNetworkAcceptanceRule : TestRule {
 				settingsStore = DeviceSettingsStorage(AndroidSettingsStore(app)),
 				cache = { value -> AndroidTransitCache(app, value) },
 				transit = { value -> ClientTransitService(TransitClient(value, http)) },
-				fleet = null,
+				fleet = fleet,
 				location = NoDeviceLocation(),
 				widgets = widgets,
 				clock = if (now != null) ({ now }) else ({ System.currentTimeMillis() / 1000.0 }),

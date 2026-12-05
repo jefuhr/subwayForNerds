@@ -5,14 +5,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import nyc.juliet.subwaysfornerds.BuildConfig
 
 /** Entries keep their original order and names; MAP is appended and shown between Board and Fleet. */
 enum class AppTab(val title: String) {
 	BOARD("Board"), FLEET("Fleet"), SETTINGS("Settings"), MAP("Map");
 
 	companion object {
+		/** The tabs a build shows, in navigation bar and rail order. The map is a delayed feature, off by default. */
+		fun shown(trackMap: Boolean): List<AppTab> = if (trackMap) listOf(BOARD, MAP, FLEET, SETTINGS) else listOf(BOARD, FLEET, SETTINGS)
+
 		/** The order tabs appear in the navigation bar and rail. */
-		val ordered: List<AppTab> = listOf(BOARD, MAP, FLEET, SETTINGS)
+		val ordered: List<AppTab> = shown(BuildConfig.TRACK_MAP)
 	}
 }
 

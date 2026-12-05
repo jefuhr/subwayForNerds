@@ -179,4 +179,73 @@ class OfflineFleetStoreTest {
 			}
 		} finally { root.deleteRecursively() }
 	}
+
+	/** One HTTP exchange on loopback: answers a Range request for [bytes] with 206 and records the request head. */
+	private class RangeOnce(private val bytes: ByteArray) : AutoCloseable {
+		private val socket = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+		val head = java.util.concurrent.CompletableFuture<List<String>>()
+		val base = "http://127.0.0.1:${socket.localPort}/api/v1/"
+		private val thread = Thread {
+			runCatching {
+				socket.accept().use { client ->
+					val reader = client.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+					val lines = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+					head.complete(lines)
+					val start = lines.firstNotNullOfOrNull { Regex("(?i)^range: bytes=(\\d+)-$").find(it)?.groupValues?.get(1)?.toInt() } ?: 0
+					val status = if (start > 0) "206 Partial Content" else "200 OK"
+					val range = if (start > 0) "Content-Range: bytes $start-${bytes.size - 1}/${bytes.size}\r\n" else ""
+					client.getOutputStream().apply {
+						write("HTTP/1.1 $status\r\n${range}Content-Length: ${bytes.size - start}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+						write(bytes, start, bytes.size - start); flush()
+					}
+				}
+			}.onFailure { head.completeExceptionally(it) }
+		}.apply { isDaemon = true; start() }
+		override fun close() { socket.close(); thread.join(2_000) }
+	}
+
+	@Test fun aPendingDownloadSurvivesReopeningAndInstallsFromItsCompletePartial() = runBlocking {
+		val root = root()
+		try {
+			val fixture = fixture(root, 5); val saved = File(root, "saved")
+			val pending = OfflineFleetStore(saved).savePending(fixture.manifest, "https://example.test/api/v1/")
+			// The process died after the last byte arrived but before installing.
+			fixture.archive.copyTo(File(saved, pending.archiveFileName))
+			val reopened = OfflineFleetStore(saved)
+			assertEquals(pending, reopened.loadPending())
+			// Every byte is already saved, so no request is made to the unreachable endpoint.
+			val installed = reopened.resumePending()
+			assertEquals(fixture.manifest, installed?.pack)
+			assertEquals(installed, OfflineFleetStore(saved).manifest())
+			assertNull(OfflineFleetStore(saved).loadPending())
+			assertFalse(saved.listFiles()!!.any { it.name.endsWith(".archive") || it.name == "pending.json" })
+			assertEquals(5, reopened.fleetDetail("car", "car:1").history.size)
+		} finally { root.deleteRecursively() }
+	}
+
+	@Test fun aPendingDownloadResumesWithRangeWithoutAnyActivityAndKeepsThePreviousFleetUntilActivation() = runBlocking {
+		val root = root()
+		try {
+			val previous = fixture(root, 1); val saved = File(root, "saved")
+			OfflineFleetStore(saved).install(previous.archive, previous.manifest)
+			val next = fixture(root, 40)
+			val bytes = next.archive.readBytes()
+			RangeOnce(bytes).use { server ->
+				val store = OfflineFleetStore(saved)
+				val pending = store.savePending(next.manifest.copy(downloadURL = "/api/v1/fleet/offline/v2/artifacts/${next.manifest.id}.jsonl.gz"), server.base)
+				File(saved, pending.archiveFileName).writeBytes(bytes.copyOf(bytes.size / 2))
+				assertEquals(previous.manifest, store.manifest()?.pack)
+				val stages = mutableListOf<FleetDownloadStage>()
+				val installed = OfflineFleetStore(saved).resumePending { if (stages.lastOrNull() != it.stage) stages += it.stage }
+				val head = server.head.get(5, java.util.concurrent.TimeUnit.SECONDS)
+				assertTrue(head.first().startsWith("GET /api/v1/fleet/offline/v2/artifacts/${next.manifest.id}.jsonl.gz "))
+				assertTrue(head.any { it.equals("Range: bytes=${bytes.size / 2}-", ignoreCase = true) })
+				assertTrue(head.any { it.equals("If-Range: \"${next.manifest.archiveSha256}\"", ignoreCase = true) })
+				assertEquals(next.manifest.id, installed?.id)
+				assertEquals(listOf(FleetDownloadStage.DOWNLOADING, FleetDownloadStage.VERIFYING, FleetDownloadStage.IMPORTING, FleetDownloadStage.CHECKING, FleetDownloadStage.ACTIVATING), stages)
+				assertNull(store.loadPending())
+				assertEquals(1, saved.listFiles()!!.count { it.name.endsWith(".sqlite") })
+			}
+		} finally { root.deleteRecursively() }
+	}
 }

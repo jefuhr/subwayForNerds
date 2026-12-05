@@ -150,6 +150,9 @@ export class FleetPackService {
           await rm(destination, { force: true }).catch(() => {});
           await rm(join(this.directory, `.building-${jobId}.json`), { force: true }).catch(() => {});
           this.active = undefined;
+          // Publish the outcome only after staging is gone, so a client that sees
+          // "unavailable" never races the cleanup of its partial artifact.
+          if (failed !== undefined) { job.state = 'unavailable'; job.error = failed; this.error = failed; }
           if (published) { job.manifest = published; job.state = 'ready'; }
           else if (failed !== undefined) { job.state = 'unavailable'; job.error = failed; this.error = failed; }
           resolve();

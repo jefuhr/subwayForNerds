@@ -41,6 +41,53 @@ struct ListHeader: View {
 	var body: some View { Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(nil) }
 }
 
+/// The installed bundle's marketing version and build number, such as "0.8.0 (1)".
+enum AppVersion {
+	static var label: String {
+		let info = Bundle.main.infoDictionary
+		let version = info?["CFBundleShortVersionString"] as? String ?? "Unknown"
+		return (info?["CFBundleVersion"] as? String).map { "\(version) (\($0))" } ?? version
+	}
+}
+
+/// The app version and the MTA licensing statement that store listings require on every screen.
+/// This is legal text, not explanatory subtext, so it stays when other grey footers are cut.
+struct AppFooter: View {
+	@Environment(AppModel.self) private var app
+	var body: some View {
+		VStack(alignment: .leading, spacing: 2) {
+			Text(verbatim: "Subway Nerds \(AppVersion.label)")
+			Text(verbatim: "Officially licensed by the Metropolitan Transportation Authority.")
+		}
+		.font(.caption2)
+		// Hierarchical .secondary is about half the ink, under 3:1 on light themes; this reads at 4.5:1 or better.
+		.foregroundStyle(app.theme.footerInk)
+		.accessibilityElement(children: .combine)
+		.accessibilityIdentifier("app-footer")
+	}
+}
+
+extension AppTheme {
+	/// Secondary ink that reads at 4.5:1 or better on this theme's background, where every footer sits.
+	var footerInk: Color { Color(hex: ThemeContrast.secondaryInk(ink: ink.hexValue, background: background.hexValue)) }
+}
+
+extension Color {
+	/// The 0xRRGGBB value of an opaque sRGB color, such as a theme token made with `Color(hex:)`.
+	var hexValue: UInt32 {
+		let resolved = resolve(in: EnvironmentValues())
+		func channel(_ value: Float) -> UInt32 { UInt32((min(max(value, 0), 1) * 255).rounded()) }
+		return channel(resolved.red) << 16 | channel(resolved.green) << 8 | channel(resolved.blue)
+	}
+}
+
+/// The last section of every list: an empty section whose footer is ``AppFooter``.
+struct AppFooterSection: View {
+	var body: some View {
+		Section {} footer: { AppFooter().frame(maxWidth: .infinity, alignment: .leading) }
+	}
+}
+
 struct Notice: View {
 	let text: String
 	var body: some View {

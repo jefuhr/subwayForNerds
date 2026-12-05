@@ -71,6 +71,7 @@ import kotlin.math.hypot
  * Screenshots require visual review for artwork/rail alignment and do not prove full-network,
  * live-production, TalkBack or physical-device acceptance.
  */
+@RequiresTrackMapFixture
 @RunWith(AndroidJUnit4::class)
 class TrackMapE2ETest {
 	private val network = NativeNetworkAcceptanceRule()

@@ -3,6 +3,12 @@
 Checked October 11, 2026. This records published documentation and the remaining
 verification work; it does not establish a license or add an NJ TRANSIT integration.
 
+Note (November 7, 2026): Subway Nerds is now officially licensed by the Metropolitan
+Transportation Authority, and the apps say so on every screen. The license covers the app. It
+does not make derived data (slow zones, estimated home yards, consist inferences) an MTA
+publication or imply MTA endorsement of it, and the published developer terms summarized below
+still describe the feeds themselves.
+
 ## Helium
 
 The app's equipment poller uses `https://helium-prod.mylirr.org/v1/subway/trips`.

@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,6 +79,7 @@ import nyc.juliet.subwaysfornerds.core.TrackMapStation
 import nyc.juliet.subwaysfornerds.core.TrackMapSlowZoneDisplay
 import nyc.juliet.subwaysfornerds.core.TrackMapTrain
 import nyc.juliet.subwaysfornerds.ui.AppModel
+import nyc.juliet.subwaysfornerds.ui.components.AppFooter
 import nyc.juliet.subwaysfornerds.ui.components.ChipRow
 import nyc.juliet.subwaysfornerds.ui.components.ChoiceChip
 import nyc.juliet.subwaysfornerds.ui.components.EmptyState
@@ -89,7 +92,7 @@ import nyc.juliet.subwaysfornerds.ui.theme.palette
 private const val FRAME_MILLIS = 33L
 
 /** Something a tap on the map can mean. */
-private sealed interface MapChoice {
+internal sealed interface MapChoice {
 	data class Train(val train: TrackMapTrain, val detail: String) : MapChoice
 	data class Station(val station: TrackMapStation) : MapChoice
 }
@@ -123,6 +126,8 @@ private fun MapUnavailable(map: TrackMapModel, detail: String?, attribution: Str
 		StatusLine(map.status(map.clock()))
 		if (detail != null) EmptyState("Track map unavailable", detail)
 		attribution?.let { Credit(it) }
+		Spacer(Modifier.weight(1f))
+		AppFooter(contentPadding = PaddingValues())
 	}
 }
 
@@ -250,6 +255,9 @@ private fun ReadyMap(model: AppModel, map: TrackMapModel, resources: TrackMapRes
 				HorizontalDivider(color = palette.line)
 				TrainList(map, visibleMarkers, markers, now, ::openTrain, Modifier.fillMaxWidth().heightIn(max = listHeight))
 			}
+			// The app footer has its own row below the map, so it never covers the artwork and the map fills only
+			// the space above it. An open train list ends with the footer instead.
+			if (!map.showTrainList) AppFooter(Modifier.background(palette.background), PaddingValues(horizontal = 16.dp, vertical = 6.dp))
 		}
 	}
 	if (map.showSlowZoneList) SlowZoneList(map, now)
@@ -331,7 +339,7 @@ private fun MapFooter(map: TrackMapModel, now: Double, attribution: String, part
 }
 
 @Composable
-private fun TrainList(map: TrackMapModel, visible: List<TrackMapMarker>, plotted: List<TrackMapMarker>, now: Double, onOpen: (String) -> Unit, modifier: Modifier) {
+internal fun TrainList(map: TrackMapModel, visible: List<TrackMapMarker>, plotted: List<TrackMapMarker>, now: Double, onOpen: (String) -> Unit, modifier: Modifier) {
 	val visibleKeys = visible.mapTo(HashSet()) { it.train.key }
 	val plottedKeys = plotted.mapTo(HashSet()) { it.train.key }
 	val elsewhere = plotted.filter { it.train.key !in visibleKeys }
@@ -357,6 +365,7 @@ private fun TrainList(map: TrackMapModel, visible: List<TrackMapMarker>, plotted
 				if (plotted.isEmpty() && unplaced.isEmpty()) {
 					item(key = "empty") { Text("No trains match these lines right now.", style = TextRoles.caption, color = palette.muted, modifier = Modifier.padding(12.dp)) }
 				}
+				item(key = "appFooter") { AppFooter(contentPadding = PaddingValues(12.dp)) }
 			}
 		}
 	}
@@ -408,7 +417,7 @@ private fun TrainRow(map: TrackMapModel, row: TrackMapRow, marker: TrackMapMarke
 }
 
 @Composable
-private fun OverlapChooser(choices: List<MapChoice>, onTrain: (String) -> Unit, onStation: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun OverlapChooser(choices: List<MapChoice>, onTrain: (String) -> Unit, onStation: (String) -> Unit, onDismiss: () -> Unit) {
 	AlertDialog(
 		onDismissRequest = onDismiss,
 		confirmButton = {},
@@ -437,6 +446,7 @@ private fun OverlapChooser(choices: List<MapChoice>, onTrain: (String) -> Unit, 
 						}
 					}
 				}
+				item(key = "appFooter") { AppFooter(contentPadding = PaddingValues(top = 8.dp)) }
 			}
 		},
 	)

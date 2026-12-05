@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import nyc.juliet.subwaysfornerds.core.SlowZoneDisplay
 import nyc.juliet.subwaysfornerds.core.TrackMapSlowZoneDisplay
+import nyc.juliet.subwaysfornerds.ui.components.AppFooter
 import nyc.juliet.subwaysfornerds.ui.theme.TextRoles
 import nyc.juliet.subwaysfornerds.ui.theme.palette
 
@@ -58,6 +59,7 @@ internal fun SlowZoneList(map: TrackMapModel, now: Double) {
 					}
 					HorizontalDivider(color = palette.line)
 				}
+				item("appFooter") { AppFooter(contentPadding = PaddingValues(top = 4.dp)) }
 			}
 		},
 	)

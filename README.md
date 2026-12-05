@@ -90,8 +90,8 @@ the app beyond localhost so geolocation and service workers work.
   settings and apply to native widgets. Clock times remain in Eastern time.
 - Station info includes constituent station accessibility, entrance coordinates,
   equipment status, upcoming/current outages and published travel alternatives.
-- Ten themes: the original Subway Console plus NYC Ferry, Night, Hello Kitty,
-  Cinnamoroll, Pompompurin, Kuromi, Windows XP, Hacker and Burger King.
+- Ten themes: the original Subway Console plus NYC Ferry, Night, Strawberry Milk,
+  Cloud Nine, Custard, Plum Punk, Millennium, Hacker and Diner.
 
 ## Data boundaries
 
@@ -226,6 +226,9 @@ below 200ms. Actual results and platform limitations belong in `docs/validation.
 
 ## Sources and reuse
 
+Subway Nerds is officially licensed by the Metropolitan Transportation Authority. The
+license covers the app; the third-party datasets below keep their own terms and credits.
+
 - [MTA developer resources](https://www.mta.info/developers), including the linked
   NYCT and Mercury protobuf definitions, regular and supplemented GTFS.
 - [MTA subway stations](https://data.ny.gov/Transportation/MTA-Subway-Stations/39hk-dx4f)
@@ -234,7 +237,7 @@ below 200ms. Actual results and platform limitations belong in `docs/validation.
 - [Transit Lab subway slow zones](https://docs.transitlab.nyc/datasets/subway-slow-zones/)
   (CC BY 4.0), estimated from MTA realtime data and not endorsed by the MTA.
 - The user's `~/leet/mta_realtime_investigation` supplied immutable binary fixtures.
-- Theme palettes and local Lato/Flame font assets were adapted from the user's
+- Theme palettes and local Lato font assets were adapted from the user's
   `~/DiD_Open` mobile branch. The interface and transit service are new.
 
 Optional Apple/Google accounts sync settings; `.nerds` files transfer settings without an account.

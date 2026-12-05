@@ -88,6 +88,10 @@ supported. Command-F opens station search and Command-R refreshes departures.
 ## Local Track Map Resources
 
 The Map tab renders the original track-map PDF with a separate train overlay.
+It is a delayed feature, off by default and left out of the 0.8.0 store release.
+Builds show it only with `SFN_TRACK_MAP_ENABLED = YES` (in `Local.xcconfig`, or
+on the `xcodebuild` command line as `scripts/test-track-map-ios.sh` does); without
+it the tab is hidden and the build leaves any prepared map resources out of the app.
 Prepare the version-matched PDF and topology before a local native build:
 
 ```sh
@@ -286,10 +290,72 @@ identity; custom development endpoints remain separate.
 ## Offline fleet
 
 Settings > Offline fleet shows compressed download size, saved size, and publication time before downloading.
-Downloads and updates are explicit; keep the app open while downloading and saving.
+Downloads and updates are explicit. After you choose Download, you can leave the app or lock the
+screen and the download continues.
 A canceled, corrupt, unsupported, or failed update
 preserves the previous snapshot. Saved data lives in Application Support, excluded
 from device backup, until replaced or deleted.
+
+### Leaving the app during a fleet download
+
+Preparing a pack stays in the foreground. The server builds the pack either way, so when the
+app leaves the screen it stops polling without showing an error. On return it asks about the same
+job, or sends the same selection again if the server no longer has the job; the server reuses a
+pack it already built for that selection.
+
+After you tap Download, the archive moves through a background `URLSession`
+(`<bundle id>.fleet-archive`). That session is not discretionary, waits for a network, allows
+24 hours per transfer, and asks the system to relaunch the app when it finishes. The system carries
+the transfer outside the app's process, so it keeps going after the app is suspended or terminated
+by the system. A session-level delegate (`FleetArchiveTransfer`) handles every event. Background
+sessions never call redirect callbacks, so the delegate checks the finished response itself. The
+final URL must have the archive's origin, the status must be 200 or 206, and the size must be
+exact. It moves the file beside the store before the callback returns.
+
+`Application Support/SubwaysForNerds/FleetDownload/pending.json` (schema v1) records the pack,
+the endpoint, the task, and the phase: downloading, downloaded, or paused. The record keeps its own
+`startedAt`, so no file timestamp is read back. File names derive from the pack's SHA-256 id. At
+launch, `FleetDownloadReconciler` compares the record with the session's live tasks:
+
+- It reattaches to a running transfer, or installs an archive that arrived while the app was away.
+- If the transfer is gone, the download pauses with a **Resume** button.
+- Tasks with no record are canceled, which also clears stale UI-test transfers after `SFN_RESET_STATE`.
+- A record from another endpoint is discarded.
+
+Closing the app from the app switcher cancels its background transfers, and the download waits
+for **Resume**. When the system reports the force quit, Settings says the app was closed from the
+app switcher; otherwise it says the download paused before it finished. If the system supplied
+resume data, Resume continues with a `Range`/`If-Range` request. Without it, the archive starts
+over. Neither the reason nor the resume data is guaranteed for every force quit.
+
+Verifying and importing need the app to run. Tapping Download or Resume submits a
+`BGContinuedProcessingTask` (`<bundle id>.fleet-download.<uuid>`, permitted by the
+`BGTaskSchedulerPermittedIdentifiers` wildcard) with the `fail` strategy. When the system accepts
+it, it shows progress with the current stage. If the system expires that task, only the install
+pauses: the candidate database is removed, the archive stays, and the transfer keeps going. The
+system may decline the task, which the simulator always does. In that case, an install in progress
+runs under `beginBackgroundTask`. An install that runs out of time resumes when the app returns to
+the foreground, including a return that arrives while the paused install is still cleaning up. If
+an archive still waits, Settings says so and offers **Resume**. The app declares no
+`UIBackgroundModes`.
+
+A launch the user does not see can come before the first unlock, when `pending.json`,
+`active.json` and `outcome.json` exist but cannot be read. Unreadable is never treated as missing.
+Nothing is deleted or discarded, and no transfer is canceled, until each file has been read; the
+store and coordinator retry on their next use. Session events that arrive meanwhile wait in memory,
+and an archive that cannot be moved into place leaves the download paused rather than failed. The
+system's background-session completion handler is called exactly once (`SessionEventsCompletion`),
+including when the fleet folder cannot be opened. That failure is shown on the next foreground.
+
+A download's outcome (saved, expired, or failed) is kept in `outcome.json` until the app has acted
+on it in the foreground, so a 404 delivered by a background relaunch still leads to a fresh
+preparation of the same selection.
+
+Free space is checked when the download starts and again before installing. Before the first
+unlock after a restart the app cannot write its files, so the install waits until the app is opened.
+The saved fleet never moves into the App Group container, so a suspended app holds no shared
+SQLite lock. Changing the API endpoint cancels the download. A pack that expires before its
+archive arrives is prepared again through the existing path.
 
 The snapshot contains every imported car identity, source assertions, last reports,
 consist membership, and all retained movement events for the published 30-day window.
@@ -328,17 +394,27 @@ Install the pinned Playwright browsers if needed with `npx playwright install ch
 The native test script handles Swift Testing macro discovery for command-line tools
 and saves logs under `artifacts/`. The UI test script selects an available iOS 26+
 iPhone simulator, starts an isolated recorded-fixture API on port 8092, and saves
-screenshots and results in a timestamped `.xcresult` bundle. Set `SFN_SIMULATOR_ID`
-to use a particular simulator, such as an iPad, to check the side-by-side layout; the
-same tests run on both. Port 8092 must be free before starting the script.
+screenshots and results in a timestamped `.xcresult` bundle. The same API also listens on
+port 8093, where every response body takes about three seconds, and on port 8094, where a
+fleet archive takes about 15 seconds so `FleetPackBackgroundUITests` can leave the app
+mid-download. The fixture log records each request's `Range` and `If-Range` headers. Two DEBUG
+launch overrides serve those tests. `SFN_TEST_FLEET_DOWNLOAD=interrupt` pauses each new download
+right after it starts, so the paused row and Resume can be checked. `SFN_TEST_FLEET_DOWNLOAD=expire`
+requests an archive id the server never issued, which checks that an expired pack is prepared again.
+`SFN_TEST_FLEET_SESSION=foreground` uses an in-process session instead of the system's download
+daemon. Set
+`SFN_SIMULATOR_ID` to use a particular simulator, such as an iPad, to check the side-by-side
+layout; the same tests run on both. Ports 8092 to 8094 must be free before starting the script.
 
 Regenerate normalized contract fixtures with `npm run fixtures:native`; the fixture
 tests check that the backend and Swift package copies agree. Inputs are recorded
 protobuf bytes and synthetic car/context/edge records, without live upstream requests.
 
-For an actual HTTP download/import check, start `node --import tsx test/fixture-server.ts`
-in a separate terminal, then run
-`SFN_FIXTURE_API=http://127.0.0.1:8092/subwaysForNerds/api/v1/ npm run test:native`.
+For an actual HTTP download/import check, start
+`FIXTURE_SLOW_PORT=8093 node --import tsx test/fixture-server.ts` in a separate terminal, then run
+`SFN_FIXTURE_API=http://127.0.0.1:8092/subwaysForNerds/api/v1/ SFN_FIXTURE_SLOW_API=http://127.0.0.1:8093/subwaysForNerds/api/v1/ npm run test:native`.
+The slow port also covers the resume-data round trip: a transfer interrupted mid-body
+resumes from its offset after a simulated relaunch.
 Stop the fixture server afterward. Restricted environments can instead point
 `SFN_FIXTURE_SNAPSHOT_DIRECTORY` at a backend-generated directory containing
 `manifest.json` and its `.sqlite.gz` file to check the same import/query/reopen path.

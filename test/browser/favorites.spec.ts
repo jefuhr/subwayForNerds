@@ -99,7 +99,7 @@ test('manual navigation wins over a pending startup location fix', async ({ page
 
 test('theme cells keep just the name and swatch with usable mobile targets', async ({ page }, info) => {
 	await page.goto('./?station=602'); await page.getByRole('button', { name: 'Open settings' }).click(); await page.locator('dialog').getByRole('button', { name: 'Choose theme', exact: true }).click();
-	await page.getByRole('button', { name: 'Hello Kitty', exact: true }).click();
+	await page.getByRole('button', { name: 'Strawberry Milk', exact: true }).click();
 	await expect(page.locator('.theme-option small')).toHaveCount(0);
 	expect(await page.locator('.theme-option').evaluateAll(cells => cells.every(cell => cell.getBoundingClientRect().height >= 44))).toBe(true);
 	expect(await page.locator('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);

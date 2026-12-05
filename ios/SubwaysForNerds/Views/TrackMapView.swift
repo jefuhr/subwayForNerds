@@ -32,22 +32,28 @@ struct TrackMapScreen: View {
 	@ViewBuilder private var content: some View {
 		switch store.state {
 		case .notLoaded, .loading:
-			ProgressView("Loading the track map…")
-				.frame(maxWidth: .infinity, maxHeight: .infinity)
-				.background(app.theme.background)
-				.foregroundStyle(app.theme.ink)
-				.accessibilityIdentifier("track-map-status")
+			VStack(spacing: 0) {
+				ProgressView("Loading the track map…")
+					.frame(maxWidth: .infinity, maxHeight: .infinity)
+					.accessibilityIdentifier("track-map-status")
+				AppFooter().frame(maxWidth: .infinity, alignment: .leading).padding()
+			}
+			.background(app.theme.background)
+			.foregroundStyle(app.theme.ink)
 		case .unavailable(let message):
-			ContentUnavailableView {
-				Label("Map unavailable", systemImage: "map")
-			} description: {
-				Text(message)
+			VStack(spacing: 0) {
+				ContentUnavailableView {
+					Label("Map unavailable", systemImage: "map")
+				} description: {
+					Text(message)
+				}
+				.accessibilityElement(children: .combine)
+				.accessibilityIdentifier("track-map-status")
+				AppFooter().frame(maxWidth: .infinity, alignment: .leading).padding()
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
 			.background(app.theme.background)
 			.foregroundStyle(app.theme.ink)
-			.accessibilityElement(children: .combine)
-			.accessibilityIdentifier("track-map-status")
 		case .ready(let assets):
 			TrackMapContent(assets: assets, path: $path)
 		}
@@ -91,20 +97,28 @@ struct TrackMapContent: View {
 	}
 
 	var body: some View {
-		ZStack {
-			TrackMapCanvas(assets: assets, controller: controller, input: input, initialFocus: index.focusRect(stationIDs: app.selectedMemberIDs),
-				now: { [store] in store.now() }, onSelect: select)
-				.ignoresSafeArea(.container, edges: [.horizontal, .bottom])
-			VStack(spacing: 6) {
-				searchBar
-				if searching, !results.isEmpty { searchResults }
-				Spacer(minLength: 0)
-				if let station { stationCard(station) }
-				if let banner { statusBanner(banner) }
-				bottomBar
+		// The app footer has its own row under the map, so it never covers the artwork: the canvas and its
+		// controls fill the space above it, and the artwork credit stays in the map's bottom bar.
+		VStack(spacing: 0) {
+			ZStack {
+				TrackMapCanvas(assets: assets, controller: controller, input: input, initialFocus: index.focusRect(stationIDs: app.selectedMemberIDs),
+					now: { [store] in store.now() }, onSelect: select)
+					.ignoresSafeArea(.container, edges: .horizontal)
+				VStack(spacing: 6) {
+					searchBar
+					if searching, !results.isEmpty { searchResults }
+					Spacer(minLength: 0)
+					if let station { stationCard(station) }
+					if let banner { statusBanner(banner) }
+					bottomBar
+				}
+				.padding(.horizontal, 12)
+				.padding(.vertical, 8)
 			}
-			.padding(.horizontal, 12)
-			.padding(.vertical, 8)
+			AppFooter()
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.padding(.horizontal, 20)
+				.padding(.vertical, 6)
 		}
 		.background(app.theme.background)
 		.onAppear { onScreen = true }

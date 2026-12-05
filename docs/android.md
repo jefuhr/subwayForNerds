@@ -51,6 +51,11 @@ Offline cache quotas and retention protect manually saved trips and the active r
 
 ## Local Track Map Resources
 
+The Map tab is a delayed feature, off by default and left out of the 0.8.0 store
+release. Builds show it only with `-Psfn.trackMap=true`, which
+`scripts/test-track-map-android.sh` passes; without it the tab is hidden and the
+build leaves any prepared `track-map` assets out of the APK.
+
 Prepare the matching PDF and topology before building the native Map tab:
 
 ```sh
@@ -78,8 +83,10 @@ SFN_ANDROID_SERIAL=emulator-5554 SFN_ANDROID_DEDICATED_AVD=your-test-avd \
   bash scripts/test-track-map-android.sh
 ```
 
-The runner defaults to local port 8194, selects only `TrackMapE2ETest`, and retains
-instrumentation reports, screenshots, and logs under `artifacts/android/`.
+The runner defaults to local port 8194 and selects the `@RequiresTrackMapFixture`
+suites (`TrackMapE2ETest` and `TrackMapSlowZoneFlowTest`), which
+`npm run test:android:e2e` leaves out. It retains instrumentation reports,
+screenshots, and logs under `artifacts/android/`.
 It uses test-only request counters and outage controls; it never contacts production.
 
 ## Widgets and Permissions
@@ -122,3 +129,14 @@ bash scripts/install-android.sh
 With multiple connected devices, set `SFN_ANDROID_SERIAL` explicitly. The installer checks the package and OS, updates in place, launches the app, and saves a receipt. A receipt establishes installation and launch, not completed acceptance.
 
 Physical acceptance includes location allowance/denial, keyboard/search, background/resume, favorite/theme/filter persistence, fleet download/update/cancel, airplane-mode relaunch, saved rides, widget placement/resizing/manual refresh, and station/ride links. Record the handset model, Android version, actual results, and unresolved limits in `docs/android-validation.md`.
+
+Fleet background downloads on a physical phone, against production with your approval:
+
+- Start a fleet download, press Home and lock the screen. The "Downloading fleet pack" notification keeps updating, and the saved fleet appears in Settings after unlocking.
+- Deny notifications at the first download. The download still finishes while the app is in the background; Settings says the download continues.
+- Tap Cancel on the notification. The notification goes away and the previous saved fleet stays.
+- Turn on airplane mode mid-download. Settings shows "Waiting for a network connection…"; turning it off continues from the saved bytes instead of starting over.
+- Swipe the app away from Recents mid-download, then reopen it. The download continues or has finished; it never restarts from zero.
+- On Android 15 and newer, a download longer than the daily data sync limit continues as ordinary work after the system stops the foreground service.
+
+The emulator checks are `bash scripts/test-android-e2e.sh` (which includes `FleetBackgroundDownloadTest` on the fixture's background port 8095, reached through `adb reverse`) and `bash scripts/test-android-fleet-resume.sh`, which ends the app process mid-download twice (instrumentation teardown, then `SIGKILL` during the resumed transfer) and requires the fixture log to show the archive requested again each time with a later, non-zero `Range` start and a 206. The fixture freezes its clock, so one fixture process accepts only five fleet pack requests; each runner starts a fresh fixture. Both need `SFN_ANDROID_SERIAL` on a dedicated emulator; `SFN_ANDROID_FLEET_FIXTURE_PORT` and `SFN_ANDROID_FLEET_ARCHIVE_MS` select the fleet port and how long the archive body takes.

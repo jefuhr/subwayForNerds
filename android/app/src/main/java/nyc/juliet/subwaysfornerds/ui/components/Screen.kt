@@ -1,11 +1,14 @@
 package nyc.juliet.subwaysfornerds.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -35,6 +38,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import nyc.juliet.subwaysfornerds.ui.AppVersionLabel
+import nyc.juliet.subwaysfornerds.ui.theme.TextRoles
 import nyc.juliet.subwaysfornerds.ui.theme.palette
 
 /** How a pushed screen leaves: back arrow for pushed details, close for full-screen tasks. */
@@ -90,8 +95,10 @@ fun ListScreen(
 				state = listState,
 				modifier = if (tag != null) Modifier.fillMaxSize().testTag(tag) else Modifier.fillMaxSize(),
 				contentPadding = PaddingValues(bottom = 24.dp),
-				content = content,
-			)
+			) {
+				content()
+				item(key = APP_FOOTER, contentType = APP_FOOTER) { AppFooter() }
+			}
 		}
 		Box(Modifier.padding(padding).fillMaxSize()) {
 			if (onRefresh != null) {
@@ -118,5 +125,23 @@ fun EmptyState(title: String, description: String?, modifier: Modifier = Modifie
 		Text(title, style = nyc.juliet.subwaysfornerds.ui.theme.TextRoles.headline, color = palette.ink)
 		description?.let { Text(it, style = nyc.juliet.subwaysfornerds.ui.theme.TextRoles.footnote, color = palette.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
 		extra()
+	}
+}
+
+private const val APP_FOOTER = "appFooter"
+
+/**
+ * The app version and the MTA licensing statement that store listings require on every screen, as the last
+ * row of each list. This is required legal text, not an explanatory footer, so the subtext cut that
+ * ExplanatoryTextTest guards does not apply to it. One merged accessibility node reads both lines.
+ */
+@Composable
+fun AppFooter(modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+	Column(
+		modifier.fillMaxWidth().padding(contentPadding).semantics(mergeDescendants = true) {}.testTag(APP_FOOTER),
+		verticalArrangement = Arrangement.spacedBy(2.dp),
+	) {
+		Text("Subway Nerds $AppVersionLabel", style = TextRoles.caption2, color = palette.muted)
+		Text("Officially licensed by the Metropolitan Transportation Authority.", style = TextRoles.caption2, color = palette.muted)
 	}
 }

@@ -9,5 +9,6 @@ export FIXTURE_TRACK_MAP=1
 # Reuse the recorded-HTTP runner's device checks, isolated fixture and evidence collection.
 exec bash "$(dirname "$0")/test-android-e2e.sh" \
 	-x :fleet-offline:connectedDebugAndroidTest \
-	-Pandroid.testInstrumentationRunnerArguments.class=nyc.juliet.subwaysfornerds.TrackMapE2ETest \
+	-Pandroid.testInstrumentationRunnerArguments.annotation=nyc.juliet.subwaysfornerds.RequiresTrackMapFixture \
+	-Psfn.trackMap=true \
 	--max-workers=2 "$@"

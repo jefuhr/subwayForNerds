@@ -98,6 +98,7 @@ struct SettingsImportPreview: View {
 					}.accessibilityIdentifier("confirmSettingsImport")
 					if let error { Text(error).foregroundStyle(.red) }
 				}
+				AppFooterSection()
 			}.themedList().navigationTitle("Import settings").navigationBarTitleDisplayMode(.inline)
 			.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { app.pendingSettingsImport = nil; dismiss() } } }
 		}

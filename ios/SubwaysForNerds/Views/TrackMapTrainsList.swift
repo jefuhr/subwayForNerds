@@ -55,6 +55,7 @@ struct TrackMapTrainsList: View {
 					Text("\(session.index.attribution)\n\(session.index.topology.sourceURL)")
 						.accessibilityIdentifier("track-map-credit")
 				}
+				AppFooterSection()
 			}
 			.themedList()
 			.navigationTitle("Map")

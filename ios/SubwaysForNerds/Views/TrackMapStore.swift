@@ -32,7 +32,11 @@ final class TrackMapStore {
 	@ObservationIgnored private var sessionEndpoint: String?
 	@ObservationIgnored private let bundle: Bundle
 	/// UI tests pin the clock; markers then sample the same instant as the rest of the app.
+	#if DEBUG
 	@ObservationIgnored private let fixedNow = ProcessInfo.processInfo.environment["SFN_TEST_NOW"].flatMap(Double.init)
+	#else
+	@ObservationIgnored private let fixedNow: TimeInterval? = nil
+	#endif
 
 	init(bundle: Bundle = .main) { self.bundle = bundle }
 

@@ -62,6 +62,52 @@ import TransitCore
 		#expect(zip(log.values, log.values.dropFirst()).allSatisfy { $0.fraction <= $1.fraction })
 	}
 
+	/// A transfer stopped mid-body (as a force quit does) keeps resume data in `pending.json`'s folder.
+	/// A relaunched coordinator resumes from that offset with a Range request instead of starting over.
+	@Test(.enabled(if: ProcessInfo.processInfo.environment["SFN_FIXTURE_SLOW_API"] != nil))
+	func interruptedPackDownloadResumesFromItsResumeDataAfterRelaunch() async throws {
+		let base = try #require(URL(string: ProcessInfo.processInfo.environment["SFN_FIXTURE_SLOW_API"] ?? ""))
+		#expect(["127.0.0.1", "localhost"].contains(base.host ?? ""))
+		let api = FleetPackAPI(baseURL: base)
+		var job = try await api.prepare(selection: FleetPackSelection(equipment: ["R211A"], historyDays: 7))
+		for _ in 0..<60 where job.state == .preparing {
+			try await Task.sleep(for: .milliseconds(250))
+			job = try await api.status(jobID: job.jobId)
+		}
+		let pack = try #require(job.manifest)
+		let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sfn-v2-resume-\(UUID().uuidString)")
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let store = try OfflineFleetStore(directory: directory)
+		let first = FleetDownloadCoordinator(directory: directory, store: store, configuration: FleetArchiveTransfer.foregroundConfiguration())
+		let before = Collector(await first.statuses())
+		try await first.start(pack: pack, apiBaseURL: base)
+		let midway = await before.wait(timeout: .seconds(20)) {
+			$0.contains { if case .downloading(let progress) = $0 { progress.completedBytes > pack.archiveByteLength / 4 } else { false } }
+		}
+		let stoppedAt = try #require(midway.compactMap(\.progress).last?.completedBytes)
+		#expect(stoppedAt < pack.archiveByteLength)
+		await first.interrupt()
+		_ = await before.wait { $0.contains(.paused(.interrupted)) }
+		let record = try #require(await first.pending)
+		#expect(record.phase == .paused)
+		#expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent(record.resumeFileName).path))
+		await first.close()
+
+		let relaunched = FleetDownloadCoordinator(directory: directory, store: store, configuration: FleetArchiveTransfer.foregroundConfiguration())
+		defer { Task { await relaunched.close() } }
+		await relaunched.reconcile(apiBaseURL: base)
+		#expect(await relaunched.status == .paused(.interrupted))
+		let after = Collector(await relaunched.statuses())
+		try await relaunched.resume()
+		let values = await after.wait(timeout: .seconds(30)) { $0.contains { if case .installed = $0 { true } else { false } } }
+		#expect(values.contains { if case .installed = $0 { true } else { false } }, "\(values)")
+		let resumed = values.compactMap(\.progress).filter { $0.stage == .downloading && $0.completedBytes > 0 }
+		// The first bytes reported after resuming already include the part saved before the stop.
+		#expect((resumed.first?.completedBytes ?? 0) >= stoppedAt / 2, "\(resumed.prefix(3)) after stopping at \(stoppedAt)")
+		#expect(await store.manifest()?.pack == pack)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("pending") }.isEmpty)
+	}
+
 	/// Run against the recorded fixture server, never against a live upstream service.
 	@Test(.enabled(if: ProcessInfo.processInfo.environment["SFN_FIXTURE_API"] != nil))
 	func realManifestDownloadAndOfflineQueries() async throws {

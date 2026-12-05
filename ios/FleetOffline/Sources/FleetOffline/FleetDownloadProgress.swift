@@ -11,7 +11,7 @@ public struct FleetDownloadProgress: Sendable, Equatable {
 		private static let widths: [Double] = [0.6, 0.05, 0.27, 0.07, 0.01]
 		var start: Double { Self.widths.prefix(rawValue).reduce(0, +) }
 		var width: Double { Self.widths[rawValue] }
-		var label: String {
+		public var label: String {
 			switch self {
 			case .downloading: "Downloading the fleet pack"
 			case .verifying: "Verifying the download checksum"

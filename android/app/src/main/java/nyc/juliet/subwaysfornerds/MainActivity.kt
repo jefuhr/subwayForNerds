@@ -21,12 +21,14 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import nyc.juliet.subwaysfornerds.core.DeviceNetworkStatus
 import nyc.juliet.subwaysfornerds.core.NetworkTransport
+import nyc.juliet.subwaysfornerds.fleet.FleetDownloadNotifications
 import nyc.juliet.subwaysfornerds.ui.AppContainer
 import nyc.juliet.subwaysfornerds.ui.AppRoot
 import nyc.juliet.subwaysfornerds.ui.DeepLink
 import nyc.juliet.subwaysfornerds.ui.DeepLinks
 import nyc.juliet.subwaysfornerds.ui.LaunchOptions
 import nyc.juliet.subwaysfornerds.ui.AppViewModel
+import nyc.juliet.subwaysfornerds.ui.navigation.AppTab
 import nyc.juliet.subwaysfornerds.ui.readNerds
 import nyc.juliet.subwaysfornerds.ui.rememberSettingsActions
 
@@ -171,6 +173,8 @@ class MainActivity : ComponentActivity() {
 
 	/** Links are validated strictly; a file only ever opens the import preview, never replaces settings. */
 	private fun handle(intent: Intent?) {
+		// The fleet download notification opens Settings, where its progress and Cancel are.
+		if (intent?.action == FleetDownloadNotifications.ACTION_SHOW) { viewModel.model.navigator.select(AppTab.SETTINGS); return }
 		if (intent?.action != Intent.ACTION_VIEW) return
 		val data = intent.data ?: return
 		if (data.scheme == "content") {

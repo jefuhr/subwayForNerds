@@ -86,7 +86,8 @@ struct WidgetTests {
 			for index in (0..<8).reversed() {
 				group.addTask {
 					let store = WidgetSharedStore(directory: directory)
-					try store.saveBoard(Board(station: boardStation, generatedAt: Double(index + 1)))
+					// The merge advances a board by its source timestamps, as every real board carries.
+					try store.saveBoard(Board(station: boardStation, generatedAt: Double(index + 1), sources: [SourceState(id: "gtfs", timestamp: Double(index + 1))]))
 					try store.saveSelection(stationID: String(index), location: WidgetCoordinate(latitude: 40, longitude: -74, timestamp: Double(index + 1)))
 				}
 			}

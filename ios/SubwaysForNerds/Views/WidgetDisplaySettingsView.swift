@@ -59,6 +59,7 @@ struct WidgetDisplaySettingsView: View {
 					if lockScreen { app.setWidgetLockScreen(LockScreenWidgetOptions()) } else { app.setWidgetDisplay(WidgetDisplayOptions()) }
 				}.accessibilityIdentifier("\(prefix)DisplayReset")
 			}
+			AppFooterSection()
 		}.themedList().navigationTitle(lockScreen ? "Lock Screen display" : "Home Screen display").navigationBarTitleDisplayMode(.inline)
 	}
 }

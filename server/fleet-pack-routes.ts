@@ -4,11 +4,13 @@ import type { TransitService } from './service';
 import type { FleetPackSelection } from '../shared/offline';
 import { byteRange } from './fleet-offline-routes';
 
-export async function registerFleetPackRoutes(app: FastifyInstance, service: TransitService, api: string) {
+export async function registerFleetPackRoutes(app: FastifyInstance, service: TransitService, api: string, { exemptLoopback = false }: { exemptLoopback?: boolean } = {}) {
+  // The UI test fixture freezes the clock, so its loopback clients would never get their budget back; production keys every client.
+  const allowList = exemptLoopback ? ['127.0.0.1', '::1'] : [];
   await app.register(async scoped => {
-    await scoped.register(rateLimit, { global: false, max: 5, timeWindow: 60_000 });
+    await scoped.register(rateLimit, { global: false, max: 5, timeWindow: 60_000, allowList });
     scoped.post<{ Body: FleetPackSelection }>(api + '/fleet/offline/v2/packs', {
-      config: { rateLimit: { max: 5, timeWindow: 60_000 } }, bodyLimit: 4096,
+      config: { rateLimit: { max: 5, timeWindow: 60_000, allowList } }, bodyLimit: 4096,
     }, async (req, reply) => {
       if (!service.packs?.ready) return reply.code(503).header('Retry-After', '60').send({ state: 'unavailable', error: 'Offline fleet packs are starting or unavailable' });
       try {

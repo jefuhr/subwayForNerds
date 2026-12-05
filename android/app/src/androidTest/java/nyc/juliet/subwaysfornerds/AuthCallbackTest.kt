@@ -224,10 +224,10 @@ class AuthCallbackTest {
 			compose.waitUntil(10_000) { viewModel.account.conflicts.isNotEmpty() }
 			compose.onNodeWithTag("settingsScreen").performScrollToNode(hasTestTag("saveConflictChoices"))
 			compose.onNodeWithText("This device: Night").assertExists()
-			compose.onNodeWithText("Account: Kuromi").assertExists()
+			compose.onNodeWithText("Account: Plum Punk").assertExists()
 			compose.onRoot().saveScreenshot("account-storage-conflict-choices")
 			assertTrue("The unresolved local theme must not be uploaded", accounts.uploads.isEmpty())
-			compose.onNodeWithText("Account: Kuromi").performClick()
+			compose.onNodeWithText("Account: Plum Punk").performClick()
 			compose.onNodeWithTag("saveConflictChoices").performClick()
 			compose.waitUntil(10_000) { viewModel.account.conflicts.isEmpty() && viewModel.model.settings.theme == "kuromi" }
 			compose.onRoot().saveScreenshot("account-storage-conflict-resolved")

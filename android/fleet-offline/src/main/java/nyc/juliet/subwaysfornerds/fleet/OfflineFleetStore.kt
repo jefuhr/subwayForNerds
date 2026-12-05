@@ -7,11 +7,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,21 +40,141 @@ data class FleetDownloadProgress(
 data class FleetStoreStatus(val manifest: FleetOfflineManifest?, val downloadInProgress: Boolean, val progress: FleetDownloadProgress?, val storageBytes: Long)
 @Serializable private data class SavedFleet(val version: Int = 1, val manifest: FleetOfflineManifest, val fileName: String)
 
-/** Explicit coroutine-bound updates. Nothing starts a service or background download. */
-class OfflineFleetStore internal constructor(private val directory: File, private val availableBytes: () -> Long = { directory.usableSpace }) {
+/**
+ * Coroutine-bound updates. A background download is a [PendingFleetDownload] saved beside the
+ * fleet; the app's worker runs [resumePending], and nothing in this store starts a service.
+ */
+class OfflineFleetStore internal constructor(
+	private val directory: File,
+	private val availableBytes: () -> Long = { directory.usableSpace },
+	private val clock: () -> Double = { System.currentTimeMillis() / 1000.0 },
+) {
 	constructor(context: Context) : this(File(context.applicationContext.noBackupFilesDir, "fleet-v1"))
 	private class Shared {
 		val update = Mutex(); val state = ReentrantLock(); var initialized = false; var generation = 0L
-		var foreground = true; var updateJob: Job? = null
+		var updateJob: Job? = null
 		val progress = MutableStateFlow<FleetDownloadProgress?>(null)
+		val pending = MutableStateFlow<PendingFleetDownload?>(null)
 	}
 	private val shared = stores.computeIfAbsent(directory.canonicalPath) { Shared() }
 	val progress: StateFlow<FleetDownloadProgress?> = shared.progress
+	/** The saved background download. Current after [loadPending] or any other read of this store. */
+	val pendingDownload: StateFlow<PendingFleetDownload?> = shared.pending
 	init { shared.state.withLock { if (!shared.update.isLocked) shared.initialized = false } }
-	/** UX calls this on app lifecycle changes; downloads have no background execution grant. */
-	fun setForeground(value: Boolean) = shared.state.withLock {
-		shared.foreground = value
-		if (!value) shared.updateJob?.cancel(CancellationException("Keep the app open while saving the fleet."))
+
+	/** Reads `pending.json`, as after a relaunch or a killed process, and returns the background download. */
+	suspend fun loadPending(): PendingFleetDownload? = withContext(Dispatchers.IO) { shared.state.withLock { initialize(); shared.pending.value } }
+
+	/**
+	 * Saves [pack] as the background download from [apiBase]. Saving the same active pack again
+	 * returns the existing record and keeps its partial archive; another pack replaces it.
+	 */
+	suspend fun savePending(pack: FleetPackManifest, apiBase: String): PendingFleetDownload = withContext(Dispatchers.IO) {
+		validate(pack)
+		downloadURL(pack.downloadURL, apiBase)
+		shared.state.withLock {
+			initialize()
+			val current = shared.pending.value
+			if (current?.state == PendingFleetDownload.State.ACTIVE && current.pack == pack && current.apiBase == apiBase) return@withLock current
+			if (shared.update.isLocked) throw FleetValidationException("A fleet download is already running.")
+			requireSpace(safeAdd(pack.archiveByteLength, safeAdd(pack.estimatedSavedByteLength, pack.estimatedSavedByteLength)))
+			val next = PendingFleetDownload(pack = pack, apiBase = apiBase, startedAt = clock(), requestId = UUID.randomUUID().toString())
+			current?.takeIf { it.archiveFileName != next.archiveFileName }?.let { File(directory, it.archiveFileName).delete() }
+			writePending(next)
+			next
+		}
+	}
+
+	/**
+	 * Continues the active background download from its partial archive, then installs it. Network
+	 * failures and cancellation keep the record and bytes for a retry; an expired or invalid pack is
+	 * recorded as the outcome. Returns the newly saved fleet, or null when nothing was pending.
+	 */
+	suspend fun resumePending(progress: (FleetDownloadProgress) -> Unit = {}): FleetOfflineManifest? = withContext(Dispatchers.IO) {
+		if (shared.state.withLock { initialize(); shared.pending.value }?.state != PendingFleetDownload.State.ACTIVE) return@withContext null
+		performUpdate(progress) { token, check, emit ->
+			// Read again under the update lock: a cancel or a replacement may have landed since.
+			val current = shared.state.withLock { shared.pending.value }?.takeIf { it.state == PendingFleetDownload.State.ACTIVE } ?: return@performUpdate null
+			val pack = current.pack
+			val partial = File(directory, current.archiveFileName)
+			try {
+				requireSpace(safeAdd((pack.archiveByteLength - partial.length()).coerceAtLeast(0), safeAdd(pack.estimatedSavedByteLength, pack.estimatedSavedByteLength)))
+				FleetArchiveDownloader(requireSpace = { requireSpace(0) }).download(downloadURL(pack.downloadURL, current.apiBase), partial, pack.archiveByteLength, pack.archiveSha256, check, emit)
+				installPack(partial, pack, token, check, emit, current)
+				partial.delete()
+				shared.state.withLock { saved()?.manifest }
+			} catch (expired: FleetPackExpiredException) { settle(current, token, PendingFleetDownload.State.EXPIRED, expired.message); throw expired }
+			catch (invalid: FleetValidationException) { settle(current, token, PendingFleetDownload.State.FAILED, invalid.message); throw invalid }
+		}
+	}
+
+	/** Stops a running background download and removes its record and partial archive. The saved fleet stays. */
+	suspend fun discardPending() = withContext(Dispatchers.IO) {
+		shared.state.withLock {
+			initialize()
+			val current = shared.pending.value
+			if (shared.update.isLocked && current?.state == PendingFleetDownload.State.ACTIVE) {
+				shared.generation++
+				shared.updateJob?.cancel(CancellationException("Fleet download cancelled."))
+			}
+			removePending(current)
+		}
+	}
+
+	/** Records that the active download gave up, as after repeated network failures; its bytes stay until acknowledged. */
+	suspend fun markPendingFailed(message: String) = withContext(Dispatchers.IO) {
+		shared.state.withLock {
+			initialize()
+			val current = shared.pending.value?.takeIf { it.state == PendingFleetDownload.State.ACTIVE } ?: return@withLock
+			writePending(current.copy(state = PendingFleetDownload.State.FAILED, message = message))
+		}
+	}
+
+	/**
+	 * Records that the system refused [requestId] a foreground service, so its next runs are ordinary
+	 * background work. Another request, or a settled one, is left alone.
+	 */
+	suspend fun markWithoutForegroundService(requestId: String) = withContext(Dispatchers.IO) {
+		shared.state.withLock {
+			initialize()
+			val current = shared.pending.value?.takeIf { it.state == PendingFleetDownload.State.ACTIVE && it.requestId == requestId && !it.withoutForegroundService } ?: return@withLock
+			writePending(current.copy(withoutForegroundService = true))
+		}
+	}
+
+	/** Clears a failed or expired outcome once the app has shown it. An active download is never cleared. */
+	suspend fun acknowledgeOutcome() = withContext(Dispatchers.IO) {
+		shared.state.withLock {
+			initialize()
+			val current = shared.pending.value?.takeIf { it.state != PendingFleetDownload.State.ACTIVE } ?: return@withLock
+			removePending(current)
+		}
+	}
+
+	private fun settle(current: PendingFleetDownload, token: Long, state: PendingFleetDownload.State, message: String?) = shared.state.withLock {
+		if (token != shared.generation || shared.pending.value?.requestId != current.requestId) return@withLock
+		val latest = shared.pending.value ?: return@withLock
+		File(directory, latest.archiveFileName).delete()
+		writePending(latest.copy(state = state, message = message))
+	}
+	private fun writePending(value: PendingFleetDownload) {
+		atomicWrite(PENDING, TransitJson.encodeToString(value).toByteArray()) { }
+		shared.pending.value = value
+	}
+	private fun removePending(current: PendingFleetDownload?) {
+		val pointer = File(directory, PENDING)
+		if (pointer.exists() && !pointer.delete()) throw FleetValidationException("The fleet download could not be cancelled.")
+		current?.let { File(directory, it.archiveFileName).delete() }
+		shared.pending.value = null
+	}
+	private fun readPending(): PendingFleetDownload? {
+		val pointer = File(directory, PENDING)
+		if (!pointer.exists()) return null
+		// A damaged or newer record only costs a fresh download; it never blocks the saved fleet.
+		val value = runCatching { if (pointer.length() > 1_048_576) null else TransitJson.decodeFromString<PendingFleetDownload>(pointer.readText()) }.getOrNull()
+			?.takeIf { it.version == 1 && it.pack.isValid && runCatching { downloadURL(it.pack.downloadURL, it.apiBase) }.isSuccess }
+		if (value == null) pointer.delete()
+		return value
 	}
 
 	suspend fun manifest(): FleetOfflineManifest? = withContext(Dispatchers.IO) { shared.state.withLock { initialize(); saved()?.manifest } }
@@ -65,6 +182,7 @@ class OfflineFleetStore internal constructor(private val directory: File, privat
 		shared.state.withLock { initialize(); val active = saved(); FleetStoreStatus(active?.manifest, shared.update.isLocked, shared.progress.value, active?.let { File(directory, it.fileName).length() } ?: 0) }
 	}
 
+	/** A foreground v1 snapshot download, bound to the caller. */
 	suspend fun download(manifest: FleetOfflineManifest, apiBase: String = PRODUCTION_API_BASE, progress: (FleetDownloadProgress) -> Unit = {}) {
 		validate(manifest)
 		performUpdate(progress) { token, check, emit ->
@@ -74,6 +192,7 @@ class OfflineFleetStore internal constructor(private val directory: File, privat
 			try { installLegacy(archive, manifest, token, check, emit) } finally { archive.delete() }
 		}
 	}
+	/** A foreground pack download, bound to the caller; the app uses [savePending] and [resumePending] instead. */
 	suspend fun download(pack: FleetPackManifest, apiBase: String = PRODUCTION_API_BASE, progress: (FleetDownloadProgress) -> Unit = {}) {
 		validate(pack)
 		performUpdate(progress) { token, check, emit ->
@@ -112,13 +231,12 @@ class OfflineFleetStore internal constructor(private val directory: File, privat
 	suspend fun install(file: File, pack: FleetPackManifest, progress: (FleetDownloadProgress) -> Unit = {}) {
 		validate(pack); performUpdate(progress) { token, check, emit -> installPack(file, pack, token, check, emit) }
 	}
-	private suspend fun performUpdate(progress: (FleetDownloadProgress) -> Unit, body: suspend (Long, () -> Unit, (FleetDownloadProgress) -> Unit) -> Unit) = withContext(Dispatchers.IO) {
+	private suspend fun <T> performUpdate(progress: (FleetDownloadProgress) -> Unit, body: suspend (Long, () -> Unit, (FleetDownloadProgress) -> Unit) -> T): T = withContext(Dispatchers.IO) {
 		if (!shared.update.tryLock()) throw FleetValidationException("A fleet download is already running.")
 		try {
 			val job = currentCoroutineContext()[Job]
 			val token = shared.state.withLock {
 				initialize()
-				if (!shared.foreground) throw FleetValidationException("Keep the app open while saving the fleet.")
 				shared.updateJob = job; shared.generation
 			}
 			val check = { job?.ensureActive(); if (shared.state.withLock { shared.generation } != token) throw CancellationException("Fleet update cancelled."); Unit }
@@ -151,7 +269,7 @@ class OfflineFleetStore internal constructor(private val directory: File, privat
 			activate(SavedFleet(manifest = manifest, fileName = candidate.name), token, check); activated = true
 		} finally { if (!activated) removeDatabase(candidate) }
 	}
-	private fun installPack(file: File, pack: FleetPackManifest, token: Long, check: () -> Unit, emit: (FleetDownloadProgress) -> Unit) {
+	private fun installPack(file: File, pack: FleetPackManifest, token: Long, check: () -> Unit, emit: (FleetDownloadProgress) -> Unit, settles: PendingFleetDownload? = null) {
 		requireSpace(safeAdd(pack.estimatedSavedByteLength, pack.estimatedSavedByteLength))
 		val candidate = File(directory, "${pack.id.take(64)}-${UUID.randomUUID()}.sqlite")
 		var activated = false
@@ -171,14 +289,16 @@ class OfflineFleetStore internal constructor(private val directory: File, privat
 			val manifest = FleetOfflineManifest(schemaVersion = 2, id = pack.id, generatedAt = pack.generatedAt, historyStart = pack.historyStart, historyEnd = pack.historyEnd,
 				counts = FleetOfflineCounts(pack.counts.cars, pack.counts.consists, pack.counts.events, pack.counts.assertions), byteLength = size, sha256 = hash,
 				downloadURL = pack.downloadURL, observedAt = pack.observedAt, pack = pack)
-			emit(FleetDownloadProgress(FleetDownloadStage.ACTIVATING)); activate(SavedFleet(manifest = manifest, fileName = candidate.name), token, check); activated = true
+			emit(FleetDownloadProgress(FleetDownloadStage.ACTIVATING)); activate(SavedFleet(manifest = manifest, fileName = candidate.name), token, check, settles); activated = true
 		} finally { if (!activated) removeDatabase(candidate) }
 	}
-	private fun activate(next: SavedFleet, token: Long, check: () -> Unit) = shared.state.withLock {
+	/** Points at the new fleet; a finished background download's record goes in the same locked step. */
+	private fun activate(next: SavedFleet, token: Long, check: () -> Unit, settles: PendingFleetDownload? = null) = shared.state.withLock {
 		check(); if (token != shared.generation) throw CancellationException()
 		val previous = saved()
 		atomicWrite("active.json", TransitJson.encodeToString(next).toByteArray(), check)
 		previous?.takeIf { it.fileName != next.fileName }?.let { removeDatabase(File(directory, it.fileName)) }
+		if (settles != null && shared.pending.value?.requestId == settles.requestId) runCatching { removePending(shared.pending.value) }
 	}
 
 	suspend fun clear() = withContext(Dispatchers.IO) {
@@ -249,11 +369,14 @@ class OfflineFleetStore internal constructor(private val directory: File, privat
 		if (shared.initialized) return
 		if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw FleetValidationException("The fleet storage could not be opened.")
 		val active = saved()
+		// A background download keeps its partial archive across relaunches; other leftovers go.
+		val pending = readPending()
 		directory.listFiles().orEmpty().forEach { file ->
 			val database = databaseName(file.name)
 			if (database != null && database != active?.fileName) removeDatabase(File(directory, database))
-			if (file.name.endsWith(".archive") || file.name.endsWith(".staging")) file.delete()
+			if ((file.name.endsWith(".archive") && file.name != pending?.archiveFileName) || file.name.endsWith(".staging")) file.delete()
 		}
+		shared.pending.value = pending
 		shared.initialized = true
 	}
 	private fun saved(): SavedFleet? {
@@ -271,59 +394,15 @@ class OfflineFleetStore internal constructor(private val directory: File, privat
 	}
 	private fun requireSpace(bytes: Long) { FleetArchive.requireSpace(availableBytes(), bytes) }
 
+	/** A caller-bound transfer into a fresh temporary archive, removed again on any failure. */
 	private suspend fun downloadArchive(url: HttpUrl, bytes: Long, check: () -> Unit, emit: (FleetDownloadProgress) -> Unit): File {
-		val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).connectTimeout(30, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).callTimeout(1, TimeUnit.HOURS).build()
 		val file = File(directory, "${UUID.randomUUID()}.archive")
-		var success = false
-		try {
-			var current = url
-			for (redirect in 0..5) {
-				check()
-				val call = client.newCall(Request.Builder().url(current).header("Accept-Encoding", "identity").build())
-				try {
-					val response = suspendCancellableCoroutine<Response> { continuation ->
-						continuation.invokeOnCancellation { call.cancel() }
-						call.enqueue(object : Callback {
-							override fun onFailure(call: Call, error: java.io.IOException) { if (continuation.isActive) continuation.resumeWithException(error) }
-							override fun onResponse(call: Call, response: Response) {
-								continuation.resume(response, onCancellation = { _, value, _ -> value.close() })
-							}
-						})
-					}
-					// A child watcher is cancellable with the parent while the body is streamed.
-					coroutineScope {
-						val cancellation = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
-						try { response.use { response ->
-						check()
-						if (response.code in setOf(301, 302, 303, 307, 308)) {
-							if (redirect == 5) throw FleetValidationException("The fleet download redirected too many times.")
-							val next = response.header("Location")?.let { current.resolve(it) } ?: throw FleetValidationException("The fleet download address is unavailable.")
-							if (!sameOrigin(url, next) || next.fragment != null) throw FleetValidationException("The fleet download redirected to an unsupported origin.")
-							current = next
-						} else {
-							if (response.code == 404) throw FleetPackExpiredException()
-							if (response.code != 200 || !sameOrigin(url, response.request.url)) throw FleetValidationException("The fleet download is unavailable. Prepare it again.")
-							val body = response.body ?: throw FleetValidationException("Fleet download is empty.")
-							if (body.contentLength() >= 0 && body.contentLength() != bytes) throw FleetValidationException("The fleet download has an unexpected size.")
-							emit(FleetDownloadProgress(FleetDownloadStage.DOWNLOADING, totalBytes = bytes))
-							body.byteStream().use { input -> FileOutputStream(file).use { output ->
-								val buffer = ByteArray(64 * 1024); var total = 0L
-								while (true) { check(); val count = input.read(buffer); if (count < 0) break; if (count.toLong() > bytes - total) throw FleetValidationException("The fleet download exceeds its announced size."); requireSpace(0); output.write(buffer, 0, count); total += count; emit(FleetDownloadProgress(FleetDownloadStage.DOWNLOADING, total, bytes)) }
-								if (total != bytes) throw FleetValidationException("Fleet download is incomplete."); output.fd.sync()
-							} }
-							success = true
-						}
-					} } finally { cancellation.cancel() }
-					}
-					if (success) return file
-				} catch (error: java.io.IOException) { check(); throw error }
-				finally { call.cancel() }
-			}
-			throw FleetValidationException("The fleet download address is unavailable.")
-		} finally { if (!success) file.delete(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
+		try { FleetArchiveDownloader(requireSpace = { requireSpace(0) }).download(url, file, bytes, null, check, emit); return file }
+		catch (error: Throwable) { file.delete(); throw error }
 	}
 	companion object {
 		private val stores = ConcurrentHashMap<String, Shared>()
+		private const val PENDING = "pending.json"
 		internal fun sameOrigin(a: HttpUrl, b: HttpUrl) = a.scheme == b.scheme && a.host == b.host && a.port == b.port && b.username.isEmpty() && b.password.isEmpty()
 		internal fun downloadURL(address: String, apiBase: String): HttpUrl {
 			val initial = apiBase.toHttpUrl().toString().trimEnd('/') + "/"

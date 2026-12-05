@@ -89,6 +89,7 @@ import nyc.juliet.subwaysfornerds.ui.CoreBridge
 import nyc.juliet.subwaysfornerds.ui.DepartureSection
 import nyc.juliet.subwaysfornerds.ui.Labels
 import nyc.juliet.subwaysfornerds.ui.components.ActionButton
+import nyc.juliet.subwaysfornerds.ui.components.AppFooter
 import nyc.juliet.subwaysfornerds.ui.components.ChipRow
 import nyc.juliet.subwaysfornerds.ui.components.ChoiceChip
 import nyc.juliet.subwaysfornerds.ui.components.EmptyState
@@ -242,6 +243,8 @@ fun BoardPage(model: AppModel, open: (Route) -> Unit, selected: Route?, bottomIn
 	) {
 		LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("boardList"), contentPadding = PaddingValues(bottom = 24.dp + bottomInset)) {
 			boardContent(model, open, selected, groups, predecessors)
+			// After every branch of boardContent, including its early returns for hidden lines and NJ Transit stations.
+			item(key = "appFooter", contentType = "appFooter") { AppFooter() }
 		}
 	}
 }

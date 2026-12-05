@@ -9,7 +9,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -60,6 +62,7 @@ import nyc.juliet.subwaysfornerds.ui.board.AlertsScreen
 import nyc.juliet.subwaysfornerds.ui.board.BoardScreen
 import nyc.juliet.subwaysfornerds.ui.board.LinesScreen
 import nyc.juliet.subwaysfornerds.ui.board.StationPickerScreen
+import nyc.juliet.subwaysfornerds.ui.components.AppFooter
 import nyc.juliet.subwaysfornerds.ui.components.EmptyState
 import nyc.juliet.subwaysfornerds.ui.components.ScreenExit
 import nyc.juliet.subwaysfornerds.ui.fleet.FleetDetailScreen
@@ -226,6 +229,9 @@ private fun TabContent(model: AppModel, account: AccountModel, actions: Settings
 				AppTab.BOARD -> model.station?.let { ContextScreen(model, it.id, ScreenExit.NONE, {}, openFromDetail) }
 				AppTab.FLEET -> Column(Modifier.fillMaxSize().padding(24.dp)) {
 					EmptyState("Choose a car or consist", null)
+					// The empty detail column is its own screen area, so it ends with the footer too.
+					Spacer(Modifier.weight(1f))
+					AppFooter(contentPadding = PaddingValues())
 				}
 				AppTab.SETTINGS, AppTab.MAP -> {}
 			}

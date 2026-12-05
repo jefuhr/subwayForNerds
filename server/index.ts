@@ -89,7 +89,7 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
     offlineV2: { available: !!service.packs?.ready, error: service.packs?.error || null },
   }));
   registerFleetOfflineRoutes(app, service, api);
-  await registerFleetPackRoutes(app, service, api);
+  await registerFleetPackRoutes(app, service, api, { exemptLoopback: exemptLoopbackRateLimits });
 	app.get(api + '/health', () => {
 		const now = nowSeconds();
 		const feeds = [...service.slots.values()].map(({ state }) => ({

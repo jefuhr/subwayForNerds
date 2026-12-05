@@ -17,6 +17,7 @@ struct SystemStatusView: View {
 			} footer: {
 				if let status { Text("Measured \(easternDate(status.measuredAt, timeFormat: app.units.time)).") }
 			}
+			AppFooterSection()
 		}
 		.themedList().navigationTitle("System status").navigationBarTitleDisplayMode(.inline)
 		.task { await refresh() }
@@ -140,14 +141,8 @@ struct SystemStatusView: View {
 			LabeledContent("Thermal state", value: status?.thermal.label ?? "Checking…").font(.subheadline).accessibilityIdentifier("systemStatusThermalState")
 			LabeledContent("Low Power Mode", value: status.map { $0.isLowPowerMode ? "On" : "Off" } ?? "Checking…").font(.subheadline).accessibilityIdentifier("systemStatusLowPowerMode")
 			LabeledContent("Station catalog", value: "\(app.stations.count.formatted()) stations").font(.subheadline).accessibilityIdentifier("systemStatusCatalog")
-			LabeledContent("App version", value: appVersion).font(.subheadline).accessibilityIdentifier("systemStatusAppVersion")
+			LabeledContent("App version", value: AppVersion.label).font(.subheadline).accessibilityIdentifier("systemStatusAppVersion")
 			LabeledContent("iOS", value: ProcessInfo.processInfo.operatingSystemVersionString).font(.subheadline)
 		} header: { ListHeader("Device") }
-	}
-
-	private var appVersion: String {
-		let info = Bundle.main.infoDictionary
-		let version = info?["CFBundleShortVersionString"] as? String ?? "Unknown"
-		return (info?["CFBundleVersion"] as? String).map { "\(version) (\($0))" } ?? version
 	}
 }

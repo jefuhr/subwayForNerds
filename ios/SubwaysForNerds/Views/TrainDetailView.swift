@@ -154,6 +154,7 @@ struct TrainDetailView: View {
 				LoadingBar(title: "Loading train details", progress: snapshotOnly ? LoadProgress(fraction: nil, detail: "Reading the saved train from this device…") : app.tripLoad(tripKey))
 					.accessibilityIdentifier("tripLoading")
 			}
+			AppFooterSection()
 		}
 		.themedList().navigationTitle("Train details").navigationBarTitleDisplayMode(.inline)
 		.navigationDestination(item: $carTarget) { target in
@@ -517,6 +518,7 @@ struct TransferView: View {
 				LoadingBar(title: "Checking connecting departures", progress: progress?.load(subject) ?? LoadProgress(fraction: nil, detail: "Waiting to request \(subject)…"))
 					.accessibilityIdentifier("transfersLoading")
 			}
+			AppFooterSection()
 		}.themedList().navigationTitle(stop.name).navigationBarTitleDisplayMode(.inline)
 			.navigationDestination(isPresented: $openedBoard) { StationBoardScreen() }
 			// Returning from the board refreshes, and stale gating hides predictions that expired meanwhile.
@@ -533,7 +535,7 @@ struct TransferView: View {
 	private func openBoard() {
 		guard let stationID else { return }
 		// Train details already captured their boarding context; the tab and stack stay put.
-		app.selectStation(stationID, switchTab: false)
+		app.selectStation(stationID, switchTab: false, keepBoardStack: true)
 		openedBoard = true
 	}
 	private func refresh() async {

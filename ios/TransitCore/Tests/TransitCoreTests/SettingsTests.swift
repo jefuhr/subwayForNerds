@@ -11,6 +11,17 @@ struct SettingsTests {
 		#expect(file.settings.widgets.lockScreen.display.trainsPerDirection == 5)
 		#expect(try NerdsSettingsFile.decode(file.data()).settings == file.settings)
 	}
+	@Test func renamedThemesKeepTheirSavedIDsThroughImportAndExport() throws {
+		// Theme names changed for store review; the persisted IDs did not, so older files keep their theme.
+		let url = Bundle.module.url(forResource: "settings", withExtension: "nerds", subdirectory: "Fixtures")!
+		let file = try NerdsSettingsFile.decode(Data(contentsOf: url))
+		#expect(file.settings.theme == "hello-kitty")
+		for id in ["hello-kitty", "cinnamoroll", "pompompurin", "kuromi", "windows-xp", "burger-king"] {
+			var settings = file.settings
+			settings.theme = id
+			#expect(try NerdsSettingsFile.decode(NerdsSettingsFile(settings: settings, lastStation: "602").data()).settings.theme == id)
+		}
+	}
 	@Test func refreshIntervalsSurvivePortableRoundTrips() throws {
 		var settings = PortableSettings()
 		settings.widgets.display.refreshInterval = .oneMinute

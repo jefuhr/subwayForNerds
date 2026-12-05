@@ -22,6 +22,7 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 
 /** Recorded HTTP acceptance on a coordinator-leased AVD; no production or fixture listener fallback. */
+@RequiresTrackMapFixture
 @RunWith(AndroidJUnit4::class)
 class TrackMapSlowZoneFlowTest {
 	private val network = NativeNetworkAcceptanceRule()

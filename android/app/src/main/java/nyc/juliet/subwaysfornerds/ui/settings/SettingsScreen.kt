@@ -87,7 +87,7 @@ fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActi
 		section("brand") {
 			row {
 				Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-					Image(painterResource(R.drawable.kitty), contentDescription = null, modifier = Modifier.size(44.dp))
+					Image(painterResource(R.drawable.ic_brand_mark), contentDescription = null, modifier = Modifier.size(44.dp))
 					Text("subways for nerds.", style = TextRoles.headline)
 				}
 			}
@@ -186,7 +186,14 @@ fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActi
 				row {
 					RowContainer {
 						if (fleet.isPreparing) { val load = fleet.packLoad; LoadingBar("Preparing fleet pack", load.fraction?.toFloat(), load.percentLabel, load.spokenPercent, load.detail, Modifier.testTag("preparingFleetPack")) }
-						else { val load = fleet.downloadLoad; LoadingBar("Downloading fleet pack", load.fraction?.toFloat(), load.percentLabel, load.spokenPercent, load.detail, Modifier.testTag("fleetDownloadProgress")) }
+						else {
+							val load = fleet.downloadLoad
+							Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+								LoadingBar("Downloading fleet pack", load.fraction?.toFloat(), load.percentLabel, load.spokenPercent, load.detail, Modifier.testTag("fleetDownloadProgress"))
+								Text(if (fleet.notificationsDenied) "You can leave the app; the download continues." else "You can leave the app; progress shows in a notification.",
+									style = TextRoles.caption, color = palette.muted, modifier = Modifier.testTag("fleetDownloadBackgroundNote"))
+							}
+						}
 					}
 				}
 				row { ActionButton(if (fleet.isPreparing) "Cancel preparation" else "Cancel download", { fleet.cancel() }, Modifier.padding(start = 4.dp).testTag("cancelFleetDownload")) }

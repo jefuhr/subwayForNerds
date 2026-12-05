@@ -41,15 +41,22 @@ import nyc.juliet.subwaysfornerds.data.LocalSettingsSnapshot
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
 import nyc.juliet.subwaysfornerds.ui.data.SettingsStorage
 import nyc.juliet.subwaysfornerds.data.AndroidTransitCache
-import nyc.juliet.subwaysfornerds.fleet.FleetPackExpiredException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import nyc.juliet.subwaysfornerds.fleet.FleetDownloadNotifications
+import nyc.juliet.subwaysfornerds.fleet.FleetDownloadState
+import nyc.juliet.subwaysfornerds.fleet.FleetDownloads
 import nyc.juliet.subwaysfornerds.fleet.OfflineFleetStore
+import nyc.juliet.subwaysfornerds.fleet.PendingFleetDownload
 import nyc.juliet.subwaysfornerds.location.LocationController
 import nyc.juliet.subwaysfornerds.location.LocationFailure
 import nyc.juliet.subwaysfornerds.ui.account.SessionVault
 import nyc.juliet.subwaysfornerds.ui.data.AccountService
-import nyc.juliet.subwaysfornerds.ui.data.FleetDownloadExpiredException
+import nyc.juliet.subwaysfornerds.ui.data.FleetBackgroundDownload
 import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
-import nyc.juliet.subwaysfornerds.ui.data.FleetTransfer
 import nyc.juliet.subwaysfornerds.ui.data.LocationException
 import nyc.juliet.subwaysfornerds.ui.data.LocationPermission
 import nyc.juliet.subwaysfornerds.ui.data.LocationSource
@@ -78,7 +85,7 @@ class AppContainer(private val context: Context) {
 			settingsStore = DeviceSettingsStorage(settingsStore),
 			cache = { endpoint -> AndroidTransitCache(context, endpoint) },
 			transit = { endpoint -> ClientTransitService(TransitClient(endpoint)) },
-			fleet = OfflineFleetStorage(fleetStore),
+			fleet = OfflineFleetStorage(context, fleetStore),
 			location = if (options?.location != null) FixedLocationSource(options.location) else DeviceLocationSource(location, flags),
 			widgets = AppWidgetHooks(context),
 			clock = if (now != null) ({ now }) else ({ System.currentTimeMillis() / 1000.0 }),
@@ -129,17 +136,28 @@ class DeviceSettingsStorage(private val store: AndroidSettingsStore) : SettingsS
 	}
 }
 
-class OfflineFleetStorage(private val store: OfflineFleetStore) : FleetStorage {
+/**
+ * The saved fleet and its background download. The pending record in the store is the source of
+ * truth; WorkManager runs [FleetDownloadWorker] for it and explains what an active one is doing.
+ */
+class OfflineFleetStorage(private val context: Context, private val store: OfflineFleetStore) : FleetStorage {
 	override suspend fun manifest(): FleetOfflineManifest? = store.manifest()
-	override suspend fun download(pack: FleetPackManifest, apiBase: String, progress: (FleetTransfer) -> Unit) {
-		try {
-			store.download(pack, apiBase) { value ->
-				val records = value.totalBytes == null && value.totalRecords != null
-				progress(FleetTransfer(value.stage.label, if (records) value.completedRecords ?: 0 else value.completedBytes, if (records) value.totalRecords else value.totalBytes, value.detail, records))
-			}
-		} catch (_: FleetPackExpiredException) { throw FleetDownloadExpiredException() }
+	override suspend fun enqueueDownload(pack: FleetPackManifest, apiBase: String) {
+		store.savePending(pack, apiBase)
+		FleetDownloads.enqueue(context)
 	}
-	override fun setForeground(value: Boolean) { store.setForeground(value) }
+	override suspend fun resumeDownload() {
+		if (store.loadPending()?.state == PendingFleetDownload.State.ACTIVE) FleetDownloads.enqueue(context)
+	}
+	override suspend fun cancelDownload() = FleetDownloads.cancel(context, store)
+	override val backgroundDownload: Flow<FleetBackgroundDownload?> = flow {
+		store.loadPending()
+		emitAll(combine(store.pendingDownload, store.progress, FleetDownloads.work(context), FleetDownloadState::reconcile))
+	}.distinctUntilChanged()
+	override suspend fun acknowledgeOutcome() {
+		store.acknowledgeOutcome()
+		FleetDownloadNotifications.cancelOutcome(context)
+	}
 	override suspend fun delete() { store.clear() }
 	override suspend fun page(query: Map<String, String>): FleetPage = store.fleet(query)
 	override suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail =
@@ -245,8 +263,11 @@ class DeviceSystemStatus(context: Context) {
 			memory = memory,
 			thermalStatus = power?.let { SystemRuntimeStatus.thermalLabel(it.currentThermalStatus) } ?: "Unknown",
 			powerSaveMode = power?.isPowerSaveMode == true,
-			appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+			appVersion = AppVersionLabel,
 			androidVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
 		)
 	}
 }
+
+/** The installed version name and build number, such as "0.8.0 (1)", for system status and the app footer. */
+val AppVersionLabel: String = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"

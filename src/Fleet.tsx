@@ -4,6 +4,7 @@ import type { FleetCar, FleetDetail, FleetPage } from '../shared/fleet';
 import { ageLabel, clockTime, clockDateTime } from '../shared/display';
 import { api } from './platform';
 import Modal from './Modal';
+import AppFooter from './AppFooter';
 import { FavoriteCarButton, FavoriteConsistButton } from './Favorites';
 import { useUnits } from './Units';
 
@@ -48,6 +49,7 @@ export default function Fleet({ close, now, initialId, station, trip }: { close:
         </div>
         <FleetResults filters={filters} now={now} select={setSelected} page={p => update('page', String(p))} />
       </>}
+      <AppFooter />
     </div>
   </Modal>;
 }

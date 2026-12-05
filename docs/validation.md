@@ -833,3 +833,146 @@ Native UI verification uses recorded HTTP fixtures on isolated local ports and
 dedicated simulator/emulator instances. Accessibility assertions check exposed
 labels, not an actual VoiceOver or TalkBack session. No physical-device install,
 live-production acceptance, commit, push or deployment was performed.
+
+## November 7, 2026 — iOS fleet downloads outside the foreground
+
+Fleet pack archives now move through a background `URLSession`. A `pending.json` record lets a
+relaunched app reattach, install, or offer Resume. Verifying and importing run under a
+`BGContinuedProcessingTask`, falling back to `beginBackgroundTask`. Preparing a pack pauses
+quietly while the app is away and continues the same job on return. See
+[iOS offline fleet](ios.md#leaving-the-app-during-a-fleet-download).
+
+### Automated checks
+
+- FleetOffline (`swift test --package-path ios/FleetOffline` with the Swift Testing macro flags from
+  `scripts/test-native.sh`): the new suites failed to compile before the implementation existed.
+  Output: `artifacts/ios-bg-fleet-download/fleetoffline-red.log`. With the fixture server on
+  ports 18500 and 18501 (`SFN_FIXTURE_API`, `SFN_FIXTURE_SLOW_API`), 54 tests passed and the
+  snapshot-directory variant was skipped. The run includes `PendingFleetDownloadTests` (schema,
+  v2 rejection, path traversal, store reopen, and a 13-row reconciler table) and
+  `FleetArchiveTransferTests` (200/206/404/500, oversize, foreign origin, short body, monotonic
+  progress, cancel). It also includes `FleetDownloadCoordinatorTests` (duplicate start, cancel
+  keeps the active fleet, a paused install returns to `downloaded`, checksum mismatch, expiry,
+  relaunch to paused, endpoint switch). The existing `HTTPDownloadTests` passed, and so did the
+  new resume-data round trip. The fixture log shows the resumed request
+  `range=bytes=12577- if-range="<sha>" status=206`.
+  Output: `artifacts/ios-bg-fleet-download/fleetoffline-final.log` and `fixture-fleetoffline-final.log`.
+- TransitCore (unchanged): 344 tests passed in 2 of 4 runs. The other two runs failed only
+  `WidgetTests.concurrentStoreInstancesPreserveNewestBoardAndSelection` (`WidgetTests.swift:96`),
+  a concurrency test in code this change does not touch.
+  Output: `artifacts/ios-bg-fleet-download/transitcore-tests*.log`.
+- `scripts/test-native-startup.sh` does not compile on this branch or on its base. The failure is
+  `test/native-startup.swift:534` referencing `AppModel.readiness`, which no longer exists. No other
+  compile errors were reported for `AppModel.swift` built for macOS.
+- `FleetPackBackgroundUITests` on a dedicated iOS 27 simulator, against the fixture background port
+  (`artifacts/ios-bg-fleet-download/run-ui.sh`, ports 18500–18502):
+  - Leaving the app mid-download, then returning after 20 s, shows the saved fleet.
+  - Preparing survives leaving the app.
+  - Terminating mid-download, then relaunching, ends installed. The fixture log shows one
+    archive request across the termination, so the system's session kept the transfer.
+  - Result bundles: `artifacts/ios-bg-fleet-download/ui-bg2-*.xcresult` and `ui-fleet3-*.xcresult`.
+- The simulator declines continued processing ("BGTaskScheduler is not available on this platform",
+  from the app's `fleet-background` log), so these runs exercise the `beginBackgroundTask` fallback.
+- The same UI tests built against base `a623a8f` (`run-ui-base.sh`, `base-ui-red-*.xcresult`):
+  - The terminate test failed, because the download neither reattached nor offered Resume.
+  - The home-and-return and prepare tests also passed on base. A trial variant that closed the app
+    after 20 s away (`base-ui-strict-*.xcresult`, `ui-strict6-*.xcresult`) passed on both, so it was
+    dropped. The simulator keeps a backgrounded app's process and its 540 KB transfer running, so
+    only termination tells the two builds apart. The home-and-return and prepare tests show the
+    user-visible outcome but do not prove the fix on a simulator.
+- `LoadingBarUITests` is timing-sensitive and was unreliable while the machine's load average was
+  250–1000. On base `a623a8f`, both cases failed on the same simulator (`base-ui-red-*.xcresult`).
+  On this branch, the board case failed in `ui-fleet3-*` and `ui-loadingbar5-*` and passed in
+  `ui-fleet4-*`. The fleet case failed in `ui-fleet3-*` and `ui-fleet4-*` and passed in
+  `ui-loadingbar5-*` (160 s):
+  - In one failure the downloading value was not read before the bar moved on.
+  - In the other, the fixture answered the preparation with HTTP 429. Either another pack build was
+    running, or its five-per-minute limit applied.
+- `FleetPackUITests` 2/2 passed in `ui-fleet3-*`, `ui-fleet4-*` and `ui-final7-*`.
+- On the final code, `FleetPackBackgroundUITests` 3/3 and `FleetPackUITests` 2/2 passed together in
+  `ui-final7-20261107-133115.xcresult`. Its fixture log shows one archive request per download test,
+  so none restarted.
+
+### iOS manual checks (physical device, not yet performed)
+
+The simulator cannot run `BGContinuedProcessingTask` and does not reproduce a user force quit, so
+these checks need a signed build on an iPhone. Use a production-sized pack, or a development
+server with `FIXTURE_BACKGROUND_PORT`.
+
+1. Tap Download, then go to the Home Screen. The system shows "Saving the offline fleet" with the
+   current stage. When you return, the saved fleet is installed.
+2. Tap Download and lock the screen until the download finishes. On unlock the saved fleet is
+   installed, or installs within seconds of opening the app.
+3. Start a download, then close the app from the app switcher. On relaunch Settings shows a paused
+   row with Resume. Record whether it names the app switcher and whether the server log shows a
+   nonzero `Range` start: both depend on what the system reports for that force quit. Resume
+   finishes the download either way.
+4. Start a download, then enable Airplane Mode. The download waits without an error. Turn
+   Airplane Mode off and the download completes.
+5. Start a large download and wait in another app until the system expires the continued-processing
+   task. The import pauses, and opening the app finishes it from the saved archive. The previous
+   fleet stays browsable throughout.
+6. While a download runs, change the API endpoint in Settings. The download is canceled and no
+   paused row remains.
+7. Restart the phone during a download and do not unlock it. After unlocking and opening the app,
+   the download either installs or offers Resume.
+8. Check the app's log under subsystem `nyc.juliet.subways`, category `fleet-background`: it shows
+   either a submitted continued-processing task or the reason it was declined, and
+   "The system woke the app for fleet archive session events" for a background finish.
+
+### Review fixes (GPT-6 Astra review, November 7, 2026)
+
+The review's fault-injection repros became failing tests first. Behavior-preserving stubs let
+them compile, so the red run failed on assertions, not missing symbols:
+`artifacts/ios-bg-fleet-download/review-fixes/fleetoffline-red.log` (20 issues). Fixes:
+
+- **Unreadable state is not missing state.**
+  - `PendingFleetDownload.read` returns absent, unreadable, invalid or valid. The store reads
+    `active.json` the same way, and the coordinator reads `outcome.json` the same way.
+  - Nothing is deleted, discarded or canceled until a definite read. The store and coordinator
+    retry on their next use.
+  - Session events wait in memory until the record can be read.
+  - An archive that cannot be moved into place pauses the download instead of failing it.
+- **A foreground request during a paused install's cleanup is kept.** It starts exactly one more
+  install when the cleanup ends. An archive still waiting shows a notice with Resume.
+- **The system's background-session completion handler is called exactly once**
+  (`SessionEventsCompletion`), including when the fleet folder cannot be opened. That failure is
+  shown on the next foreground.
+- **Outcomes (saved, expired, failed) are kept, on disk too, until acknowledged.** AppModel
+  subscribes before reconciling and acknowledges only in the foreground, so a 404 from a background
+  relaunch still prepares the same selection again.
+
+Checks on the final code:
+
+- FleetOffline: 65 tests passed without fixture env, three times plus a final run. With the
+  fixture on ports 18500 and 18501, 64 ran and passed, and the snapshot-directory variant was
+  skipped. That run includes the resume test with `range=bytes=12577- … status=206`.
+  Output: `review-fixes/fleetoffline-green-*.log`, `fleetoffline-fixture.log`,
+  `fleetoffline-final-noenv.log`.
+- `xcodebuild build-for-testing` succeeded, with no warnings in the fleet files
+  (`review-fixes/build-for-testing-final.log`).
+- The native startup harness still fails only on the existing `AppModel.readiness` references.
+- Fleet UI tests on the dedicated simulator, all 7 passing, run in two groups, each against a
+  fresh fixture server:
+  - `ui-final-g1-*`: home and return; expiry, where a real 404 for an id the server never issued
+    leads to preparing the same selection again; and paused, where Resume finishes the download.
+  - `ui-final-g2-*`: preparing while leaving the app, terminating mid-download, and
+    `FleetPackUITests` 2/2.
+  - The paused and expiry tests use the DEBUG launch overrides `SFN_TEST_FLEET_DOWNLOAD` and
+    `SFN_TEST_FLEET_SESSION=foreground`.
+- **Environment finding: the fixture allows only five pack preparations per process.**
+  `test/fixture-server.ts` freezes `Date.now`, so the pack route's `@fastify/rate-limit` window
+  (five POSTs a minute) never resets. Once a fixture server has accepted five pack POSTs it
+  answers 429 for the rest of its life, even after 65 s of silence
+  (`review-fixes/fixture-429-probe.txt`). The app shows that as "Another fleet pack is being
+  prepared".
+  - A single run of every fleet UI test needs about nine preparations. `ui-review6-*` and
+    `ui-review7-*` failed that way, and so would a full `npm run test:ios`.
+  - The fix is outside this task: allow loopback in that limiter when
+    `exemptLoopbackRateLimits` is set, as the accounts routes do, or stop freezing the clock the
+    limiter reads.
+- **Environment finding: the simulator's download daemon stalled at times.** It sometimes stopped
+  starting background transfers for over a minute, while it was making network-extension lookups
+  that earlier passing runs never made. Apple's own `com.apple.MobileAsset` downloads stalled in
+  the same window. The host had a VPN connected. Runs `ui-review1/2/4-*` lost the home-and-return
+  test to these stalls, and it passed in `ui-review5-*` and `ui-final-g1-*`.

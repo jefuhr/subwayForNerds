@@ -3,6 +3,39 @@ plugins {
 	id("org.jetbrains.kotlin.plugin.compose")
 	kotlin("plugin.serialization")
 }
+
+// Play upload signing. The keystore path, alias and passwords come from environment variables or
+// the Gradle user home (~/.gradle/gradle.properties), never from this repository. Debug and
+// optimized builds keep the debug key. bundleRelease, the Play upload, stops with instructions
+// when the upload key is missing; assembleRelease still builds an unsigned APK for local checks.
+val uploadSigningNames = listOf("SFN_UPLOAD_STORE_FILE", "SFN_UPLOAD_STORE_PASSWORD", "SFN_UPLOAD_KEY_ALIAS", "SFN_UPLOAD_KEY_PASSWORD")
+val uploadSigning: Map<String, String> = uploadSigningNames.mapNotNull { name ->
+	(providers.environmentVariable(name).orNull ?: providers.gradleProperty(name).orNull)?.takeIf { it.isNotBlank() }?.let { name to it }
+}.toMap()
+val uploadStoreFile: File? = uploadSigning["SFN_UPLOAD_STORE_FILE"]?.let { File(it.replaceFirst(Regex("^~(?=/)"), System.getProperty("user.home"))) }
+val uploadSigningProblem: String? = when {
+	rootProject.file("gradle.properties").let { file -> file.isFile && file.readLines().any { line -> uploadSigningNames.any { line.trim().startsWith(it) } } } ->
+		"Remove the SFN_UPLOAD_* values from android/gradle.properties. Upload signing values belong in environment variables or ~/.gradle/gradle.properties, outside the repository."
+	uploadSigning.isEmpty() ->
+		"Release signing is not configured. Set ${uploadSigningNames.joinToString()} as environment variables or in ~/.gradle/gradle.properties. See docs/store-readiness.md."
+	uploadSigning.size < uploadSigningNames.size ->
+		"Release signing is missing ${uploadSigningNames.filterNot(uploadSigning::containsKey).joinToString()}. Set them as environment variables or in ~/.gradle/gradle.properties."
+	uploadStoreFile?.isAbsolute != true -> "SFN_UPLOAD_STORE_FILE must be an absolute path to a keystore outside the repository."
+	!uploadStoreFile.isFile -> "The upload keystore ${uploadStoreFile.path} does not exist."
+	uploadStoreFile.canonicalFile.startsWith(rootDir.parentFile.canonicalFile) ->
+		"Keep the upload keystore outside the repository; ${uploadStoreFile.path} is inside it."
+	else -> null
+}
+gradle.taskGraph.whenReady {
+	val problem = uploadSigningProblem ?: return@whenReady
+	val requested = allTasks.filter { it.project == project }.map { it.name }
+	val uploads = requested.filter { it == "bundleRelease" || it == "signReleaseBundle" || it.startsWith("publishRelease") }
+	if (uploads.isNotEmpty()) throw GradleException("$problem (needed by ${uploads.joinToString()})")
+	if ("assembleRelease" in requested) logger.warn("assembleRelease will build an unsigned APK. $problem")
+}
+
+val trackMap = providers.gradleProperty("sfn.trackMap").orNull == "true"
+
 android {
 	namespace = "nyc.juliet.subwaysfornerds"
 	compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -11,12 +44,28 @@ android {
 		minSdk = 31
 		targetSdk = 37
 		versionCode = 1
-		versionName = "0.1.0"
+		versionName = "0.8.0"
 		testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+		// Leaves out suites bound to another dedicated AVD; the Android Gradle plugin reports
+		// assumption skips as failures.
+		testInstrumentationRunnerArguments["filter"] = "nyc.juliet.subwaysfornerds.DedicatedAvdFilter"
+		// The track map is a delayed feature: builds leave out its tab and any locally prepared
+		// artwork unless -Psfn.trackMap=true, which scripts/test-track-map-android.sh passes.
+		buildConfigField("boolean", "TRACK_MAP", trackMap.toString())
+	}
+	if (!trackMap) androidResources.ignoreAssetsPatterns += "<dir>track-map"
+	signingConfigs {
+		if (uploadSigningProblem == null) create("release") {
+			storeFile = uploadStoreFile
+			storePassword = uploadSigning.getValue("SFN_UPLOAD_STORE_PASSWORD")
+			keyAlias = uploadSigning.getValue("SFN_UPLOAD_KEY_ALIAS")
+			keyPassword = uploadSigning.getValue("SFN_UPLOAD_KEY_PASSWORD")
+		}
 	}
 	buildTypes {
 		debug { applicationIdSuffix = ".debug" }
 		release {
+			signingConfig = signingConfigs.findByName("release")
 			isMinifyEnabled = false
 			proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
 		}
@@ -67,6 +116,8 @@ dependencies {
 	androidTestImplementation("androidx.test:runner:1.7.0")
 	androidTestImplementation("androidx.test.ext:junit:1.3.0")
 	androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+	androidTestImplementation("androidx.work:work-testing:2.10.5")
+	androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 	androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 	debugImplementation("androidx.compose.ui:ui-test-manifest")
 	debugImplementation("androidx.compose.ui:ui-tooling")

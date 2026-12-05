@@ -7,6 +7,7 @@ import XCTest
 final class MapFreeReleaseUITests: XCTestCase {
 	func testReleaseTabsExcludeMapAndStillNavigate() {
 		let app = XCUIApplication()
+		app.launchEnvironment["SFN_RELEASE_MAP_TEST"] = "1"
 		app.launch()
 		defer { app.terminate() }
 		func tab(_ name: String) -> XCUIElement {

@@ -37,26 +37,41 @@ public actor TransitAPI {
 		self.progressInterval = progressInterval
 	}
 
-	public func stations() async throws -> [Station] { try await get(["stations"]) }
+	public func stations() async throws -> [Station] {
+		let value: [Station] = try await get(["stations"])
+		return value.compactMap(BetaAvailability.station)
+	}
 	public func board(stationID: String, progress: TransferProgressHandler? = nil) async throws -> Board {
-		try await get(["stations", stationID, "board"], progress: progress)
+		guard BetaAvailability.allows(stationID) else { throw TransitAPIError.notFound }
+		let value: Board = try await get(["stations", stationID, "board"], progress: progress)
+		guard let projected = BetaAvailability.board(value) else { throw TransitAPIError.notFound }; return projected
 	}
 	public func trip(key: String, progress: TransferProgressHandler? = nil) async throws -> TripDetail {
-		try await get(["trips"], query: ["key": key], progress: progress)
+		guard BetaAvailability.allows(key) else { throw TransitAPIError.notFound }
+		let value: TripDetail = try await get(["trips"], query: ["key": key], progress: progress)
+		guard let projected = BetaAvailability.detail(value) else { throw TransitAPIError.notFound }; return projected
 	}
 	public func transfers(key: String, stopID: String, sequence: Int? = nil, progress: TransferProgressHandler? = nil) async throws -> TransferResult {
+		guard BetaAvailability.allows(key), BetaAvailability.allows(stopID) else { throw TransitAPIError.notFound }
 		var query = ["key": key, "stopId": stopID]
 		if let sequence { query["sequence"] = String(sequence) }
-		return try await get(["trips", "transfers"], query: query, progress: progress)
+		let value: TransferResult = try await get(["trips", "transfers"], query: query, progress: progress)
+		return BetaAvailability.transfers(value)
 	}
 	public func context(stationID: String, progress: TransferProgressHandler? = nil) async throws -> StationContext {
-		try await get(["stations", stationID, "context"], progress: progress)
+		guard BetaAvailability.allows(stationID) else { throw TransitAPIError.notFound }
+		let value: StationContext = try await get(["stations", stationID, "context"], progress: progress)
+		return BetaAvailability.context(value)
 	}
 	public func fleet(query: [String: String] = [:], progress: TransferProgressHandler? = nil) async throws -> FleetPage {
-		try await get(["fleet"], query: query, progress: progress)
+		guard query.values.allSatisfy({ BetaAvailability.allows($0) }) else { throw TransitAPIError.notFound }
+		let value: FleetPage = try await get(["fleet"], query: query, progress: progress)
+		return BetaAvailability.fleet(value)
 	}
 	public func fleetDetail(kind: String, id: String, progress: TransferProgressHandler? = nil) async throws -> FleetDetail {
-		try await get(["fleet", kind, id], progress: progress)
+		guard BetaAvailability.allows(id) else { throw TransitAPIError.notFound }
+		let value: FleetDetail = try await get(["fleet", kind, id], progress: progress)
+		return BetaAvailability.fleet(value)
 	}
 	public func offlineManifest() async throws -> FleetOfflineManifest { try await get(["fleet", "offline", "manifest"]) }
 	public static func trackMapSnapshotPath(mapVersion: String) -> [String] { ["track-map", mapVersion, "snapshot"] }

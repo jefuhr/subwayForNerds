@@ -2,6 +2,7 @@ import SwiftUI
 import AuthenticationServices
 import UIKit
 import GoogleSignInSwift
+import TransitCore
 
 struct AccountSettingsSection: View {
 	@Environment(AppModel.self) private var app
@@ -26,7 +27,7 @@ struct AccountSettingsSection: View {
 				}
 				if let first = account.first, let settings = first.settings {
 					Text("Choose settings to start syncing").font(.headline)
-					SettingsChangesView(from: app.portableSettings, to: settings)
+					SettingsChangesView(from: app.portableSettings, to: BetaAvailability.settings(settings))
 					Button("Use this device’s settings") { Task { await account.chooseInitial(remote: false) } }
 					Button("Use account settings") { Task { await account.chooseInitial(remote: true) } }
 				}

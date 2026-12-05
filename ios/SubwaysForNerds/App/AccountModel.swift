@@ -65,6 +65,8 @@ final class AccountModel {
 		#if DEBUG
 		let environment = ProcessInfo.processInfo.environment
 		baseURL = (environment["SFN_AUTH_BASE_URL"] ?? environment["SFN_API_BASE_URL"]).flatMap(URL.init(string:)) ?? TransitAPI.productionBaseURL
+		#elseif targetEnvironment(simulator)
+		baseURL = ProcessInfo.processInfo.environment["SFN_RELEASE_MAP_TEST"] == "1" ? URL(string: "http://127.0.0.1:1/api/v1/")! : TransitAPI.productionBaseURL
 		#else
 		baseURL = TransitAPI.productionBaseURL
 		#endif
@@ -193,7 +195,7 @@ final class AccountModel {
 		guard let base = conflictBase, let remote = conflictRemote, let settings = remote.settings, let account, let app else { return }
 		guard conflicts.allSatisfy({ AccountConflictChoices.isExplicit(choices[$0.path]) }) else { return }
 		do {
-			let merged = try SettingsMerge.merge(base: base, local: app.portableSettings, remote: settings, choices: choices)
+			let merged = try SettingsMerge.merge(base: BetaAvailability.settings(base), local: app.portableSettings, remote: BetaAvailability.settings(settings), choices: choices)
 			guard merged.conflicts.isEmpty else { conflicts = merged.conflicts; return }
 			try app.acceptSettings(merged.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: remote.revision))
 			conflicts = []; conflictBase = nil; conflictRemote = nil; error = nil; await sync()
@@ -210,20 +212,21 @@ final class AccountModel {
 			if let message = app.settingsError { throw SettingsError.message(message) }
 			let local = app.portableSettings
 			let baseline = app.settingsSync?.userID == account.id ? app.settingsSync?.baseline : nil
-			if baseline == nil, let settings = remote.settings, settings != local { first = remote; status = "Choose settings to start syncing"; return }
+			if baseline == nil, let settings = remote.settings, BetaAvailability.settings(settings) != local { first = remote; status = "Choose settings to start syncing"; return }
 			let merged: SettingsMerge
-			if let baseline, let settings = remote.settings { merged = try SettingsMerge.merge(base: baseline, local: local, remote: settings) }
+			if let baseline, let settings = remote.settings { merged = try SettingsMerge.merge(base: BetaAvailability.settings(baseline), local: local, remote: BetaAvailability.settings(settings)) }
 			else { merged = try SettingsMerge.merge(base: local, local: local, remote: local) }
 			if !merged.conflicts.isEmpty { conflictBase = baseline; conflictRemote = remote; conflicts = merged.conflicts; status = "Choose which changes to keep"; return }
+			let outgoing = remote.settings.map { BetaAvailability.forAccount(merged.settings, preserving: $0) } ?? merged.settings
 			let accepted: AccountSettingsRevision
-			if merged.settings == remote.settings { accepted = remote }
-			else { accepted = try await request("account/settings", method: "PUT", body: JSONEncoder().encode(merged.settings), headers: ["If-Match": "\"\(remote.revision)\""]) }
+			if outgoing == remote.settings { accepted = remote }
+			else { accepted = try await request("account/settings", method: "PUT", body: JSONEncoder().encode(outgoing), headers: ["If-Match": "\"\(remote.revision)\""]) }
 			guard requestGeneration == generation, !Task.isCancelled, let settings = accepted.settings else { return }
-			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: settings)
+			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: BetaAvailability.settings(settings))
 			try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: accepted.revision))
 			lastObservedSettings = rebase.settings
 			if !rebase.conflicts.isEmpty { conflictBase = local; conflictRemote = accepted; conflicts = rebase.conflicts; status = "Choose which changes to keep" }
-			else { status = rebase.settings == settings ? "Settings synced" : "Changes waiting to sync" }
+			else { status = rebase.settings == BetaAvailability.settings(settings) ? "Settings synced" : "Changes waiting to sync" }
 		} catch {
 			guard requestGeneration == generation, !Task.isCancelled else { return }
 			if (error as? AccountFailure)?.code == 401 { invalidateSession() }

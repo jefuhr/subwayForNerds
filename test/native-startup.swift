@@ -18,6 +18,7 @@ final class FixtureAPI: URLProtocol, @unchecked Sendable {
 	nonisolated(unsafe) private static var pending: [String: [(FixtureAPI, Data?)]] = [:]
 	static func set(_ path: String, _ data: Data) { lock.withLock { responses[path] = data } }
 	static func requests(_ path: String) -> Int { lock.withLock { counts[path, default: 0] } }
+	static func requestedPaths() -> [String] { lock.withLock { counts.keys.sorted() } }
 	static func reset() { lock.withLock { responses = [:]; counts = [:] } }
 	static func hold(_ path: String) { lock.withLock { _ = held.insert(path) } }
 	static func release(_ path: String) {
@@ -69,6 +70,7 @@ struct NativeStartupTests {
 		let directory = FileManager.default.temporaryDirectory.appendingPathComponent("native-startup-\(UUID())")
 		defer { try? FileManager.default.removeItem(at: directory) }
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		try await betaAvailabilityRegressions(directory: directory.appendingPathComponent("beta-availability"))
 		try transferFilterRegressions(directory: directory.appendingPathComponent("transfer-filters"))
 		try await transferBoardingRegressions(directory: directory.appendingPathComponent("transfer-boarding"))
 		let stations = [
@@ -225,6 +227,75 @@ struct NativeStartupTests {
 		try await selectionRegressions(directory: directory.appendingPathComponent("selection"), stations: stations)
 		try await combinedRegressions(directory: directory.appendingPathComponent("combined"))
 		try await offlineRegressions(directory: directory.appendingPathComponent("offline"))
+	}
+
+	@MainActor static func betaAvailabilityRegressions(directory: URL) async throws {
+		let previousEndpoint = ProcessInfo.processInfo.environment["SFN_API_BASE_URL"]!
+		setenv("SFN_API_BASE_URL", "http://fixture.test/api/v1/", 1)
+		defer { setenv("SFN_API_BASE_URL", previousEndpoint, 1) }
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		let hidden = Station(id: "njt-lr-30829", name: "Hidden", borough: "NJ", routes: ["NJT-HBLR"], lat: 40, lon: -74)
+		let allowed = Station(id: "602", name: "Allowed", borough: "M", routes: ["1"], lat: 40, lon: -74)
+		let catalog = try JSONEncoder().encode([hidden, allowed])
+		try catalog.write(to: directory.appendingPathComponent("stations.json"))
+		var settings = PortableSettings()
+		settings.favorites = [hidden.id, allowed.id]; settings.theme = "hello-kitty"
+		settings.widgets.stations[hidden.id] = StationPreference()
+		try DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json")).save(DeviceSettings(settings: settings, lastStation: hidden.id))
+		let shared = WidgetSharedStore(directory: directory.appendingPathComponent("Widgets"))
+		try shared.save(WidgetSharedState(favorites: settings.favorites, stations: [hidden, allowed], widgets: settings.widgets))
+		let endpoint = "http://fixture.test/api/v1/"
+		let oldStore = OfflineTransitStore(directory: directory.appendingPathComponent("OfflineTransit"))
+		let hiddenBoard = Board(station: hidden, generatedAt: Date().timeIntervalSince1970)
+		let allowedBoard = Board(station: allowed, generatedAt: Date().timeIntervalSince1970)
+		try await oldStore.saveBoard(hiddenBoard, endpoint: endpoint)
+		try await oldStore.saveBoard(allowedBoard, endpoint: endpoint)
+		try shared.saveBoard(hiddenBoard, endpoint: endpoint)
+		try shared.saveSelection(stationID: hidden.id, location: nil)
+		let firstWidget = WidgetSharedStore(directory: shared.directory, betaAvailability: true)
+		try expect(try firstWidget.load().favorites == [allowed.id] && firstWidget.selection() == nil && firstWidget.board(stationID: hidden.id, endpoint: endpoint) == nil, "Widget-only launch rejects old App Group state before app migration")
+		let model = AppModel(stateDirectory: directory)
+		try expect(model.stationID == allowed.id && model.favorites == [allowed.id], "Old hidden station must be removed before startup requests")
+		try expect(model.stations.map(\.id) == [allowed.id] && model.themeID == "hello-kitty", "Mixed cached catalog and existing theme migration")
+		model.selectStation(hidden.id)
+		model.toggleFavorite(hidden.id)
+		model.openWidgetURL(URL(string: "subwaynerds://board?station=njt-lr-30829")!)
+		try expect(model.stationID == allowed.id && model.favorites == [allowed.id], "Direct selection, favorite and link cannot bypass beta availability")
+		FixtureAPI.reset()
+		let configuration = URLSessionConfiguration.ephemeral
+		configuration.protocolClasses = [FixtureAPI.self]
+		let session = URLSession(configuration: configuration)
+		defer { session.invalidateAndCancel() }
+		model.api = TransitAPI(baseURL: model.baseURL, session: session)
+		let catalogPath = "/api/v1/stations", boardPath = "/api/v1/stations/602/board"
+		FixtureAPI.set(catalogPath, catalog)
+		FixtureAPI.set(boardPath, try JSONEncoder().encode(allowedBoard))
+		FixtureAPI.hold(catalogPath); FixtureAPI.hold(boardPath)
+		defer { FixtureAPI.release(catalogPath); FixtureAPI.release(boardPath) }
+		let foreground = Task { await model.runWhileActive() }
+		try await waitFor("catalog and board pending") { FixtureAPI.requests(catalogPath) > 0 && FixtureAPI.requests(boardPath) > 0 }
+		FixtureAPI.release(catalogPath); FixtureAPI.release(boardPath)
+		try await waitFor("mixed catalog and allowed board") { model.board?.station.id == allowed.id && model.connected }
+		try expect(FixtureAPI.requestedPaths().allSatisfy { !$0.contains("njt-lr-") }, "No forbidden fixture request: \(FixtureAPI.requestedPaths())")
+		await stop(model, task: foreground, background: false)
+		print("Beta fixture requests: \(FixtureAPI.requestedPaths())")
+		let reloaded = AppModel(stateDirectory: directory)
+		try expect(reloaded.stationID == allowed.id && reloaded.favorites == [allowed.id], "Migration must survive relaunch")
+		try expect(try shared.load().favorites == [allowed.id], "App must replace old widget state with sanitized settings")
+		try expect(shared.board(stationID: hidden.id, endpoint: endpoint) == nil && shared.selection()?.stationID != hidden.id, "App group migration must physically remove hidden board and selection")
+		let oldFile = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("test/fixtures/settings.nerds")
+		var root = try JSONSerialization.jsonObject(with: Data(contentsOf: oldFile)) as! [String: Any]
+		var oldSettings = root["settings"] as! [String: Any]
+		oldSettings["favorites"] = [hidden.id, allowed.id]
+		root["settings"] = oldSettings; root["lastStation"] = hidden.id
+		let importURL = directory.appendingPathComponent("old.nerds")
+		try JSONSerialization.data(withJSONObject: root).write(to: importURL)
+		reloaded.previewSettingsFile(importURL)
+		let preview = try expectValue(reloaded.pendingSettingsImport, "Old .nerds import preview")
+		try expect(preview.settings.favorites == [allowed.id] && preview.settings.theme == "hello-kitty" && preview.lastStation == allowed.id, "Import preview must omit unsupported station and preserve serialized theme")
+		try reloaded.importSettings(preview)
+		try expect(reloaded.favorites == [allowed.id] && reloaded.stationID == allowed.id && reloaded.themeID == "hello-kitty", "Import accepts projected old settings")
+		print("PASS: beta availability removes old NJT station selection, favorites and widget filters while retaining allowed settings")
 	}
 
 	@MainActor static func transferFilterRegressions(directory: URL) throws {

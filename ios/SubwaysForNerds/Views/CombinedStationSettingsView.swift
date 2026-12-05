@@ -121,8 +121,8 @@ struct CombinedStationEditor: View {
 
 struct LineVisibilityView: View {
 	@Environment(AppModel.self) private var app
-	private let systems = ["Subway & SIR", "PATH", "NJ Transit"]
-	private func system(_ route: String) -> String { route.hasPrefix("PATH") ? "PATH" : route.hasPrefix("NJT-") ? "NJ Transit" : "Subway & SIR" }
+	private let systems = ["Subway & SIR", "PATH"]
+	private func system(_ route: String) -> String { route.hasPrefix("PATH") ? "PATH" : "Subway & SIR" }
 	var body: some View {
 		List {
 			Section {

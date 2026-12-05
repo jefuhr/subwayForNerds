@@ -9,6 +9,16 @@ test('nerds files round trip native-only preferences and unknown station referen
 	assert.equal(file.settings.widgets.lockScreen.directionOrder, 'uptownLeft');
 	assert.deepEqual(decodeNerds(encodeNerds(file.settings, file.lastStation)).settings, file.settings);
 });
+test('web settings still preserve NJ Transit favorites and combined groups', () => {
+	const settings = defaults();
+	const id = 'combined:00000000-0000-0000-0000-000000000001';
+	settings.favorites = ['njt-lr-30829', 'path-hob', '602', id, 'future-station'];
+	settings.combinedStations[id] = { name: 'Hoboken connections', stationIDs: ['njt-lr-30829', 'path-hob'] };
+	settings.hiddenRoutes = ['NJT-HBLR', 'SIR'];
+	const roundTrip = decodeNerds(encodeNerds(settings, 'njt-lr-30829'));
+	assert.equal(roundTrip.lastStation, 'njt-lr-30829');
+	assert.deepEqual(roundTrip.settings, validateSettings(settings));
+});
 test('invalid, oversized and unsupported imports fail before replacement', () => {
 	for (const text of ['{}', 'null', '{', ' '.repeat(1048577), encodeNerds(defaults(), '602').replace('"version": 6', '"version": 7')]) assert.throws(() => decodeNerds(text));
 	const value = defaults(); value.widgets.display.trainsPerDirection = 9;

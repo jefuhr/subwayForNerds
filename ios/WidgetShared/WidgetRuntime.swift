@@ -94,6 +94,9 @@ enum WidgetBoardLoader {
 		configuration.timeoutIntervalForResource = 8
 		#if DEBUG
 		let endpoint = URL(string: state.endpoint) ?? TransitAPI.productionBaseURL
+		#elseif targetEnvironment(simulator)
+		// Only the dedicated Release navigation test writes this loopback endpoint.
+		let endpoint = state.endpoint == "http://127.0.0.1:1/api/v1/" ? URL(string: state.endpoint)! : TransitAPI.productionBaseURL
 		#else
 		let endpoint = TransitAPI.productionBaseURL
 		#endif

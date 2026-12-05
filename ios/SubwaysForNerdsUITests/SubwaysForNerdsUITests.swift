@@ -2,42 +2,48 @@ import XCTest
 
 @MainActor
 final class SubwaysForNerdsUITests: XCTestCase {
-	func testNJTConnectedBoardsAndOfflineFavorite() throws {
+	func testNJTHiddenWithPositiveFixtureAndPATHAvailable() throws {
 		guard ProcessInfo.processInfo.environment["SFN_NJT_UI_FIXTURE"] == "1" else { throw XCTSkip("Requires FIXTURE_NJT=1 fixture server") }
-		var app = launch()
-		func select(_ id: String, query: String) {
-			app.buttons["findStation"].tap()
-			let search = app.searchFields.firstMatch
-			XCTAssertTrue(search.waitForExistence(timeout: 5))
-			search.tap(); search.typeText(query)
-			let station = app.buttons["station_" + id]
-			XCTAssertTrue(station.waitForExistence(timeout: 5))
-			station.tap()
-			XCTAssertTrue(app.buttons["direction_ALL"].waitForExistence(timeout: 10))
-		}
-		select("njt-lr-30829", query: "Hoboken")
-		let departure = app.buttons["departure_njt-ui-njt-lr-30829"]
+		let app = launch(location: "40.735331,-74.029005")
+		app.buttons["nearbyFromBoard"].tap()
+		let summary = app.staticTexts["nearbyStationSummary"]
+		XCTAssertTrue(summary.waitForExistence(timeout: 10))
+		XCTAssertTrue(app.buttons["station_path-hob"].waitForExistence(timeout: 10))
+		XCTAssertFalse(app.buttons["station_njt-lr-30829"].exists)
+		screenshot("beta-hoboken-nearby", app: app)
+		app.buttons["Done"].tap()
+		app.buttons["findStation"].tap()
+		let search = app.searchFields.firstMatch
+		XCTAssertTrue(search.waitForExistence(timeout: 5))
+		search.tap(); search.typeText("Hoboken")
+		let path = app.buttons["station_path-hob"]
+		XCTAssertTrue(path.waitForExistence(timeout: 10))
+		XCTAssertFalse(app.buttons["station_njt-lr-30829"].exists)
+		XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "station_njt-")).firstMatch.exists)
+		screenshot("beta-hoboken-path-only", app: app)
+		path.tap()
+		XCTAssertTrue(app.buttons["selectedStation"].waitForExistence(timeout: 10))
+		XCTAssertTrue(app.buttons["selectedStation"].label.contains("Hoboken"))
+		XCTAssertFalse(app.buttons["departure_njt-ui-njt-lr-30829"].exists)
+		let departure = app.buttons["departure_path-beta-fixture"]
 		XCTAssertTrue(departure.waitForExistence(timeout: 10))
 		app.buttons["toggleFavorite"].tap()
-		screenshot("njt-hblr-connected", app: app)
 		departure.tap()
-		XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'GPS report' AND label CONTAINS 'Not reported'")).firstMatch.waitForExistence(timeout: 10))
-		app.navigationBars.buttons.firstMatch.tap()
-		select("njt-lr-30771", query: "Newark Penn")
-		XCTAssertTrue(app.descendants(matching: .any)["boardNoPredictions"].waitForExistence(timeout: 10))
-		XCTAssertFalse(app.staticTexts["boardFreshness"].exists, "The header no longer carries a freshness label")
-		scrollTo(app.descendants(matching: .any)["njtPosition_njt-bus-g2|NJT-NLR|fixture"], in: app)
-		XCTAssertTrue(app.descendants(matching: .any)["njtPosition_njt-bus-g2|NJT-NLR|fixture"].label.contains("Last known"))
-		screenshot("njt-newark-empty-gps", app: app)
-		select("njt-lr-30855", query: "Trenton")
-		XCTAssertTrue(app.buttons["departure_njt-ui-njt-lr-30855"].waitForExistence(timeout: 10))
-		screenshot("njt-river-connected", app: app)
+		XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "33rd Street")).firstMatch.waitForExistence(timeout: 10))
+		screenshot("beta-path-allowed-trip", app: app)
 		app.terminate()
-		app = launch(reset: false, offline: true)
-		chooseFavorite("njt-lr-30829", in: app)
-		XCTAssertTrue(app.buttons["departure_njt-ui-njt-lr-30829"].waitForExistence(timeout: 10))
-		XCTAssertTrue(app.descendants(matching: .any)["boardOfflineEstimate"].firstMatch.exists)
-		screenshot("njt-hblr-offline-favorite", app: app)
+		let offline = launch(reset: false, offline: true)
+		chooseFavorite("path-hob", in: offline)
+		XCTAssertFalse(offline.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "station_njt-")).firstMatch.exists)
+		screenshot("beta-path-offline-favorite", app: offline)
+		offline.tab("Settings").tap()
+		let lines = offline.buttons["lineVisibilitySettings"]
+		scrollTo(lines, in: offline); lines.tap()
+		XCTAssertTrue(offline.buttons["enableAllLines"].waitForExistence(timeout: 10))
+		offline.buttons["enableAllLines"].tap()
+		XCTAssertFalse(offline.switches.matching(NSPredicate(format: "identifier BEGINSWITH %@", "globalLine_NJT-")).firstMatch.exists)
+		XCTAssertFalse(offline.staticTexts["NJ Transit"].exists)
+		screenshot("beta-lines-no-njt", app: offline)
 	}
 
 	private func launch(reset: Bool = true, offline: Bool = false, location: String? = nil, systemLocation: Bool = false, settingsFile: String? = nil, contentSize: String? = nil) -> XCUIApplication {
@@ -597,7 +603,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		XCTAssertTrue(app.staticTexts["nearbyStationSummary"].waitForExistence(timeout: 5))
 		let sorted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'closest first'"), object: app.staticTexts["nearbyStationSummary"])
 		XCTAssertEqual(XCTWaiter.wait(for: [sorted], timeout: 5), .completed)
-		XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("520 station complexes"), "Nearby shows the entire fixture catalog")
+		XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("458 station complexes"), "Nearby shows the entire allowed fixture catalog")
 		XCTAssertEqual(nearest.element(boundBy: 0).identifier, "station_119", "The nearest station comes first even when it is not a favorite")
 		XCTAssertTrue(app.buttons["Favorite 1 Av"].exists)
 		screenshot("board-all-nearby-stations", app: app)
@@ -621,7 +627,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 			XCTAssertTrue(app.navigationBars["Stations near you"].waitForExistence(timeout: 5))
 			let sorted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'closest first'"), object: app.staticTexts["nearbyStationSummary"])
 			XCTAssertEqual(XCTWaiter.wait(for: [sorted], timeout: 5), .completed)
-			XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("520 station complexes"), "A previous search must not narrow the nearby list")
+			XCTAssertTrue(app.staticTexts["nearbyStationSummary"].label.contains("458 station complexes"), "A previous search must not narrow the nearby list")
 			screenshot("nearby-mode", app: app)
 			app.buttons["Done"].tap()
 
@@ -638,7 +644,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		app.buttons["nearbyFromBoard"].tap()
 		XCTAssertTrue(app.navigationBars["Stations near you"].waitForExistence(timeout: 5))
 		XCTAssertTrue(app.staticTexts["Location is disabled. You can still search for any station."].waitForExistence(timeout: 5))
-		let catalog = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS '520 station complexes'"), object: app.staticTexts["nearbyStationSummary"])
+		let catalog = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS '458 station complexes'"), object: app.staticTexts["nearbyStationSummary"])
 		XCTAssertEqual(XCTWaiter.wait(for: [catalog], timeout: 10), .completed)
 		XCTAssertTrue(app.searchFields.firstMatch.exists)
 		screenshot("nearby-location-unavailable", app: app)
@@ -950,11 +956,11 @@ final class SubwaysForNerdsUITests: XCTestCase {
 	func testStationRadiusWidgetOverrideAndCompactThemesPersist() {
 		var app = launch()
 		app.tab("Settings").tap()
-		let kitty = app.buttons["theme_hello-kitty"]
-		scrollTo(kitty, in: app); kitty.tap()
-		XCTAssertGreaterThanOrEqual(kitty.frame.height, 44)
+		let strawberryMilk = app.buttons["theme_hello-kitty"]
+		scrollTo(strawberryMilk, in: app); strawberryMilk.tap()
+		XCTAssertGreaterThanOrEqual(strawberryMilk.frame.height, 44)
 		XCTAssertFalse(app.staticTexts["Pink with a purpose"].exists)
-		screenshot("compact-themes-hello-kitty", app: app)
+		screenshot("compact-themes-strawberry-milk", app: app)
 		let stationSettings = app.buttons["stationSelectionSettings"]
 		scrollTo(stationSettings, in: app); stationSettings.tap()
 		app.buttons["Favorite within radius"].tap()

@@ -6,6 +6,32 @@ import TransitCore
 @testable import FleetOffline
 
 @Suite struct FleetPackTests {
+	@Test func mixedBetaPackKeepsIntegrityAndProjectsAtReadBoundary() async throws {
+		let fixture = try PackFixture()
+		defer { fixture.remove() }
+		let directory = fixture.directory.appendingPathComponent("beta-installed")
+		var lines = fixture.lines
+		let hidden = FleetObservation(timestamp: 998, location: "", route: "NJT-HBLR", tripKey: "njt-trip", consistId: "observed:pair", cars: ["car:1"])
+		let hiddenJSON = String(decoding: try JSONEncoder().encode(hidden), as: UTF8.self)
+		lines.insert(["event", "event:2", 998, hiddenJSON, ["car:1"]], at: lines.count - 1)
+		var allowed = try JSONSerialization.jsonObject(with: Data(fixture.eventJSON.utf8)) as! [String: Any]
+		allowed["next"] = ["stationId": "njt-lr-30829", "name": "Hidden"]
+		lines[5][3] = String(decoding: try JSONSerialization.data(withJSONObject: allowed), as: UTF8.self)
+		lines[lines.count - 1] = ["end", ["cars": 2, "consists": 1, "events": 2, "assertions": 1, "eventCars": 3, "matchedCars": 1, "linkedCars": 1]]
+		let (file, original) = try fixture.archive(lines: lines)
+		var pack = original; pack.counts.events = 2; pack.counts.eventCars = 3
+		let store = try OfflineFleetStore(directory: directory)
+		try await store.install(file: file, pack: pack)
+		#expect(await store.manifest()?.pack == pack)
+		let raw = try await store.detail(id: "car:1")
+		#expect(raw.history.count == 2)
+		let display = BetaAvailability.fleet(raw)
+		#expect(display.history.count == 1 && display.history.first?.route == "L")
+		#expect(display.history.first?.next == nil)
+		let reopened = try OfflineFleetStore(directory: directory)
+		#expect(try await reopened.detail(id: "car:1") == raw)
+	}
+
 	@Test func selectivePackBuildsExistingQuerySchemaAndSurvivesRelaunch() async throws {
 		let fixture = try PackFixture()
 		defer { fixture.remove() }

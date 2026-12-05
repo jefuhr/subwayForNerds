@@ -31,6 +31,7 @@ public actor OfflineTransitStore {
 	private let root: URL
 	private let legacyBoardDirectory: URL?
 	private let readOnly: Bool
+	private let betaAvailability: Bool
 	private let clock: @Sendable () -> TimeInterval
 	private var preferences = OfflinePreferences()
 	private var recordedFailures: [OfflineSaveFailure] = []
@@ -45,14 +46,59 @@ public actor OfflineTransitStore {
 	///   - directory: the store's own directory (it writes into a `v1` subdirectory).
 	///   - legacyBoardDirectory: where the previous cache wrote `board-*.json`; imported once per endpoint, never modified.
 	///   - readOnly: for widget extensions reading the app group copy. Reads never write access times.
-	public init(directory: URL, legacyBoardDirectory: URL? = nil, readOnly: Bool = false, clock: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 }) {
+	public init(directory: URL, legacyBoardDirectory: URL? = nil, readOnly: Bool = false, betaAvailability: Bool = false, clock: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 }) {
 		root = directory.appendingPathComponent("v\(Self.formatVersion)", isDirectory: true)
 		self.legacyBoardDirectory = legacyBoardDirectory
 		self.readOnly = readOnly
+		self.betaAvailability = betaAvailability
 		self.clock = clock
 	}
 
 	public func setPreferences(_ preferences: OfflinePreferences) { self.preferences = preferences }
+
+	/// Remove excluded snapshots in place and rewrite mixed ones without changing
+	/// their source ages or retention flags. Each file is independently atomic;
+	/// the index reconciles after interruption.
+	public func migrateBetaAvailability(endpoint: String) throws {
+		guard betaAvailability, !readOnly else { return }
+		try Self.automaticCacheLock.withLock {
+			let partition = OfflineEndpoint.key(endpoint)
+			let rideFile = rideURL(endpoint)
+			if readRide(rideFile) != nil, activeRide(endpoint: endpoint) == nil {
+				try FileManager.default.removeItem(at: rideFile)
+			}
+			var index = loadIndex()
+			let previous = index
+			for entry in previous.entries.values where entry.endpoint == partition {
+				let url = fileURL(entry.kind, entry.identity)
+				var replacement: Data?
+				var remove = false
+				switch entry.kind {
+				case .board:
+					guard var cached: CachedBoard = read(.board, entry.identity) else { continue }
+					if let projected = BetaAvailability.board(cached.board) {
+						let before = cached
+						cached.board = projected
+						if !BetaAvailability.allows(cached.viewedStationID) { cached.viewedStationID = nil; cached.distanceMeters = nil }
+						if cached != before { replacement = try JSONEncoder().encode(Envelope(version: Self.formatVersion, value: cached)) }
+					} else { remove = true }
+				case .trip:
+					guard let cached: CachedTrip = read(.trip, entry.identity) else { continue }
+					if let projected = BetaAvailability.trip(cached) {
+						if projected != cached { replacement = try JSONEncoder().encode(Envelope(version: Self.formatVersion, value: projected)) }
+					} else { remove = true }
+				}
+				if remove {
+					try FileManager.default.removeItem(at: url)
+					index.entries.removeValue(forKey: entry.identity)
+				} else if let replacement {
+					try Self.writeAtomically(replacement, to: url)
+					index.entries[entry.identity]?.bytes = replacement.count
+				}
+			}
+			if index.entries != previous.entries { try saveIndex(index) }
+		}
+	}
 
 	public func automaticCacheToken(endpoint: String) -> AutomaticCacheToken {
 		Self.automaticCacheLock.withLock {
@@ -69,15 +115,16 @@ public actor OfflineTransitStore {
 	/// moved forward; the save time renews only when a prediction feed did, so an
 	/// alerts or car-assignment update never makes stale predictions look fresh.
 	@discardableResult
-	public func saveBoard(_ board: Board, endpoint: String, viewedStationID: String? = nil, distanceMeters: Double? = nil, automaticToken: AutomaticCacheToken? = nil) throws -> OfflineSaveResult {
-		try Self.automaticCacheLock.withLock {
+	public func saveBoard(_ original: Board, endpoint: String, viewedStationID: String? = nil, distanceMeters: Double? = nil, automaticToken: AutomaticCacheToken? = nil) throws -> OfflineSaveResult {
+		guard let board = betaAvailability ? BetaAvailability.board(original) : original else { return .unchanged }
+		return try Self.automaticCacheLock.withLock {
 			if let automaticToken, automaticToken != automaticCacheToken(endpoint: endpoint) { return .unchanged }
 			migrateLegacyBoardsIfNeeded(endpoint: endpoint)
 			let identity = OfflineIdentity.board(endpoint: endpoint, stationID: board.station.id)
 			return try recording(.board, identity) {
 				let now = clock()
 				let existing: CachedBoard? = read(.board, identity)
-				let merged = OfflinePlanner.mergeBoard(board, into: existing?.board)
+				let merged = OfflinePlanner.mergeBoard(board, into: betaAvailability ? existing.flatMap { BetaAvailability.board($0.board) } : existing?.board)
 				guard merged.advanced else {
 					try repairIndexEntry(.board, identity)
 					noteAccess(identity, now: now)
@@ -93,9 +140,11 @@ public actor OfflineTransitStore {
 	}
 
 	public func board(stationID: String, endpoint: String) -> CachedBoard? {
+		guard !betaAvailability || BetaAvailability.allows(stationID) else { return nil }
 		migrateLegacyBoardsIfNeeded(endpoint: endpoint)
 		let identity = OfflineIdentity.board(endpoint: endpoint, stationID: stationID)
 		guard var value: CachedBoard = read(.board, identity) else { return nil }
+		if betaAvailability { guard let projected = BetaAvailability.board(value.board) else { return nil }; value.board = projected }
 		value.accessedAt = markAccessed(identity) ?? value.accessedAt
 		return value
 	}
@@ -108,11 +157,14 @@ public actor OfflineTransitStore {
 	/// manual save of a PATH key stores the candidate the user saw, even over a newer
 	/// automatic snapshot that may describe the next train in that position.
 	@discardableResult
-	public func saveTrip(_ detail: TripDetail, endpoint: String, departure: Departure? = nil, manuallySaved: Bool? = nil, automaticToken: AutomaticCacheToken? = nil) throws -> OfflineSaveResult {
+	public func saveTrip(_ original: TripDetail, endpoint: String, departure originalDeparture: Departure? = nil, manuallySaved: Bool? = nil, automaticToken: AutomaticCacheToken? = nil) throws -> OfflineSaveResult {
 		try Self.automaticCacheLock.withLock {
+			guard let detail = betaAvailability ? BetaAvailability.detail(original) : original else { return .unchanged }
+			let departure = betaAvailability ? originalDeparture.flatMap(BetaAvailability.departure) : originalDeparture
 			var candidate = CachedTrip(tripKey: detail.train.key, endpoint: endpoint, detail: detail, departure: departure, savedAt: 0, accessedAt: 0)
 			return try recording(manuallySaved == true ? .savedTrip : .trip, candidate.id) {
-				let existing: CachedTrip? = read(.trip, candidate.id)
+				let raw: CachedTrip? = read(.trip, candidate.id)
+				let existing = betaAvailability ? raw.flatMap(BetaAvailability.trip) : raw
 				if let automaticToken {
 					let current = automaticCacheToken(endpoint: endpoint)
 					guard automaticToken.partition == current.partition else { return .unchanged }
@@ -135,7 +187,8 @@ public actor OfflineTransitStore {
 	/// replaces a complete snapshot. Pass the board's `station` so the boarding stop
 	/// is named; the departure's position text is never used as a stop name.
 	@discardableResult
-	public func savePartialTrip(_ departure: Departure, endpoint: String, manuallySaved: Bool? = nil, station: Station? = nil) throws -> OfflineSaveResult {
+	public func savePartialTrip(_ original: Departure, endpoint: String, manuallySaved: Bool? = nil, station: Station? = nil) throws -> OfflineSaveResult {
+		guard !betaAvailability || BetaAvailability.allows(station?.id), let departure = betaAvailability ? BetaAvailability.departure(original) : original else { return .unchanged }
 		let candidate = CachedTrip(tripKey: departure.tripKey, endpoint: endpoint, departure: departure, savedAt: 0, accessedAt: 0, boardingStationID: station?.id, boardingStationName: station?.name)
 		return try recording(manuallySaved == true ? .savedTrip : .trip, candidate.id) {
 			try store(candidate, existing: read(.trip, candidate.id), manuallySaved: manuallySaved) { old, new in
@@ -147,7 +200,7 @@ public actor OfflineTransitStore {
 
 	public func trip(key: String, endpoint: String) -> CachedTrip? {
 		let identity = OfflineIdentity.trip(endpoint: endpoint, tripKey: key)
-		guard var value: CachedTrip = read(.trip, identity) else { return nil }
+		guard let raw: CachedTrip = read(.trip, identity), var value = betaAvailability ? BetaAvailability.trip(raw) : raw else { return nil }
 		value.accessedAt = markAccessed(identity) ?? value.accessedAt
 		return value
 	}
@@ -165,7 +218,7 @@ public actor OfflineTransitStore {
 	public func setManuallySaved(_ saved: Bool, tripKey: String, endpoint: String) throws {
 		let identity = OfflineIdentity.trip(endpoint: endpoint, tripKey: tripKey)
 		try recording(.savedTrip, identity) {
-			guard var trip: CachedTrip = read(.trip, identity) else { throw OfflineStoreError.notCached }
+			guard let raw: CachedTrip = read(.trip, identity), var trip = betaAvailability ? BetaAvailability.trip(raw) : raw else { throw OfflineStoreError.notCached }
 			guard trip.manuallySaved != saved else {
 				// The file already agrees; make sure the index does too.
 				try repairIndexEntry(.trip, identity)
@@ -194,7 +247,15 @@ public actor OfflineTransitStore {
 
 	// MARK: Active ride
 
-	public func activeRide(endpoint: String) -> ActiveRide? { readRide(rideURL(endpoint))?.ride }
+	public func activeRide(endpoint: String) -> ActiveRide? {
+		guard let ride = readRide(rideURL(endpoint))?.ride else { return nil }
+		if betaAvailability {
+			guard BetaAvailability.allows(ride.tripKey), BetaAvailability.allows(ride.boardingStationID) else { return nil }
+			let cached: CachedTrip? = read(.trip, OfflineIdentity.trip(endpoint: endpoint, tripKey: ride.tripKey))
+			if let cached, BetaAvailability.trip(cached) == nil { return nil }
+		}
+		return ride
+	}
 
 	/// One active ride per endpoint partition, replacing any previous ride. `nil`
 	/// ends the ride; its trip becomes automatic unless it was also saved manually.
@@ -208,6 +269,7 @@ public actor OfflineTransitStore {
 				if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
 				return
 			}
+			guard !betaAvailability || (BetaAvailability.allows(ride.tripKey) && BetaAvailability.allows(ride.boardingStationID)) else { throw OfflineStoreError.notCached }
 			guard !OfflineIdentity.isPositionalTrip(ride.tripKey) else { throw OfflineStoreError.positionalTrip }
 			try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 			try Self.writeAtomically(JSONEncoder().encode(Envelope(version: Self.formatVersion, value: RideRecord(endpoint: endpoint, ride: ride))), to: url)
@@ -329,10 +391,10 @@ public actor OfflineTransitStore {
 			.filter { $0.lastPathComponent.hasPrefix("board-") && $0.pathExtension == "json" }
 			.sorted { $0.lastPathComponent < $1.lastPathComponent }
 		for url in files {
-			guard let data = try? Data(contentsOf: url), let board = try? JSONDecoder().decode(Board.self, from: data) else { continue }
+			guard let data = try? Data(contentsOf: url), let original = try? JSONDecoder().decode(Board.self, from: data), let board = betaAvailability ? BetaAvailability.board(original) : original else { continue }
 			let identity = OfflineIdentity.board(endpoint: endpoint, stationID: board.station.id)
 			let existing: CachedBoard? = read(.board, identity)
-			let merged = OfflinePlanner.mergeBoard(board, into: existing?.board)
+			let merged = OfflinePlanner.mergeBoard(board, into: betaAvailability ? existing.flatMap { BetaAvailability.board($0.board) } : existing?.board)
 			if existing != nil, !merged.advanced { continue }
 			// Legacy files carry no save time: their modification date ages them out normally.
 			// Merged into a stored board, newer stored groups stay, and the save time only
@@ -401,7 +463,7 @@ public actor OfflineTransitStore {
 		let partition = OfflineEndpoint.key(endpoint)
 		return loadIndex().entries.values.filter { $0.kind == .trip && $0.endpoint == partition && include($0) }
 			.compactMap { entry -> CachedTrip? in
-				guard var trip: CachedTrip = read(.trip, entry.identity) else { return nil }
+				guard let raw: CachedTrip = read(.trip, entry.identity), var trip = betaAvailability ? BetaAvailability.trip(raw) : raw else { return nil }
 				trip.accessedAt = max(trip.accessedAt, entry.accessedAt)
 				return trip
 			}

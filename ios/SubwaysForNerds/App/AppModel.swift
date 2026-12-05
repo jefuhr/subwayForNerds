@@ -180,7 +180,7 @@ final class AppModel {
 		self.locationRequest = locationRequest
 		directory = stateDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 			.appendingPathComponent("SubwaysForNerds", isDirectory: true)
-		widgetStore = stateDirectory.map { WidgetSharedStore(directory: $0.appendingPathComponent("Widgets")) } ?? WidgetSharedStore.configured()
+		widgetStore = stateDirectory.map { WidgetSharedStore(directory: $0.appendingPathComponent("Widgets"), betaAvailability: true) } ?? WidgetSharedStore.configured()
 		widgetReloadEnabled = stateDirectory == nil
 		#if DEBUG
 		let environment = ProcessInfo.processInfo.environment
@@ -203,23 +203,36 @@ final class AppModel {
 		let preferencesURL = directory.appendingPathComponent("preferences.json")
 		let saved = (try? Data(contentsOf: preferencesURL)).flatMap { try? JSONDecoder().decode(SavedPreferences.self, from: $0) } ?? SavedPreferences()
 		let portable = try? DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json")).load()
-		stationID = portable?.lastStation ?? saved.stationID
-		favorites = portable?.settings.favorites ?? saved.favorites
-		trainFavorites = portable?.settings.trainFavorites ?? TrainFavorites()
-		stationSelection = portable?.settings.stationSelection ?? StationSelection()
-		units = portable?.settings.units ?? UnitPreferences()
-		recent = portable?.recent ?? saved.recent
-		themeID = portable?.settings.theme ?? (AppTheme.all.contains(where: { $0.id == saved.theme }) ? saved.theme : "subway")
-		stationPreferences = portable?.settings.stations ?? saved.stations
-		combinedStations = portable?.settings.combinedStations ?? [:]
-		hiddenRoutes = portable?.settings.hiddenRoutes ?? []
-		transferPreferences = portable?.settings.transfers ?? TransferPreferences()
-		departureRows = portable?.settings.departureRows ?? DepartureRowSettings()
-		widgetPreferences = portable?.settings.widgets ?? Self.read(WidgetPreferences.self, at: directory.appendingPathComponent("widgets.json")) ?? WidgetPreferences()
-		offlinePreferences = portable?.settings.offline ?? OfflinePreferences()
+		var legacy = PortableSettings()
+		legacy.favorites = saved.favorites
+		legacy.theme = AppTheme.all.contains(where: { $0.id == saved.theme }) ? saved.theme : "subway"
+		legacy.stations = saved.stations
+		legacy.widgets = Self.read(WidgetPreferences.self, at: directory.appendingPathComponent("widgets.json")) ?? WidgetPreferences()
+		let original = portable?.settings ?? legacy
+		let projected = BetaAvailability.settings(original)
+		let originalCatalog = Self.read([Station].self, at: directory.appendingPathComponent("stations.json")) ?? []
+		let catalog = originalCatalog.compactMap(BetaAvailability.station)
+		let originalStation = portable?.lastStation ?? saved.stationID
+		stationID = BetaAvailability.selectedStation(originalStation, original: original, projected: projected, catalog: catalog)
+		favorites = projected.favorites
+		trainFavorites = projected.trainFavorites
+		stationSelection = projected.stationSelection
+		units = projected.units
+		recent = (portable?.recent ?? saved.recent).filter { BetaAvailability.allows($0) && (!$0.hasPrefix("combined:") || projected.combinedStations[$0] != nil) }
+		themeID = projected.theme
+		stationPreferences = projected.stations
+		combinedStations = projected.combinedStations
+		hiddenRoutes = projected.hiddenRoutes
+		transferPreferences = projected.transfers
+		departureRows = projected.departureRows
+		widgetPreferences = projected.widgets
+		offlinePreferences = projected.offline
 		settingsSync = portable?.sync
 		#if DEBUG
 		let base = environment["SFN_API_BASE_URL"].flatMap(URL.init(string:)) ?? (portable?.endpoint ?? saved.endpoint).flatMap(URL.init(string:)) ?? TransitAPI.productionBaseURL
+		#elseif targetEnvironment(simulator)
+		// The Release navigation acceptance test must not contact production.
+		let base = ProcessInfo.processInfo.environment["SFN_RELEASE_MAP_TEST"] == "1" ? URL(string: "http://127.0.0.1:1/api/v1/")! : TransitAPI.productionBaseURL
 		#else
 		let base = TransitAPI.productionBaseURL
 		#endif
@@ -247,8 +260,9 @@ final class AppModel {
 			offlineStore = store
 			fleetCoordinator = store.map { FleetDownloadCoordinator(directory: fleetDirectory, store: $0, configuration: FleetArchiveTransfer.foregroundConfiguration()) }
 		}
-		transitStore = OfflineTransitStore(directory: directory.appendingPathComponent("OfflineTransit", isDirectory: true))
-		stations = Self.read([Station].self, at: directory.appendingPathComponent("stations.json")) ?? []
+		transitStore = OfflineTransitStore(directory: directory.appendingPathComponent("OfflineTransit", isDirectory: true), betaAvailability: true)
+		stations = catalog
+		if catalog != originalCatalog { Self.write(catalog, at: directory.appendingPathComponent("stations.json")) }
 		#if DEBUG
 		// Same-endpoint outage for tests; SFN_TEST_OFFLINE is the UI-test spelling.
 		outageSimulated = environment["SFN_SIMULATE_OUTAGE"] == "1" || environment["SFN_TEST_OFFLINE"] == "1"
@@ -262,6 +276,7 @@ final class AppModel {
 		}
 		durableSettings = portableSettings
 		if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("settings.json").path) { persist() }
+		else if let portable, portable.settings != projected || portable.lastStation != stationID || portable.recent != recent { persist() }
 		else if portable == nil { settingsError = "Saved settings could not be read. Restore a .nerds backup to recover your preferences." }
 		#if DEBUG
 		if let encoded = environment["SFN_TEST_SETTINGS_FILE"], let data = Data(base64Encoded: encoded) {
@@ -271,6 +286,7 @@ final class AppModel {
 		}
 		#endif
 		syncWidgets(reload: true)
+		try? widgetStore?.migrateBetaAvailability()
 		if outageSimulated { beginSimulatedOutage(); connected = false; deviceNetworkStatus = DeviceNetworkStatus(state: .simulatedOutage) }
 		prefetcher = makePrefetcher()
 		restoreTask = Task { await restoreOffline() }
@@ -325,6 +341,7 @@ final class AppModel {
 	/// Opening a station board from a transfer keeps the current tab and the Board tab's
 	/// navigation, so its stack can return to that transfer and train.
 	func selectStation(_ id: String, switchTab: Bool = true, keepBoardStack: Bool = false) {
+		guard BetaAvailability.allows(id), !id.hasPrefix("combined:") || combinedStations[id] != nil else { return }
 		favoriteStartupAttempted = true
 		guard id != stationID else { if switchTab { selectedTab = 0 }; return }
 		stationID = id
@@ -344,6 +361,7 @@ final class AppModel {
 	}
 
 	func toggleFavorite(_ id: String) {
+		guard BetaAvailability.allows(id), !id.hasPrefix("combined:") || combinedStations[id] != nil else { return }
 		if favorites.contains(id) { favorites.removeAll { $0 == id } } else { favorites.append(id) }
 		persist()
 		planOffline()
@@ -378,6 +396,7 @@ final class AppModel {
 	}
 
 	func toggleRoute(_ route: String) {
+		guard BetaAvailability.allows(route) else { return }
 		var value = preference
 		if value.routes.contains(route) { value.routes.removeAll { $0 == route } } else { value.routes.append(route) }
 		stationPreferences[stationID] = value
@@ -399,13 +418,14 @@ final class AppModel {
 	func transferFilter(for stationID: String) -> TransferStationPreference { transferSettings.transferFilter(for: stationID) }
 	/// Separate mode copies the board filters into a missing entry on first use.
 	func ensureTransferFilter(for stationID: String) {
+		guard BetaAvailability.allows(stationID) else { return }
 		var settings = transferSettings
 		guard settings.seedTransferFilter(for: stationID) else { return }
 		transferPreferences = settings.transfers
 		persist()
 	}
 	func setTransferDirection(_ direction: String, for stationID: String) { updateTransferFilter(for: stationID) { $0.direction = direction } }
-	func toggleTransferRoute(_ route: String, for stationID: String) { updateTransferFilter(for: stationID) { TransferFilters.toggle(route, in: &$0) } }
+	func toggleTransferRoute(_ route: String, for stationID: String) { guard BetaAvailability.allows(route) else { return }; updateTransferFilter(for: stationID) { TransferFilters.toggle(route, in: &$0) } }
 	func clearTransferRoutes(for stationID: String) { updateTransferFilter(for: stationID) { $0.routes = [] } }
 	func resetTransferFilters(for stationID: String) { updateTransferFilter(for: stationID) { $0 = TransferStationPreference() } }
 	func setSeparateTransferFilters(_ value: Bool) { transferPreferences.separateFilters = value; persist() }
@@ -417,6 +437,7 @@ final class AppModel {
 		var value = PortableSettings(); value.stations = stationPreferences; value.transfers = transferPreferences; return value
 	}
 	private func updateTransferFilter(for stationID: String, _ change: (inout TransferStationPreference) -> Void) {
+		guard BetaAvailability.allows(stationID) else { return }
 		var settings = transferSettings
 		settings.updateTransferFilter(for: stationID, change)
 		stationPreferences = settings.stations; transferPreferences = settings.transfers
@@ -430,6 +451,7 @@ final class AppModel {
 		persistWidgetPreferences()
 	}
 	func setWidgetView(_ view: BoardSortOrder, stationID: String) {
+		guard BetaAvailability.allows(stationID) else { return }
 		var value = widgetPreferences.stations[stationID] ?? StationPreference(view: .direction)
 		value.view = view
 		widgetPreferences.stations[stationID] = value
@@ -440,6 +462,7 @@ final class AppModel {
 		setWidgetRoute(route, enabled: !value.routes.contains(route), stationID: stationID)
 	}
 	func setWidgetRoute(_ route: String, enabled: Bool, stationID: String) {
+		guard BetaAvailability.allows(route), BetaAvailability.allows(stationID) else { return }
 		var value = widgetPreferences.stations[stationID] ?? StationPreference(view: .direction)
 		guard value.routes.contains(route) != enabled else { return }
 		if enabled { value.routes.append(route) } else { value.routes.removeAll { $0 == route } }
@@ -447,6 +470,7 @@ final class AppModel {
 		persistWidgetPreferences()
 	}
 	func clearWidgetRoutes(stationID: String) {
+		guard BetaAvailability.allows(stationID) else { return }
 		var value = widgetPreferences.stations[stationID] ?? StationPreference(view: .direction)
 		value.routes = []
 		widgetPreferences.stations[stationID] = value
@@ -636,13 +660,15 @@ final class AppModel {
 	/// refreshes of open trips come from the prefetcher's shared cadence.
 	@discardableResult
 	func refreshTrip(_ key: String) async -> OfflineFetchOutcome {
-		await prefetcher?.request(OfflineFetchRequest(endpoint: endpoint, target: .trip(key: key), priority: .explicit)) ?? .paused
+		guard BetaAvailability.allows(key) else { return .paused }
+		return await prefetcher?.request(OfflineFetchRequest(endpoint: endpoint, target: .trip(key: key), priority: .explicit)) ?? .paused
 	}
 
 	/// Train details register for their whole lifetime, including while the connection
 	/// is lost or another view is pushed over them, so their fetched details stay in
 	/// memory for saving and the trip refreshes on the selected cadence.
 	func openTrip(_ key: String) {
+		guard BetaAvailability.allows(key) else { return }
 		openTrips[key, default: 0] += 1
 		if openTrips[key] == 1 { planOffline() }
 	}
@@ -698,6 +724,7 @@ final class AppModel {
 		guard let transitStore else { return }
 		let requestedEndpoint = endpoint
 		await transitStore.setPreferences(offlinePreferences)
+		try? await transitStore.migrateBetaAvailability(endpoint: requestedEndpoint)
 		// Legacy board files carry no endpoint; importing them elsewhere would mix servers.
 		if Self.isProduction(requestedEndpoint) { await transitStore.importLegacyBoards(from: directory, endpoint: requestedEndpoint) }
 		// Retention applies before anything persisted is shown, including offline relaunches.
@@ -837,6 +864,7 @@ final class AppModel {
 	/// `inferFromBoard: false` uses only the given origin: train details pass the context
 	/// they captured, so a board selected later never supplies one.
 	func saveTripOffline(_ key: String, detail: TripDetail?, origin: DepartureOrigin? = nil, inferFromBoard: Bool = true) async {
+		guard BetaAvailability.allows(key), detail.map({ BetaAvailability.detail($0) != nil }) ?? true, origin.map({ BetaAvailability.station($0.station) != nil && BetaAvailability.departure($0.departure) != nil }) ?? true else { return }
 		guard let transitStore else { offlineActionError = "Offline storage is unavailable on this device."; return }
 		let requestedEndpoint = endpoint
 		let boardStation = inferFromBoard ? board?.station : nil
@@ -861,6 +889,7 @@ final class AppModel {
 
 	/// "I'm on this train". One active ride; it stays protected across relaunch until ended.
 	func startRide(_ key: String, detail: TripDetail?, origin: DepartureOrigin? = nil, inferFromBoard: Bool = true) async {
+		guard BetaAvailability.allows(key), detail.map({ BetaAvailability.detail($0) != nil }) ?? true, origin.map({ BetaAvailability.station($0.station) != nil && BetaAvailability.departure($0.departure) != nil }) ?? true else { return }
 		guard let transitStore else { offlineActionError = "Offline storage is unavailable on this device."; return }
 		guard !OfflineIdentity.isPositionalTrip(key) else { offlineActionError = "PATH reports identify a station arrival, not one train, so rides can't follow them."; return }
 		let requestedEndpoint = endpoint
@@ -958,6 +987,9 @@ final class AppModel {
 		var seen = Set<OfflineFetchTarget>()
 		var snapshots = Set<String>()
 		func add(_ target: OfflineFetchTarget, _ priority: OfflineFetchPriority) {
+			switch target {
+			case .board(let id), .trip(let id): guard BetaAvailability.allows(id) else { return }
+			}
 			if seen.insert(target).inserted { requests.append(OfflineFetchRequest(endpoint: endpoint, target: target, priority: priority)) }
 		}
 		if let ride = activeRide { add(.trip(key: ride.tripKey), .activeRide) }
@@ -1003,6 +1035,7 @@ final class AppModel {
 	/// Only newer source data replaces a snapshot; the store keeps the previous
 	/// source time for unchanged responses.
 	private func performBoard(_ id: String) async {
+		guard BetaAvailability.allows(id) else { return }
 		let requestedEndpoint = endpoint
 		let generation = boardGeneration
 		let client = api
@@ -1064,6 +1097,7 @@ final class AppModel {
 	}
 
 	private func performTrip(_ key: String) async {
+		guard BetaAvailability.allows(key) else { return }
 		let requestedEndpoint = endpoint
 		let client = api
 		let cacheToken = await transitStore?.automaticCacheToken(endpoint: requestedEndpoint)
@@ -1520,12 +1554,13 @@ final class AppModel {
 		Array(Set((stations.flatMap(\.routes) + hiddenRoutes + (board?.departures.map(\.route) ?? [])).map(LineVisibility.key))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 	}
 	func setLine(_ route: String, enabled: Bool) {
+		guard BetaAvailability.allows(route) else { return }
 		let key = LineVisibility.key(route)
 		setHiddenLines(enabled ? hiddenRoutes.filter { LineVisibility.key($0) != key } : Array(Set(hiddenRoutes + [key])))
 	}
 	func setHiddenLines(_ routes: [String]) {
 		var settings = portableSettings
-		settings.hiddenRoutes = Array(Set(routes.map(LineVisibility.key))).sorted()
+		settings.hiddenRoutes = Array(Set(routes.filter { BetaAvailability.allows($0) }.map(LineVisibility.key))).sorted()
 		do {
 			try acceptSettings(try settings.validated(), sync: settingsSync, notify: true)
 			favoriteStartupAttempted = true
@@ -1562,7 +1597,7 @@ final class AppModel {
 	private var settingsStore: DeviceSettingsStore { DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json")) }
 	private func record(settings: PortableSettings, lastStation: String, sync: SettingsSyncState?) -> DeviceSettings {
 		var record = DeviceSettings(settings: settings, lastStation: lastStation)
-		record.recent = recent.filter { !$0.hasPrefix("combined:") || settings.combinedStations[$0] != nil }; record.endpoint = endpoint; record.sync = sync; return record
+		record.recent = recent.filter { BetaAvailability.allows($0) && (!$0.hasPrefix("combined:") || settings.combinedStations[$0] != nil) }; record.endpoint = endpoint; record.sync = sync; return record
 	}
 	private func persist() {
 		do {
@@ -1579,8 +1614,12 @@ final class AppModel {
 			settingsError = "Settings could not be saved on this device. Your previous preferences are unchanged. " + error.localizedDescription
 		}
 	}
-	func acceptSettings(_ settings: PortableSettings, lastStation: String? = nil, sync: SettingsSyncState?, notify: Bool = false, replacingUnreadable: Bool = false) throws {
+	func acceptSettings(_ original: PortableSettings, lastStation: String? = nil, sync: SettingsSyncState?, notify: Bool = false, replacingUnreadable: Bool = false) throws {
+		let settings = BetaAvailability.settings(original)
 		var selected = lastStation ?? stationID
+		if !BetaAvailability.allows(selected) || (original.combinedStations[selected] != nil && settings.combinedStations[selected] == nil) {
+			selected = BetaAvailability.selectedStation(selected, original: original, projected: settings, catalog: stations)
+		}
 		if selected.hasPrefix("combined:"), settings.combinedStations[selected] == nil {
 			let visible = stations.compactMap { LineVisibility.station($0, hiddenRoutes: settings.hiddenRoutes) }
 			selected = combinedStations[selected]?.stationIDs.first(where: { id in visible.contains { $0.id == id } }) ?? visible.first?.id ?? stations.first?.id ?? "602"
@@ -1620,7 +1659,11 @@ final class AppModel {
 		do {
 			let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
 			let data = try handle.read(upToCount: NerdsSettingsFile.maxBytes + 1) ?? Data()
-			pendingSettingsImport = try NerdsSettingsFile.decode(data); settingsError = nil; selectedTab = 2
+			var file = try NerdsSettingsFile.decode(data)
+			let filtered = BetaAvailability.settings(file.settings)
+			file.lastStation = BetaAvailability.selectedStation(file.lastStation, original: file.settings, projected: filtered, catalog: stations)
+			file.settings = filtered
+			pendingSettingsImport = file; settingsError = nil; selectedTab = 2
 		} catch { settingsError = (error as? SettingsError)?.localizedDescription ?? "This settings file could not be read. Choose a valid .nerds file."; selectedTab = 2 }
 	}
 	func importSettings(_ file: NerdsSettingsFile) throws {

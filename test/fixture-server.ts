@@ -15,6 +15,9 @@ if (process.env.FIXTURE_TRACK_MAP === '1') {
   const { installTrackMapFixtureControls } = await import('./track-map-fixture');
   installTrackMapFixtureControls(app);
 }
+if (process.env.FIXTURE_NJT === '1') {
+  app.addHook('onRequest', async request => { console.log('[beta-fixture-request] ' + request.method + ' ' + request.url); });
+}
 app.addHook('onClose', async () => { await fixture.close(); });
 const port = Number(process.env.FIXTURE_PORT || 8092);
 // The same API on a second port with every response body spread over three seconds,

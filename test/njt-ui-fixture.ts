@@ -40,4 +40,22 @@ export function installNjtUIFixture(service: TransitService) {
 		service.boards.set(station.id, board);
 		if (hasPrediction) service.details.set(train.key, { train, raw: null, source: { state: predictions, header: { timestamp: now } } });
 	}
+	// Keep nearby PATH distinct from HBLR so a negative UI test cannot pass by
+	// accidentally hiding all New Jersey stations or regional departures.
+	const path = service.catalog.find(station => station.id === 'path-hob')!;
+	const part = path.parts[0];
+	const key = 'path-beta-fixture';
+	const source = { id: 'path', timestamp: now, fetchedAt: now, error: null };
+	const train: Train = {
+		key, feed: 'path', tripId: key, route: 'PATH-HOB-33', destination: '33rd Street', direction: 'TO_NY',
+		timestamp: now, stops: [{ id: part.stationId, stationId: path.id, name: path.name, sequence: 1, arrival: now + 180, departure: now + 190 }], alerts: [],
+	};
+	service.boards.set(path.id, {
+		station: path, generatedAt: now, sources: [source], alerts: [], departures: [{
+			key, tripKey: key, route: train.route, destination: train.destination, direction: train.direction,
+			stopId: part.stationId, partId: part.id, area: part.line, time: now + 180, arrival: now + 180,
+			pattern: 'PATH', patternSource: 'static', location: '', stopsAway: null, feed: 'path', timestamp: now, alerts: [], onward: [],
+		}],
+	});
+	service.details.set(key, { train, raw: null, source: { state: source, header: null } });
 }

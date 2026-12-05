@@ -297,6 +297,7 @@ public func widgetIntervalCountdown(_ value: Countdown, time: TimeInterval?, now
 
 public enum WidgetLink {
 	public static func ride(tripKey: String) -> URL {
+		guard BetaAvailability.allows(tripKey) else { return URL(string: "subwaynerds://board")! }
 		var components = URLComponents()
 		components.scheme = "subwaynerds"; components.host = "ride"
 		components.queryItems = [URLQueryItem(name: "key", value: tripKey)]
@@ -304,10 +305,11 @@ public enum WidgetLink {
 	}
 	public static func tripKey(from url: URL) -> String? {
 		guard url.scheme == "subwaynerds", url.host == "ride", let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-			let key = components.queryItems?.first(where: { $0.name == "key" })?.value, !key.isEmpty else { return nil }
+			let key = components.queryItems?.first(where: { $0.name == "key" })?.value, !key.isEmpty, BetaAvailability.allows(key) else { return nil }
 		return key
 	}
 	public static func board(stationID: String) -> URL {
+		guard BetaAvailability.allows(stationID) else { return URL(string: "subwaynerds://board")! }
 		var components = URLComponents()
 		components.scheme = "subwaynerds"; components.host = "board"
 		components.queryItems = [URLQueryItem(name: "station", value: stationID)]
@@ -315,7 +317,7 @@ public enum WidgetLink {
 	}
 	public static func stationID(from url: URL) -> String? {
 		guard url.scheme == "subwaynerds", url.host == "board", let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-			let id = components.queryItems?.first(where: { $0.name == "station" })?.value, !id.isEmpty else { return nil }
+			let id = components.queryItems?.first(where: { $0.name == "station" })?.value, !id.isEmpty, BetaAvailability.allows(id) else { return nil }
 		return id
 	}
 }
@@ -327,10 +329,11 @@ public struct WidgetSharedStore: Sendable {
 	public static func configured() -> WidgetSharedStore? {
 		let identifier = Bundle.main.object(forInfoDictionaryKey: "WidgetAppGroupIdentifier") as? String ?? "group.nyc.juliet.subwaysfornerds"
 		guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier) else { return nil }
-		return WidgetSharedStore(directory: container.appendingPathComponent("Widgets", isDirectory: true))
+		return WidgetSharedStore(directory: container.appendingPathComponent("Widgets", isDirectory: true), betaAvailability: true)
 	}
 	public let directory: URL
-	public init(directory: URL) { self.directory = directory }
+	private let betaAvailability: Bool
+	public init(directory: URL, betaAvailability: Bool = false) { self.directory = directory; self.betaAvailability = betaAvailability }
 	public struct Selection: Codable, Sendable, Equatable {
 		public let stationID: String
 		public let location: WidgetCoordinate?
@@ -338,18 +341,54 @@ public struct WidgetSharedStore: Sendable {
 	}
 	private struct CachedBoard: Codable { let board: Board; let endpoint: String }
 	private struct RideEnvelope: Codable { let endpoint: String; let ride: ActiveRide?; let trip: CachedTrip? }
-	public func load() throws -> WidgetSharedState { try read(WidgetSharedState.self, name: "state.json") }
-	public func save(_ state: WidgetSharedState) throws { try write(state, name: "state.json") }
+	public func load() throws -> WidgetSharedState {
+		let state = try read(WidgetSharedState.self, name: "state.json")
+		return betaAvailability ? BetaAvailability.widgetState(state) : state
+	}
+	public func save(_ state: WidgetSharedState) throws { try write(betaAvailability ? BetaAvailability.widgetState(state) : state, name: "state.json") }
+
+	/// The app calls this after publishing its migrated settings. The extension
+	/// still projects every read independently, including before the app opens.
+	public func migrateBetaAvailability() throws {
+		guard betaAvailability else { return }
+		let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+		for name in names where name.hasPrefix("board-") && name.hasSuffix(".json") {
+			try coordinate(name: name) { url in
+				guard let raw = try? Data(contentsOf: url), let stored = try? JSONDecoder().decode(CachedBoard.self, from: raw) else { return }
+				if let projected = BetaAvailability.board(stored.board) {
+					if projected != stored.board { try encode(CachedBoard(board: projected, endpoint: stored.endpoint), at: url) }
+				} else { try FileManager.default.removeItem(at: url) }
+			}
+		}
+		if names.contains("selection.json") {
+			try coordinate(name: "selection.json") { url in
+				guard let previous = try? read(Selection.self, name: "selection.json"), selection() == nil else { return }
+				if let state = try? load(), let next = state.selectedStation(location: previous.location, previous: nil) {
+					try encode(Selection(stationID: next.id, location: previous.location, savedAt: previous.savedAt), at: url)
+				} else { try FileManager.default.removeItem(at: url) }
+			}
+		}
+		if names.contains("active-ride.json") {
+			try coordinate(name: "active-ride.json") { url in
+				guard let stored = try? read(RideEnvelope.self, name: "active-ride.json"), let ride = stored.ride, let trip = stored.trip else { return }
+				if BetaAvailability.allows(ride.tripKey), BetaAvailability.allows(ride.boardingStationID), let projected = BetaAvailability.trip(trip) {
+					if projected != trip { try encode(RideEnvelope(endpoint: stored.endpoint, ride: ride, trip: projected), at: url) }
+				} else { try encode(RideEnvelope(endpoint: stored.endpoint, ride: nil, trip: nil), at: url) }
+			}
+		}
+	}
 	public func board(stationID: String, endpoint: String = TransitAPI.productionBaseURL.absoluteString) -> Board? {
+		guard !betaAvailability || BetaAvailability.allows(stationID) else { return nil }
 		let saved = (try? read(CachedBoard.self, name: boardName(stationID, endpoint: endpoint)))
 			?? (try? read(CachedBoard.self, name: legacyBoardName(stationID)))
 		guard let saved, OfflineEndpoint.key(saved.endpoint) == OfflineEndpoint.key(endpoint) else { return nil }
-		return saved.board
+		return betaAvailability ? BetaAvailability.board(saved.board) : saved.board
 	}
 	/// Returns the merged live board before applying the offline storage quota.
 	/// Large live widgets must retain all available rows even with a small cache limit.
 	@discardableResult
-	public func saveBoard(_ board: Board, endpoint: String = TransitAPI.productionBaseURL.absoluteString) throws -> Board {
+	public func saveBoard(_ original: Board, endpoint: String = TransitAPI.productionBaseURL.absoluteString) throws -> Board {
+		guard let board = betaAvailability ? BetaAvailability.board(original) : original else { throw TransitAPIError.notFound }
 		var displayed = board
 		try coordinate(name: boardName(board.station.id, endpoint: endpoint)) { url in
 			let previous = self.board(stationID: board.station.id, endpoint: endpoint)
@@ -378,12 +417,15 @@ public struct WidgetSharedStore: Sendable {
 		guard let saved = try? read(RideEnvelope.self, name: "active-ride.json"),
 			OfflineEndpoint.key(saved.endpoint) == OfflineEndpoint.key(endpoint), let ride = saved.ride, let trip = saved.trip,
 			trip.tripKey == ride.tripKey, OfflineEndpoint.key(trip.endpoint) == OfflineEndpoint.key(endpoint) else { return nil }
+		guard !betaAvailability || (BetaAvailability.allows(ride.tripKey) && BetaAvailability.allows(ride.boardingStationID)) else { return nil }
+		guard let trip = betaAvailability ? BetaAvailability.trip(trip) : trip else { return nil }
 		return WidgetRideSnapshot(ride: ride, trip: trip)
 	}
 	/// App-owned selection. A tombstone prevents a late widget fetch reviving a ride.
 	public func saveRide(_ ride: ActiveRide?, trip: CachedTrip?, endpoint: String = TransitAPI.productionBaseURL.absoluteString) throws {
 		try coordinate(name: "active-ride.json") { url in
-			guard let ride, let trip, ride.tripKey == trip.tripKey, OfflineEndpoint.key(trip.endpoint) == OfflineEndpoint.key(endpoint) else {
+			guard let ride, let trip, !betaAvailability || (BetaAvailability.allows(ride.tripKey) && BetaAvailability.allows(ride.boardingStationID)),
+				let trip = betaAvailability ? BetaAvailability.trip(trip) : trip, ride.tripKey == trip.tripKey, OfflineEndpoint.key(trip.endpoint) == OfflineEndpoint.key(endpoint) else {
 				try encode(RideEnvelope(endpoint: endpoint, ride: nil, trip: nil), at: url); return
 			}
 			if let previous = self.ride(endpoint: endpoint), previous.ride == ride,
@@ -395,7 +437,7 @@ public struct WidgetSharedStore: Sendable {
 	@discardableResult public func updateRideTrip(_ trip: CachedTrip, for ride: ActiveRide, endpoint: String) throws -> Bool {
 		var updated = false
 		try coordinate(name: "active-ride.json") { url in
-			guard let current = self.ride(endpoint: endpoint), current.ride == ride,
+			guard let trip = betaAvailability ? BetaAvailability.trip(trip) : trip, let current = self.ride(endpoint: endpoint), current.ride == ride,
 				trip.tripKey == ride.tripKey, OfflineEndpoint.key(trip.endpoint) == OfflineEndpoint.key(endpoint),
 				!current.trip.isComplete || trip.isComplete,
 				(trip.sourceTimestamp ?? 0) >= (current.trip.sourceTimestamp ?? 0) else { return }
@@ -404,10 +446,15 @@ public struct WidgetSharedStore: Sendable {
 		}
 		return updated
 	}
-	public func selection() -> Selection? { try? read(Selection.self, name: "selection.json") }
+	public func selection() -> Selection? {
+		guard let stored = try? read(Selection.self, name: "selection.json") else { return nil }
+		guard !betaAvailability || (BetaAvailability.allows(stored.stationID) && (!stored.stationID.hasPrefix("combined:") || (try? load())?.combinedStations[stored.stationID] != nil)) else { return nil }
+		return stored
+	}
 	/// Return the winning selection so a slower refresh also renders the newer fix.
 	@discardableResult
 	public func saveSelection(stationID: String, location: WidgetCoordinate?) throws -> Selection {
+		guard !betaAvailability || BetaAvailability.allows(stationID) else { throw TransitAPIError.notFound }
 		let now = Date().timeIntervalSince1970
 		let validLocation = location.flatMap { $0.isValid && $0.timestamp.isFinite && $0.timestamp <= now ? $0 : nil }
 		var accepted = Selection(stationID: stationID, location: validLocation, savedAt: now)

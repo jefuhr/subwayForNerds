@@ -221,13 +221,13 @@ struct FleetView: View {
 			}
 			guard identity == loadKey, generation == requestGeneration else { return }
 			usingSaved = savedMode
-			data = value
+			data = BetaAvailability.fleet(value)
 			error = nil
 		} catch {
 			guard !Task.isCancelled, identity == loadKey, generation == requestGeneration else { return }
 			if let store = app.offlineStore, app.offlineManifest != nil, let saved = try? await store.page(query: query) {
 				guard !Task.isCancelled, identity == loadKey, generation == requestGeneration else { return }
-				data = saved
+				data = BetaAvailability.fleet(saved)
 				usingSaved = true
 				self.error = "Live fleet unavailable. Showing the saved fleet download."
 			} else { self.error = "Fleet data unavailable. Previous reports are not current; departures are unaffected." }
@@ -247,6 +247,7 @@ struct FleetDetailView: View {
 	@State private var usingSaved = false
 	@State private var loadingMore = false
 	@State private var hasMore = false
+	@State private var rawHistoryCount = 0
 	@State private var requestGeneration = 0
 	@State private var liveTrip: String?
 	private var current: FleetObservation? {
@@ -411,7 +412,8 @@ struct FleetDetailView: View {
 			}
 			guard identity == loadKey, generation == requestGeneration else { return }
 			usingSaved = savedMode
-			data = value
+			data = BetaAvailability.fleet(value)
+			rawHistoryCount = value.history.count
 			hasMore = usingSaved && value.history.count == 200
 			error = nil
 		} catch {
@@ -419,9 +421,10 @@ struct FleetDetailView: View {
 			if let store = app.offlineStore, app.offlineManifest != nil, let saved = try? await store.detail(id: id, offset: 0, limit: 200) {
 				guard !Task.isCancelled, identity == loadKey, generation == requestGeneration else { return }
 				if !force, usingSaved, let previous = data, previous.generatedAt == saved.generatedAt {
-					data = FleetDetail(cars: saved.cars, history: previous.history, generatedAt: saved.generatedAt)
+					data = FleetDetail(cars: BetaAvailability.fleet(saved).cars, history: previous.history, generatedAt: saved.generatedAt)
 				} else {
-					data = saved
+					data = BetaAvailability.fleet(saved)
+					rawHistoryCount = saved.history.count
 					hasMore = saved.history.count == 200
 				}
 				usingSaved = true
@@ -437,10 +440,11 @@ struct FleetDetailView: View {
 		loadingMore = true
 		defer { loadingMore = false }
 		do {
-			let next = try await store.detail(id: id, offset: previous.history.count, limit: 200)
+			let next = try await store.detail(id: id, offset: rawHistoryCount, limit: 200)
 			try Task.checkCancellation()
 			guard identity == loadKey, generation == requestGeneration, data?.history.count == previous.history.count else { return }
-			data = FleetDetail(cars: previous.cars, history: previous.history + next.history, generatedAt: previous.generatedAt)
+			data = FleetDetail(cars: previous.cars, history: previous.history + BetaAvailability.fleet(next).history, generatedAt: previous.generatedAt)
+			rawHistoryCount += next.history.count
 			hasMore = next.history.count == 200
 		} catch { if !Task.isCancelled { self.error = "Could not load more saved history. Try again." } }
 	}

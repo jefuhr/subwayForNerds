@@ -15,12 +15,12 @@ class AppThemeTest {
 
 	@Test fun renamedThemesKeepTheirSavedIdsAndOriginalNames() {
 		assertEquals(
-			listOf("Subway console", "NYC Ferry", "Night", "Strawberry Milk", "Cloud Nine", "Custard", "Plum Punk", "Millennium", "Hacker", "Diner"),
+			listOf("Subway console", "Marine", "Night", "Strawberry Milk", "Cloud Nine", "Custard", "Plum Punk", "Millennium", "Hacker", "Diner"),
 			AppTheme.all.map { it.name },
 		)
 		assertEquals("Strawberry Milk", AppTheme.forId("hello-kitty").name)
 		assertEquals("Diner", AppTheme.forId("burger-king").name)
-		val marks = Regex("kitty|sanrio|cinnamoroll|pompompurin|kuromi|windows|microsoft|\\bxp\\b|burger|have it your way|beret", RegexOption.IGNORE_CASE)
+		val marks = Regex("nyc ferry|kitty|sanrio|cinnamoroll|pompompurin|kuromi|windows|microsoft|\\bxp\\b|burger|have it your way|beret", RegexOption.IGNORE_CASE)
 		for (theme in AppTheme.all) {
 			assertTrue(theme.id + " name", !marks.containsMatchIn(theme.name))
 			assertTrue(theme.id + " note", !marks.containsMatchIn(theme.note))

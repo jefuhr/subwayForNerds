@@ -31,7 +31,7 @@ import XCTest
 		assertFooterEnds(app, screenshot: "app-footer-settings-dark")
 	}
 
-	/// NYC Ferry is the default light theme and Cinnamoroll the lowest-contrast custom one; themes are chosen by id.
+	/// Marine is the default light theme and Cloud Nine the lowest-contrast custom one; themes are chosen by id.
 	func testFooterReadsInLightThemes() {
 		let app = launch()
 		app.tab("Settings").tap()

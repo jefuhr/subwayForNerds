@@ -15,7 +15,7 @@ struct AppTheme: Identifiable {
 	/// a renamed theme keeps its old ID. Names and notes match the web and Android lists.
 	static let all: [AppTheme] = [
 		.init(id: "subway", name: "Subway console", note: "Your next move, in focus", accent: Color(hex: 0xC7F36B), background: Color(hex: 0x111610), ink: Color(hex: 0xF6F9F1), dark: true),
-		.init(id: "nyc-ferry", name: "NYC Ferry", note: "A little familiar blue", accent: Color(hex: 0x0075B8), background: Color(hex: 0xF2FAFF), ink: Color(hex: 0x12334B), dark: false),
+		.init(id: "nyc-ferry", name: "Marine", note: "A little familiar blue", accent: Color(hex: 0x0075B8), background: Color(hex: 0xF2FAFF), ink: Color(hex: 0x12334B), dark: false),
 		.init(id: "night", name: "Night", note: "For the late train home", accent: Color(hex: 0x7FD4FF), background: Color(hex: 0x0D1728), ink: Color(hex: 0xEAF6FF), dark: true),
 		.init(id: "hello-kitty", name: "Strawberry Milk", note: "Pink with a purpose", accent: Color(hex: 0xB62461), background: Color(hex: 0xFFF1F6), ink: Color(hex: 0x48233A), dark: false),
 		.init(id: "cinnamoroll", name: "Cloud Nine", note: "Sky blue and quiet", accent: Color(hex: 0x257AA9), background: Color(hex: 0xEEF9FF), ink: Color(hex: 0x28465A), dark: false),

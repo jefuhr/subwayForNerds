@@ -2,7 +2,7 @@
 // Names and notes must match ios/WidgetShared/AppTheme.swift and the Android AppTheme.kt list.
 export const themes = [
   { id: 'subway', name: 'Subway console', color: '#c7f36b', note: 'Your next move, in focus' },
-  { id: 'nyc-ferry', name: 'NYC Ferry', color: '#00a1df', note: 'A little familiar blue' },
+  { id: 'nyc-ferry', name: 'Marine', color: '#00a1df', note: 'A little familiar blue' },
   { id: 'night', name: 'Night', color: '#7fd4ff', note: 'For the late train home' },
   { id: 'hello-kitty', name: 'Strawberry Milk', color: '#ff9dbb', note: 'Pink with a purpose' },
   { id: 'cinnamoroll', name: 'Cloud Nine', color: '#7ec8f0', note: 'Sky blue and quiet' },

@@ -26,7 +26,7 @@ data class AppTheme(
 	companion object {
 		val all: List<AppTheme> = listOf(
 			AppTheme("subway", "Subway console", "Your next move, in focus", Color(0xFFC7F36B), Color(0xFF111610), Color(0xFFF6F9F1), dark = true),
-			AppTheme("nyc-ferry", "NYC Ferry", "A little familiar blue", Color(0xFF0075B8), Color(0xFFF2FAFF), Color(0xFF12334B), dark = false),
+			AppTheme("nyc-ferry", "Marine", "A little familiar blue", Color(0xFF0075B8), Color(0xFFF2FAFF), Color(0xFF12334B), dark = false),
 			AppTheme("night", "Night", "For the late train home", Color(0xFF7FD4FF), Color(0xFF0D1728), Color(0xFFEAF6FF), dark = true),
 			AppTheme("hello-kitty", "Strawberry Milk", "Pink with a purpose", Color(0xFFB62461), Color(0xFFFFF1F6), Color(0xFF48233A), dark = false),
 			AppTheme("cinnamoroll", "Cloud Nine", "Sky blue and quiet", Color(0xFF257AA9), Color(0xFFEEF9FF), Color(0xFF28465A), dark = false),

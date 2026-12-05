@@ -24,13 +24,12 @@ test('every platform shows the same theme names and notes', () => {
 });
 
 test('theme names and notes avoid third-party brands, characters and slogans', () => {
-	// NYC Ferry keeps its name by the owner's decision; the rest were renamed for store review.
-	const marks = /kitty|sanrio|cinnamoroll|pompompurin|kuromi|windows|microsoft|\bxp\b|burger|have it your way|beret/i;
+	const marks = /nyc ferry|kitty|sanrio|cinnamoroll|pompompurin|kuromi|windows|microsoft|\bxp\b|burger|have it your way|beret/i;
 	for (const theme of [...web, ...ios, ...android]) {
 		assert.doesNotMatch(theme.name, marks, `${theme.id} name`);
 		assert.doesNotMatch(theme.note, marks, `${theme.id} note`);
 	}
-	assert.deepEqual(web.map(t => t.name), ['Subway console', 'NYC Ferry', 'Night', 'Strawberry Milk', 'Cloud Nine', 'Custard', 'Plum Punk', 'Millennium', 'Hacker', 'Diner']);
+	assert.deepEqual(web.map(t => t.name), ['Subway console', 'Marine', 'Night', 'Strawberry Milk', 'Cloud Nine', 'Custard', 'Plum Punk', 'Millennium', 'Hacker', 'Diner']);
 });
 
 test('an export saved under an old theme name opens with the renamed theme', () => {

@@ -709,7 +709,7 @@ predate this merge; the merged UI suite is left to PR CI. Logs are retained as
   `docs/slow-zones.md`.
 - `npm run test:native` passed: TransitCore 225/225 and FleetOffline 32/32.
 - `npm run test:ios -- -only-testing:SubwaysForNerdsUITests/SlowZoneUITests` passed.
-  That covers the board tag, detail rows, NYC Ferry light theme, and an offline
+  That covers the board tag, detail rows, Marine light theme (then named NYC Ferry), and an offline
   relaunch with the tag hidden and no "now" marker.
 - `npm run test:android` passed: transit-core 55, fleet-offline 12 and app 164 unit
   tests with 0 failures, plus lint, all builds, and the APK check.

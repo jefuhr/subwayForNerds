@@ -90,7 +90,7 @@ the app beyond localhost so geolocation and service workers work.
   settings and apply to native widgets. Clock times remain in Eastern time.
 - Station info includes constituent station accessibility, entrance coordinates,
   equipment status, upcoming/current outages and published travel alternatives.
-- Ten themes: the original Subway Console plus NYC Ferry, Night, Strawberry Milk,
+- Ten themes: the original Subway Console plus Marine, Night, Strawberry Milk,
   Cloud Nine, Custard, Plum Punk, Millennium, Hacker and Diner.
 
 ## Data boundaries

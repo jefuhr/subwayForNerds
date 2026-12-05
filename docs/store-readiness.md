@@ -47,7 +47,7 @@ usually in App Store Connect or Play Console. **Risk** means a reviewer could re
 | 5.1.1(v) account deletion | “If your app supports account creation, you must also offer account deletion within the app.” | Ready | Delete account is in `AccountSettingsView.swift:53`. The server revokes Apple and Google grants and retries revocation (`server/auth-providers.ts:30-35`). |
 | 5.1.2 data use and sharing | “you may not use, transmit, or share someone’s personal data without first obtaining their permission.” | Ready | No sharing, no ads, no tracking. See the privacy label draft below. |
 | 5.1.5 location | Use location only when it is directly relevant to the app. | Ready | Location finds nearby stations and stays on the device (`Info.plist:45-46`, privacy page “Settings and location”). |
-| 5.2.1 intellectual property | “Don’t use protected third-party material such as trademarks … without permission … Apps should be submitted by the person or legal entity that owns or has licensed the intellectual property.” | **Open** | The Hello Kitty icon and art are replaced with original art (`design/icon/build.mjs`), and the Sanrio, Microsoft and Burger King theme names are renamed (`src/themes.ts`, `ios/WidgetShared/AppTheme.swift`, `.../ui/theme/AppTheme.kt`). **Attach the MTA license** in App Review Information. Confirm that it covers the MTA name, the route bullets (`ios/WidgetShared/RouteBullet.swift`) and the Helium feed (`docs/api-access.md:8-23`). The “NYC Ferry” theme name stays by owner decision; NYC Ferry is an NYCEDC brand outside the MTA license, so it is a small residual risk. The track-map artwork isn’t in 0.8.0 store builds (see 2.1). |
+| 5.2.1 intellectual property | “Don’t use protected third-party material such as trademarks … without permission … Apps should be submitted by the person or legal entity that owns or has licensed the intellectual property.” | **Open** | The Hello Kitty icon and art are replaced with original art (`design/icon/build.mjs`), and the Sanrio, Microsoft and Burger King theme names are renamed (`src/themes.ts`, `ios/WidgetShared/AppTheme.swift`, `.../ui/theme/AppTheme.kt`). **Attach the MTA license** in App Review Information. Confirm that it covers the MTA name, the route bullets (`ios/WidgetShared/RouteBullet.swift`) and the Helium feed (`docs/api-access.md:8-23`). The former NYC Ferry theme is now named Marine; its serialized ID remains unchanged. The track-map artwork isn’t in 0.8.0 store builds (see 2.1). |
 | 5.2.2 third-party services | “ensure that you are specifically permitted to do so under the service’s terms of use. Authorization must be provided upon request.” | **Open** | MTA feeds are covered by the license. Keep the NJ TRANSIT developer agreement and the PATH data terms on file (`docs/api-access.md`, `docs/njt.md`). |
 | 5.2.5 Apple products | Don’t look confusingly similar to Apple products. | Ready | Original icon and UI. |
 
@@ -289,7 +289,7 @@ Attach the MTA license. The track map isn’t in 0.8.0, so no artwork consent is
 | `kuromi` | Kuromi | Plum Punk |
 | `windows-xp` | Windows XP | Millennium |
 | `burger-king` | Burger King (“Have it your way”) | Diner (“Order up”) |
-| `nyc-ferry` | NYC Ferry | NYC Ferry (kept by owner decision) |
+| `nyc-ferry` | NYC Ferry | Marine |
 
 Palettes are unchanged. IDs stay the same, so saved settings, synced accounts and `.nerds` exports
 keep their theme without a migration (`test/themes.test.ts`, TransitCore `SettingsTests`, Android

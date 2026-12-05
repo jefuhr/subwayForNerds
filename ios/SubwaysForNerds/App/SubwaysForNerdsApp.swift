@@ -27,7 +27,9 @@ struct AppRootView: View {
 		TabView(selection: $app.selectedTab) {
 			Tab("Board", systemImage: "tram.fill", value: 0) { BoardSplitView().id(app.boardStackID) }
 			// Tags are stable integers; the map sits between Board and Fleet but takes the next free tag.
+			#if DEBUG
 			if TrackMapFeature.enabled { Tab("Map", systemImage: "map", value: 3) { TrackMapScreen() } }
+			#endif
 			Tab("Fleet", systemImage: "train.side.front.car", value: 1) { FleetSplitView() }
 			Tab("Settings", systemImage: "gearshape", value: 2) {
 				NavigationStack(path: $app.settingsPath) {

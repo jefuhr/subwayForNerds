@@ -1,3 +1,5 @@
+import { requestJson } from './request';
+
 // Replace these adapters with Capacitor plugins when adding native shells.
 export const storage = {
   get<T>(key: string, fallback: T): T { try { const value = localStorage.getItem('sfn:' + key); return value == null ? fallback : JSON.parse(value); } catch { return fallback; } },
@@ -9,7 +11,5 @@ export const locate = () => new Promise<GeolocationPosition>((resolve, reject) =
 });
 export const base = import.meta.env.BASE_URL;
 export async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(base + 'api/v1/' + path, { signal, cache: 'no-cache' });
-  if (!response.ok) throw new Error(response.status === 404 ? 'No longer available in the current feed' : 'Could not reach the train feed');
-  return response.json();
+  return requestJson<T>(base + 'api/v1/' + path, signal);
 }

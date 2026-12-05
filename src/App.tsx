@@ -221,7 +221,7 @@ function StationPage({ stationId, station, board, cached, error, active, now, fa
   const externalDepartures = station?.departureMode === 'external' && !njt;
   const { direction, routes, view } = preference;
   const availableRoutes = [...new Set([...(station?.routes || []), ...(board?.departures.map(d => d.route) || [])].map(displayRoute))];
-  const visible = (board?.departures || []).filter(d => (direction === 'ALL' || d.direction === direction) && (!routes.length || routes.includes(displayRoute(d.route))) && !(freshness(d.timestamp, now, d.staleAfter) === 'live' && d.time != null && d.time < now - 30));
+  const visible = (board?.departures || []).filter(d => (direction === 'ALL' || d.direction === direction) && (!routes.length || routes.includes(displayRoute(d.route))) && !(!cached && freshness(d.timestamp, now, d.staleAfter) === 'live' && d.time != null && d.time < now - 30));
   const sortedGroups = board ? groupDepartures(visible, board.station, view) : [];
   const services = [...new Set(sortedGroups.map(g => g.service).filter((s): s is string => !!s))];
   const trainSources = njt ? [njt.predictions] : board?.sources.filter(s => s.id !== 'subway-alerts' && s.id !== 'helium') || [];

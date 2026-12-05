@@ -28,7 +28,7 @@ class ReleaseConfigurationTests(unittest.TestCase):
 
 	def test_map_tab_is_debug_only_and_other_tab_tags_are_unchanged(self):
 		source = (ROOT / "ios/SubwaysForNerds/App/SubwaysForNerdsApp.swift").read_text()
-		self.assertRegex(source, r'#if DEBUG\s+Tab\("Map", systemImage: "map", value: 3\) \{ TrackMapScreen\(\) \}\s+#endif')
+		self.assertRegex(source, r'#if DEBUG\s+if TrackMapFeature\.enabled \{ Tab\("Map", systemImage: "map", value: 3\) \{ TrackMapScreen\(\) \} \}\s+#endif')
 		for title, tag in (("Board", 0), ("Fleet", 1), ("Settings", 2)):
 			self.assertRegex(source, rf'Tab\("{title}", systemImage: "[^"]+", value: {tag}\)')
 

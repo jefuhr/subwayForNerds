@@ -1307,6 +1307,10 @@ final class AppModel {
 
 	func setFleetPackSelection(_ selection: FleetPackSelection) {
 		guard !isDownloading else { return }
+		guard let selection = BetaAvailability.packSelection(selection) else {
+			downloadError = "Choose available car types and yards. Your saved fleet is still available."
+			return
+		}
 		fleetPackSelection = selection
 		availablePack = nil
 		downloadError = nil
@@ -1489,13 +1493,18 @@ final class AppModel {
 		Task { for outcome in outcomes { await coordinator.acknowledgeOutcome(outcome) } }
 	}
 
-	/// The server removed the archive before it arrived: prepare the same selection again,
-	/// now or when the app returns, and explain the fresh pack once it is ready.
+	/// The server removed the archive before it arrived: prepare its permitted
+	/// selection again, or require a new choice when an explicit scope is no longer available.
 	private func handleExpired(_ pack: FleetPackManifest) {
 		guard prepareTask == nil, pausedPreparation == nil else { return }
 		availablePack = nil
 		fleetPackJob = nil
-		let request = FleetPreparation(selection: pack.selection, jobID: nil, afterExpiry: true)
+		guard let selection = BetaAvailability.packSelection(pack.selection) else {
+			downloadError = "The previous archive expired and its scope is no longer available. Choose a new download scope. Your saved fleet is still available."
+			return
+		}
+		fleetPackSelection = selection
+		let request = FleetPreparation(selection: selection, jobID: nil, afterExpiry: true)
 		if active { beginPreparing(request) } else { pausedPreparation = request; isPreparingFleetPack = true }
 	}
 

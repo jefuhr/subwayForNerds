@@ -13,7 +13,6 @@ struct NerdsAccount: Decodable {
 }
 private struct AccountConfiguration: Decodable { let enabled: Bool; let googleClientID: String?; let googleServerClientID: String? }
 private struct AccountResponse: Decodable { let account: NerdsAccount; let token: String? }
-struct AccountSettingsRevision: Codable { let revision: Int; let settings: PortableSettings? }
 private struct LoginChallenge: Decodable { let id: String; let nonce: String }
 private struct EmptyResponse: Decodable {}
 private struct AccountFailure: LocalizedError {
@@ -110,6 +109,9 @@ final class AccountModel {
 		if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
 		if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
 		for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+		return try await requestResponse(request)
+	}
+	private func requestResponse<T: Decodable>(_ request: URLRequest) async throws -> T {
 		let (data, response) = try await session.data(for: request)
 		guard let response = response as? HTTPURLResponse else { throw SettingsError.message("Account service unavailable.") }
 		guard (200...299).contains(response.statusCode) else {
@@ -207,20 +209,18 @@ final class AccountModel {
 		syncing = true; defer { syncing = false }; let requestGeneration = generation
 		do {
 			status = "Syncing…"; error = nil
-			let remote: AccountSettingsRevision = try await request("account/settings")
+			let remote: AccountSettingsRevision = try await requestResponse(NativeAccountSettings.readRequest(baseURL: baseURL, token: token))
 			guard requestGeneration == generation, !Task.isCancelled else { return }
 			if let message = app.settingsError { throw SettingsError.message(message) }
 			let local = app.portableSettings
 			let baseline = app.settingsSync?.userID == account.id ? app.settingsSync?.baseline : nil
 			if baseline == nil, let settings = remote.settings, BetaAvailability.settings(settings) != local { first = remote; status = "Choose settings to start syncing"; return }
-			let merged: SettingsMerge
-			if let baseline, let settings = remote.settings { merged = try SettingsMerge.merge(base: BetaAvailability.settings(baseline), local: local, remote: BetaAvailability.settings(settings)) }
-			else { merged = try SettingsMerge.merge(base: local, local: local, remote: local) }
+			let merged = try NativeAccountSettings.merge(base: baseline, local: local, remote: remote.settings)
 			if !merged.conflicts.isEmpty { conflictBase = baseline; conflictRemote = remote; conflicts = merged.conflicts; status = "Choose which changes to keep"; return }
-			let outgoing = remote.settings.map { BetaAvailability.forAccount(merged.settings, preserving: $0) } ?? merged.settings
+			let outgoing = NativeAccountSettings.outgoing(merged.settings, remote: remote.settings)
 			let accepted: AccountSettingsRevision
 			if outgoing == remote.settings { accepted = remote }
-			else { accepted = try await request("account/settings", method: "PUT", body: JSONEncoder().encode(outgoing), headers: ["If-Match": "\"\(remote.revision)\""]) }
+			else { accepted = try await requestResponse(NativeAccountSettings.writeRequest(baseURL: baseURL, token: token, settings: outgoing, revision: remote.revision)) }
 			guard requestGeneration == generation, !Task.isCancelled, let settings = accepted.settings else { return }
 			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: BetaAvailability.settings(settings))
 			try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: account.id, baseline: settings, revision: accepted.revision))

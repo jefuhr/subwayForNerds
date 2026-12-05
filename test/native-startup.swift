@@ -56,6 +56,48 @@ final class StalledAPI: URLProtocol, @unchecked Sendable {
 	override func stopLoading() {}
 }
 
+/// A local URLProtocol account fixture records the actual revision-guarded PUT
+/// without credentials, a live account, or any connection to production.
+final class ReviewAccountFixture: URLProtocol, @unchecked Sendable {
+	static let base = URL(string: "http://account-review.fixture/api/v1/")!
+	private static let lock = NSLock()
+	nonisolated(unsafe) private static var stored = AccountSettingsRevision(revision: 7, settings: nil)
+	nonisolated(unsafe) private static var writes = 0
+	static func seed(_ value: PortableSettings) { lock.withLock { stored = AccountSettingsRevision(revision: 7, settings: value); writes = 0 } }
+	static func snapshot() -> (AccountSettingsRevision, Int) { lock.withLock { (stored, writes) } }
+	override class func canInit(with request: URLRequest) -> Bool { request.url?.host == base.host }
+	override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+	override func startLoading() {
+		do {
+			guard let url = request.url, url.path == "/api/v1/account/settings" else { throw URLError(.badURL) }
+			let revision: AccountSettingsRevision
+			if request.httpMethod == "PUT" {
+				var data = request.httpBody ?? Data()
+				if data.isEmpty, let stream = request.httpBodyStream {
+					stream.open(); defer { stream.close() }
+					var buffer = [UInt8](repeating: 0, count: 4096)
+					while stream.hasBytesAvailable {
+						let count = stream.read(&buffer, maxLength: buffer.count)
+						guard count > 0 else { break }; data.append(contentsOf: buffer.prefix(count))
+					}
+				}
+				let outgoing = try JSONDecoder().decode(PortableSettings.self, from: data).validated()
+				revision = try Self.lock.withLock {
+					guard request.value(forHTTPHeaderField: "If-Match") == "\"\(Self.stored.revision)\"" else { throw URLError(.badServerResponse) }
+					Self.writes += 1
+					Self.stored = AccountSettingsRevision(revision: Self.stored.revision + 1, settings: outgoing)
+					return Self.stored
+				}
+			} else { revision = Self.snapshot().0 }
+			let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+			client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+			client?.urlProtocol(self, didLoad: try JSONEncoder().encode(revision))
+			client?.urlProtocolDidFinishLoading(self)
+		} catch { client?.urlProtocol(self, didFailWithError: error) }
+	}
+	override func stopLoading() {}
+}
+
 @main
 struct NativeStartupTests {
 	enum Failure: Error { case expectation(String) }
@@ -71,6 +113,7 @@ struct NativeStartupTests {
 		defer { try? FileManager.default.removeItem(at: directory) }
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		try await betaAvailabilityRegressions(directory: directory.appendingPathComponent("beta-availability"))
+		try await accountImportReviewRegression(directory: directory.appendingPathComponent("review-account-import"))
 		try transferFilterRegressions(directory: directory.appendingPathComponent("transfer-filters"))
 		try await transferBoardingRegressions(directory: directory.appendingPathComponent("transfer-boarding"))
 		let stations = [
@@ -227,6 +270,62 @@ struct NativeStartupTests {
 		try await selectionRegressions(directory: directory.appendingPathComponent("selection"), stations: stations)
 		try await combinedRegressions(directory: directory.appendingPathComponent("combined"))
 		try await offlineRegressions(directory: directory.appendingPathComponent("offline"))
+	}
+
+	@MainActor static func accountImportReviewRegression(directory: URL) async throws {
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		var web = PortableSettings()
+		web.stations["602"] = StationPreference(direction: "SOUTH", routes: ["NJT-HBLR"], view: .family)
+		web.widgets.stations["602"] = StationPreference(routes: ["NJT-NLR"])
+		web.transfers.stations["602"] = TransferStationPreference(routes: ["NJT-RIVER", "4"])
+		ReviewAccountFixture.seed(web)
+		var stored = DeviceSettings(settings: web, lastStation: "602")
+		stored.sync = SettingsSyncState(userID: "fixture-account", baseline: web, revision: 7)
+		try DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json")).save(stored)
+		let app = AppModel(stateDirectory: directory)
+		let config = URLSessionConfiguration.ephemeral
+		config.protocolClasses = [ReviewAccountFixture.self]
+		let session = URLSession(configuration: config)
+		defer { session.invalidateAndCancel() }
+		func sync() async throws {
+			let request = NativeAccountSettings.readRequest(baseURL: ReviewAccountFixture.base, token: nil)
+			let (data, _) = try await session.data(for: request)
+			let remote = try JSONDecoder().decode(AccountSettingsRevision.self, from: data)
+			let local = app.portableSettings
+			let merged = try NativeAccountSettings.merge(base: app.settingsSync?.baseline, local: local, remote: remote.settings)
+			try expect(merged.conflicts.isEmpty, "Import must have a conflict-free account merge")
+			let outgoing = NativeAccountSettings.outgoing(merged.settings, remote: remote.settings)
+			let put = try NativeAccountSettings.writeRequest(baseURL: ReviewAccountFixture.base, token: nil, settings: outgoing, revision: remote.revision)
+			let (acceptedData, _) = try await session.data(for: put)
+			let accepted = try JSONDecoder().decode(AccountSettingsRevision.self, from: acceptedData)
+			let settings = try expectValue(accepted.settings, "Local account fixture must retain the PUT")
+			let rebase = try SettingsMerge.merge(base: local, local: app.portableSettings, remote: BetaAvailability.settings(settings))
+			try app.acceptSettings(rebase.settings, sync: SettingsSyncState(userID: "fixture-account", baseline: settings, revision: accepted.revision))
+		}
+		// Import a replacement containing no override at all, then sync it.
+		var imported = PortableSettings()
+		imported.theme = "nyc-ferry"
+		let fileURL = directory.appendingPathComponent("replacement.nerds")
+		try NerdsSettingsFile(settings: imported, lastStation: "602").data().write(to: fileURL)
+		app.previewSettingsFile(fileURL)
+		try app.importSettings(try expectValue(app.pendingSettingsImport, "Replacement preview"))
+		try expect(app.portableSettings.stations["602"] == nil && app.portableSettings.widgets.stations["602"] == nil && app.portableSettings.transfers.stations["602"] == nil, "Import removes all visible overrides")
+		try await sync()
+		var remote = try expectValue(ReviewAccountFixture.snapshot().0.settings, "Local account payload")
+		try expect(remote.stations["602"]?.routes == ["NJT-HBLR"] && remote.widgets.stations["602"]?.routes == ["NJT-NLR"] && remote.transfers.stations["602"]?.routes == ["NJT-RIVER"], "Revision-guarded PUT preserves all hidden-only rows and removes only the visible route")
+		// Then replace those same rows with unrelated allowed routes.
+		imported.stations["602"] = StationPreference(routes: ["1"])
+		imported.widgets.stations["602"] = StationPreference(routes: ["2"])
+		imported.transfers.stations["602"] = TransferStationPreference(routes: ["3"])
+		try NerdsSettingsFile(settings: imported, lastStation: "602").data().write(to: fileURL)
+		app.previewSettingsFile(fileURL)
+		try app.importSettings(try expectValue(app.pendingSettingsImport, "Second replacement preview"))
+		try await sync()
+		remote = try expectValue(ReviewAccountFixture.snapshot().0.settings, "Second local account payload")
+		try expect(Set(remote.stations["602"]?.routes ?? []) == ["NJT-HBLR", "1"] && Set(remote.widgets.stations["602"]?.routes ?? []) == ["NJT-NLR", "2"] && Set(remote.transfers.stations["602"]?.routes ?? []) == ["NJT-RIVER", "3"], "Replacement routes merge with preserved web-only routes")
+		try expect(ReviewAccountFixture.snapshot().1 == 2 && app.settingsSync?.revision == 9, "Both revision-guarded writes completed")
+		try expect(app.portableSettings.stations["602"]?.routes == ["1"] && app.portableSettings.widgets.stations["602"]?.routes == ["2"] && app.portableSettings.transfers.stations["602"]?.routes == ["3"], "Hidden routes do not reappear in native settings")
+		print("PASS: actual .nerds import followed by local account GET/If-Match PUT preserves hidden board, widget and transfer memberships; second replacement preserves both sets")
 	}
 
 	@MainActor static func betaAvailabilityRegressions(directory: URL) async throws {

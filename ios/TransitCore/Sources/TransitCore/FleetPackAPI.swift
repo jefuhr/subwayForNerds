@@ -24,7 +24,7 @@ public actor FleetPackAPI {
 	}
 
 	public func prepare(selection: FleetPackSelection) async throws -> FleetPackJob {
-		guard selection.isValid else { throw FleetPackAPIError.invalidSelection }
+		guard selection.isValid, let selection = BetaAvailability.packSelection(selection) else { throw FleetPackAPIError.invalidSelection }
 		return try await request(jobID: nil, selection: selection)
 	}
 

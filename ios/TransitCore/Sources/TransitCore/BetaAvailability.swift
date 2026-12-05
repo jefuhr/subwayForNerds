@@ -70,6 +70,14 @@ public enum BetaAvailability {
 				if let prior = projected[id], var current = visible[id] {
 					current.routes = restoreMembership(current.routes, value.routes, prior.routes); output[id] = current
 				} else if projected[id] == nil { output[id] = value }
+				else {
+					// An import or a native reset may remove the entire visible
+					// override. Retain only the web-only route membership, with
+					// its original direction/view, rather than deleting it.
+					var hidden = value
+					hidden.routes = value.routes.filter { !allows($0) }
+					if !hidden.routes.isEmpty { output[id] = hidden }
+				}
 			}
 			return output
 		}
@@ -79,6 +87,11 @@ public enum BetaAvailability {
 			if let prior = projectedWeb.transfers.stations[id], var current = native.transfers.stations[id] {
 				current.routes = restoreMembership(current.routes, value.routes, prior.routes); result.transfers.stations[id] = current
 			} else if projectedWeb.transfers.stations[id] == nil { result.transfers.stations[id] = value }
+			else {
+				var hidden = value
+				hidden.routes = value.routes.filter { !allows($0) }
+				if !hidden.routes.isEmpty { result.transfers.stations[id] = hidden }
+			}
 		}
 		return result
 	}
@@ -98,17 +111,36 @@ public enum BetaAvailability {
 	private static func position(_ value: VehiclePosition) -> Bool {
 		allows(value.id) && allows(value.provider) && allows(value.route) && allows(value.stopId)
 	}
-	private static func changes(_ value: [TripChange]?) -> [TripChange]? {
-		value?.filter { change in
-			change.affectedStops.allSatisfy { allows($0) } && change.evidence.allSatisfy { allows($0.source) }
+	private static func changes(_ value: [TripChange]?, removedStops: Set<String> = [], indexMap: [Int: Int]? = nil, unknownIndexSpace: Bool = false) -> [TripChange]? {
+		value?.compactMap { change in
+			guard change.affectedStops.allSatisfy({ allows($0) && !removedStops.contains($0) }),
+				change.evidence.allSatisfy({ allows($0.source) }),
+				!mentionsNJT(change.label), change.description.map({ !mentionsNJT($0) }) != false else { return nil }
+			var projected = change
+			if let indexMap {
+				let indices = change.stopIndices.compactMap { indexMap[$0] }
+				guard indices.count == change.stopIndices.count else { return nil }
+				projected.stopIndices = indices
+			} else if unknownIndexSpace, !change.stopIndices.isEmpty {
+				// Board summaries have full-trip indices, not indices into
+				// their truncated onward list. Do not invent a new mapping.
+				return nil
+			}
+			return projected
 		}
+	}
+	private static func zoneAllowed(_ value: SlowZone, removedStops: Set<String>) -> Bool {
+		allows(value.from) && allows(value.to) && !removedStops.contains(value.from) && !removedStops.contains(value.to)
 	}
 	public static func departure(_ value: Departure) -> Departure? {
 		guard allows(value.key), allows(value.tripKey), allows(value.feed), allows(value.route), allows(value.stopId), allows(value.partId) else { return nil }
 		var result = value
 		result.onward = value.onward.filter { allows($0.stationId) && allows($0.stopId) }
-		result.alerts = value.alerts.filter { allows($0) }
-		result.changes = changes(value.changes)
+		let excluded = value.onward.filter { !allows($0.stationId) || !allows($0.stopId) }
+		let removed = Set(excluded.flatMap { [$0.stationId, $0.stopId] })
+		result.alerts = value.alerts.filter { allows($0) && !mentionsNJT($0) }
+		result.changes = changes(value.changes, removedStops: removed, unknownIndexSpace: !excluded.isEmpty)
+		if let zone = value.slowZone, !zoneAllowed(zone, removedStops: removed) { result.slowZone = nil }
 		if let vehicle = value.vehiclePosition, !position(vehicle) { result.vehiclePosition = nil }
 		return result
 	}
@@ -124,21 +156,29 @@ public enum BetaAvailability {
 		}
 	}
 	public static func alert(_ value: ServiceAlert) -> ServiceAlert? {
+		// An alert's rider-facing prose is one indivisible notice. The
+		// wire contract has no separately attributed text per selector,
+		// so trimming a mixed notice's selectors does not make it safe.
 		guard allows(value.id),
-			value.routes.isEmpty || value.routes.contains(where: { allows($0) }),
-			value.stops.isEmpty || value.stops.contains(where: { allows($0) }),
-			value.selectors.isEmpty || value.selectors.contains(where: selector),
-			value.affectedSelectors?.isEmpty != false || value.affectedSelectors?.contains(where: selector) == true else { return nil }
-		var result = value
-		result.routes = value.routes.filter { allows($0) }; result.stops = value.stops.filter { allows($0) }
-		result.selectors = value.selectors.filter(selector); result.affectedSelectors = value.affectedSelectors?.filter(selector)
-		if containsHidden(value.raw) || result.routes != value.routes || result.stops != value.stops || result.selectors != value.selectors || result.affectedSelectors != value.affectedSelectors { result.raw = nil }
-		return result
+			value.routes.allSatisfy({ allows($0) }), value.stops.allSatisfy({ allows($0) }),
+			value.selectors.allSatisfy(selector), value.affectedSelectors?.allSatisfy(selector) != false,
+			!containsHidden(value.raw), !mentionsNJT(value.title), !mentionsNJT(value.description) else { return nil }
+		return value
+	}
+	private static func mentionsNJT(_ text: String) -> Bool {
+		text.range(of: #"\b(?:NJ\s+Transit|New\s+Jersey\s+Transit|NJT)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
 	}
 	public static func board(_ value: Board) -> Board? {
 		guard let station = station(value.station) else { return nil }
 		var result = value; result.station = station
-		result.departures = value.departures.compactMap(departure)
+		let suppressed = value.alerts.filter { alert($0) == nil }
+		let suppressedReferences = Set(suppressed.flatMap { [$0.id, $0.title] })
+		result.departures = value.departures.compactMap(departure).map { original in
+			var row = original
+			row.alerts = row.alerts.filter { !suppressedReferences.contains($0) }
+			row.changes = row.changes?.filter { $0.alertIds.allSatisfy { !suppressedReferences.contains($0) } }
+			return row
+		}
 		result.sources = value.sources.filter { allows($0.id) }
 		result.alerts = value.alerts.compactMap(alert)
 		result.njt = nil; result.vehiclePositions = value.vehiclePositions?.filter(position)
@@ -148,12 +188,30 @@ public enum BetaAvailability {
 		let train = value.train
 		guard allows(train.key), allows(train.feed), allows(train.route), allows(train.tripId) else { return nil }
 		var result = value
-		result.train.stops = train.stops.filter { allows($0.id) && allows($0.stationId) }.map { var stop = $0; stop.changes = changes(stop.changes); return stop }
-		result.train.alerts = train.alerts.filter { allows($0) }
-		result.train.changes = changes(train.changes)
-		if let position = train.position, !allows(position.stopId) { result.train.position = nil }
-		if let vehicle = train.vehiclePosition, !position(vehicle) { result.train.vehiclePosition = nil }
-		if let pattern = train.scheduledPattern { result.train.scheduledPattern?.stops = pattern.stops.filter { allows($0) } }
+		var indexMap: [Int: Int] = [:]
+		var removedStops = Set<String>()
+		for (index, stop) in train.stops.enumerated() {
+			if allows(stop.id), allows(stop.stationId) { indexMap[index] = indexMap.count }
+			else { removedStops.insert(stop.id); if let id = stop.stationId { removedStops.insert(id) } }
+		}
+		let mapping = indexMap.count == train.stops.count ? nil : indexMap
+		result.train.stops = train.stops.enumerated().compactMap { index, original in
+			guard indexMap[index] != nil else { return nil }
+			var stop = original
+			stop.changes = changes(stop.changes, removedStops: removedStops, indexMap: mapping)
+			return stop
+		}
+		result.train.alerts = train.alerts.filter { allows($0) && !mentionsNJT($0) }
+		result.train.changes = changes(train.changes, removedStops: removedStops, indexMap: mapping)
+		result.train.slowZones = train.slowZones?.compactMap { zone in
+			guard zoneAllowed(zone.zone, removedStops: removedStops) else { return nil }
+			guard let mapping else { return zone }
+			guard let end = mapping[zone.toIndex] else { return nil }
+			var projected = zone; projected.toIndex = end; return projected
+		}
+		if let position = train.position, !allows(position.stopId) || position.stopId.map(removedStops.contains) == true { result.train.position = nil }
+		if let vehicle = train.vehiclePosition, !position(vehicle) || vehicle.stopId.map(removedStops.contains) == true { result.train.vehiclePosition = nil }
+		if let pattern = train.scheduledPattern { result.train.scheduledPattern?.stops = pattern.stops.filter { allows($0) && !removedStops.contains($0) } }
 		if result.train.stops != train.stops || containsHidden(value.raw) { result.raw = nil }
 		if let source = value.source, !allows(source.state.id) || containsHidden(source.header) { result.source = nil }
 		return result
@@ -181,24 +239,73 @@ public enum BetaAvailability {
 		result.sources = value.sources.filter { allows($0.id) }
 		return result
 	}
-	private static func observation(_ value: FleetObservation) -> FleetObservation? {
+	private static func fleetLabelAllowed(_ value: String) -> Bool {
+		allows(value) && !mentionsNJT(value)
+	}
+	/// A missing array is "all"; an explicit selection that loses every
+	/// value must be reselected rather than silently broadening its scope.
+	public static func packSelection(_ value: FleetPackSelection) -> FleetPackSelection? {
+		var result = value
+		result.equipment = value.equipment.filter(fleetLabelAllowed)
+		result.yards = value.yards.filter(fleetLabelAllowed)
+		guard value.equipment.isEmpty || !result.equipment.isEmpty,
+			value.yards.isEmpty || !result.yards.isEmpty else { return nil }
+		return result
+	}
+	public static func packScopeDescription(_ value: FleetPackSelection) -> String {
+		let equipment = value.equipment.filter(fleetLabelAllowed)
+		let yards = value.yards.filter(fleetLabelAllowed)
+		let types = value.equipment.isEmpty ? "All car types" : equipment.isEmpty ? "Unavailable car types" : equipment.joined(separator: ", ")
+		let homeYards = value.yards.isEmpty ? "All estimated home yards" : yards.isEmpty ? "Unavailable home yards" : yards.map { $0 == "unknown" ? "Unknown home yard" : $0 }.joined(separator: ", ")
+		return "\(types) · \(homeYards) · \(value.historyDays) days of history"
+	}
+	private static func observation(_ value: FleetObservation, excludedIDs: Set<String>) -> FleetObservation? {
 		guard allows(value.route), allows(value.tripKey) else { return nil }
 		var result = value
 		if let next = value.next, !allows(next.stationId) { result.next = nil }
+		result.cars = value.cars.filter { allows($0) && !excludedIDs.contains($0) }
+		guard value.cars.isEmpty || !result.cars.isEmpty else { return nil }
+		if !fleetLabelAllowed(value.consistId) { result.consistId = "" }
 		return result
 	}
-	private static func car(_ value: FleetCar) -> FleetCar {
-		var result = value; result.last = value.last.flatMap(observation); return result
+	private static func carAllowed(_ value: FleetCar) -> Bool {
+		fleetLabelAllowed(value.id) && fleetLabelAllowed(value.equipment) && fleetLabelAllowed(value.category) && fleetLabelAllowed(value.number)
+	}
+	private static func excludedCarIDs(_ cars: [FleetCar]) -> Set<String> {
+		Set(cars.filter { !carAllowed($0) }.map(\.id))
+	}
+	private static func car(_ value: FleetCar, excludedIDs: Set<String>) -> FleetCar? {
+		guard carAllowed(value) else { return nil }
+		var result = value
+		result.last = value.last.flatMap { observation($0, excludedIDs: excludedIDs) }
+		result.facts = value.facts?.filter { fleetLabelAllowed($0.key) && fleetLabelAllowed($0.value) }
+		result.aliases = value.aliases.filter(fleetLabelAllowed)
+		if let fixedSet = value.fixedSet, !fleetLabelAllowed(fixedSet) { result.fixedSet = nil }
+		if let yard = value.yard, !fleetLabelAllowed(yard.name) { result.yard = nil }
+		if let yard = value.estimatedYard, !fleetLabelAllowed(yard.name) { result.estimatedYard = nil }
+		return result
 	}
 	public static func fleet(_ value: FleetPage) -> FleetPage {
 		var result = value
-		result.rows = value.rows.map { var row = $0; row.cars = row.cars.map(car); return row }
+		let excludedIDs = excludedCarIDs(value.rows.flatMap(\.cars))
+		result.rows = value.rows.compactMap { original in
+			guard allows(original.id), fleetLabelAllowed(original.kind) else { return nil }
+			var row = original; row.cars = original.cars.compactMap { car($0, excludedIDs: excludedIDs) }
+			guard !row.cars.isEmpty else { return nil }
+			if row.cars.count != original.cars.count { row.reporting = row.cars.contains { $0.reporting == true } }
+			return row
+		}
 		result.facets.route = value.facets.route.filter { allows($0) }
-		result.facets.equipment = value.facets.equipment.filter { allows($0) }
-		result.facets.yard = value.facets.yard.filter { allows($0) }
+		result.facets.equipment = value.facets.equipment.filter(fleetLabelAllowed)
+		result.facets.yard = value.facets.yard.filter(fleetLabelAllowed)
+		result.coverage = value.coverage.filter { fleetLabelAllowed($0.category) }
 		return result
 	}
 	public static func fleet(_ value: FleetDetail) -> FleetDetail {
-		var result = value; result.cars = value.cars.map(car); result.history = value.history.compactMap(observation); return result
+		let excludedIDs = excludedCarIDs(value.cars)
+		var result = value
+		result.cars = value.cars.compactMap { car($0, excludedIDs: excludedIDs) }
+		result.history = value.history.compactMap { observation($0, excludedIDs: excludedIDs) }
+		return result
 	}
 }

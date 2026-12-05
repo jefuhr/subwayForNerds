@@ -11,17 +11,30 @@ import TransitCore
 		defer { fixture.remove() }
 		let directory = fixture.directory.appendingPathComponent("beta-installed")
 		var lines = fixture.lines
+		let selection = FleetPackSelection(equipment: ["R1", "NJT-LRV"], yards: ["unknown", "NJT-Yard"])
+		lines[0][5] = ["equipment": selection.equipment, "yards": selection.yards, "historyDays": selection.historyDays] as [String: Any]
+		let car2 = try #require(lines[2][2] as? String)
+		lines[2][2] = car2.replacingOccurrences(of: "\"R10\"", with: "\"NJT-LRV\"")
 		let hidden = FleetObservation(timestamp: 998, location: "", route: "NJT-HBLR", tripKey: "njt-trip", consistId: "observed:pair", cars: ["car:1"])
 		let hiddenJSON = String(decoding: try JSONEncoder().encode(hidden), as: UTF8.self)
 		lines.insert(["event", "event:2", 998, hiddenJSON, ["car:1"]], at: lines.count - 1)
 		var allowed = try JSONSerialization.jsonObject(with: Data(fixture.eventJSON.utf8)) as! [String: Any]
 		allowed["next"] = ["stationId": "njt-lr-30829", "name": "Hidden"]
 		lines[5][3] = String(decoding: try JSONSerialization.data(withJSONObject: allowed), as: UTF8.self)
-		lines[lines.count - 1] = ["end", ["cars": 2, "consists": 1, "events": 2, "assertions": 1, "eventCars": 3, "matchedCars": 1, "linkedCars": 1]]
+		lines[lines.count - 1] = ["end", ["cars": 2, "consists": 1, "events": 2, "assertions": 1, "eventCars": 3, "matchedCars": 2, "linkedCars": 0]]
 		let (file, original) = try fixture.archive(lines: lines)
-		var pack = original; pack.counts.events = 2; pack.counts.eventCars = 3
+		var pack = original; pack.counts.events = 2; pack.counts.eventCars = 3; pack.counts.matchedCars = 2; pack.counts.linkedCars = 0; pack.selection = selection
 		let store = try OfflineFleetStore(directory: directory)
 		try await store.install(file: file, pack: pack)
+		#expect(await store.manifest()?.pack == pack)
+		let sqlite = try #require(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first { $0.pathExtension == "sqlite" })
+		let originalDatabase = try Data(contentsOf: sqlite)
+		let rawPage = try await store.page(query: [:])
+		#expect(rawPage.rows.flatMap(\.cars).contains { $0.equipment == "NJT-LRV" })
+		let visiblePage = BetaAvailability.fleet(rawPage)
+		#expect(visiblePage.rows.flatMap(\.cars).map(\.id) == ["car:1"])
+		#expect(visiblePage.facets.equipment == ["R1"])
+		#expect(await store.manifest()?.pack?.selection.scopeDescription == "R1 · Unknown home yard · 7 days of history")
 		#expect(await store.manifest()?.pack == pack)
 		let raw = try await store.detail(id: "car:1")
 		#expect(raw.history.count == 2)
@@ -30,6 +43,8 @@ import TransitCore
 		#expect(display.history.first?.next == nil)
 		let reopened = try OfflineFleetStore(directory: directory)
 		#expect(try await reopened.detail(id: "car:1") == raw)
+		#expect(await reopened.manifest()?.pack == pack)
+		#expect(try Data(contentsOf: sqlite) == originalDatabase)
 	}
 
 	@Test func selectivePackBuildsExistingQuerySchemaAndSurvivesRelaunch() async throws {

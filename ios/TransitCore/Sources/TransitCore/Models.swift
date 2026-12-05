@@ -789,9 +789,7 @@ public struct FleetPackSelection: Codable, Sendable, Equatable {
 		}
 	}
 	public var scopeDescription: String {
-		let types = equipment.isEmpty ? "All car types" : equipment.joined(separator: ", ")
-		let homeYards = yards.isEmpty ? "All estimated home yards" : yards.map { $0 == "unknown" ? "Unknown home yard" : $0 }.joined(separator: ", ")
-		return "\(types) · \(homeYards) · \(historyDays) days of history"
+		BetaAvailability.packScopeDescription(self)
 	}
 }
 

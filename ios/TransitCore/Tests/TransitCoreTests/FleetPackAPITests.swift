@@ -3,6 +3,21 @@ import Testing
 import TransitCore
 
 @Suite(.serialized) struct FleetPackAPITests {
+	@Test func expiryReprepareNeverPostsExcludedEquipmentOrYards() async throws {
+		let recorder = PackRequestRecorder()
+		PackAPIProtocol.handler = { request in
+			recorder.append(request)
+			return (202, Data(#"{"jobId":"fresh","state":"preparing"}"#.utf8))
+		}
+		let old = FleetPackSelection(equipment: ["R211A", "NJT-LRV"], yards: ["207 St", "NJT-Yard"], historyDays: 30)
+		_ = try await makeAPI().prepare(selection: old)
+		let submitted = try JSONDecoder().decode(FleetPackSelection.self, from: #require(recorder.requests.first?.httpBody))
+		#expect(submitted == FleetPackSelection(equipment: ["R211A"], yards: ["207 St"], historyDays: 30))
+		let hiddenOnly = FleetPackSelection(equipment: ["NJT-LRV"], yards: ["207 St"])
+		await #expect(throws: FleetPackAPIError.invalidSelection) { try await makeAPI().prepare(selection: hiddenOnly) }
+		#expect(recorder.requests.count == 1, "An unsupported explicit scope must not silently become all equipment")
+	}
+
 	@Test func defaultsAreAllCarsAndSevenDays() throws {
 		let selection = FleetPackSelection()
 		let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(selection)) as? [String: Any]

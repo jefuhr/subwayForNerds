@@ -3,6 +3,91 @@ import Testing
 @testable import TransitCore
 
 struct BetaAvailabilityTests {
+	@Test func removedOrReplacedFilterRowsPreserveAccountOnlyMembership() throws {
+		var web = PortableSettings()
+		web.stations["602"] = StationPreference(direction: "SOUTH", routes: ["NJT-HBLR"], view: .family)
+		web.widgets.stations["602"] = StationPreference(direction: "NORTH", routes: ["NJT-NLR"], view: .corridor)
+		web.transfers.stations["602"] = TransferStationPreference(direction: "SOUTH", routes: ["NJT-RIVER", "4"])
+		web.stations["603"] = StationPreference(routes: ["4"])
+		let base = BetaAvailability.settings(web)
+		#expect(base.stations["602"]?.routes == [] && base.widgets.stations["602"]?.routes == [])
+		var imported = PortableSettings()
+		imported.theme = "nyc-ferry"
+		let file = try NerdsSettingsFile.decode(NerdsSettingsFile(settings: imported, lastStation: "602").data())
+		let merged = try SettingsMerge.merge(base: base, local: BetaAvailability.settings(file.settings), remote: base)
+		#expect(merged.conflicts.isEmpty)
+		let outgoing = BetaAvailability.forAccount(merged.settings, preserving: web)
+		#expect(outgoing.stations["602"] == web.stations["602"])
+		#expect(outgoing.widgets.stations["602"] == web.widgets.stations["602"])
+		#expect(outgoing.transfers.stations["602"] == TransferStationPreference(direction: "SOUTH", routes: ["NJT-RIVER"]))
+		#expect(outgoing.stations["603"] == nil)
+		imported.stations["602"] = StationPreference(routes: ["1"])
+		imported.widgets.stations["602"] = StationPreference(routes: ["2"])
+		imported.transfers.stations["602"] = TransferStationPreference(routes: ["3"])
+		let replaced = BetaAvailability.forAccount(imported, preserving: web)
+		#expect(Set(replaced.stations["602"]!.routes) == ["NJT-HBLR", "1"])
+		#expect(Set(replaced.widgets.stations["602"]!.routes) == ["NJT-NLR", "2"])
+		#expect(Set(replaced.transfers.stations["602"]!.routes) == ["NJT-RIVER", "3"])
+	}
+
+	@Test func fleetRowsAndDetailsExcludeUnsupportedCarsAndYards() throws {
+		let excluded = FleetCar(id: "njt:car", number: "1", equipment: "NJT-LRV", category: "passenger", lifecycle: "Active")
+		let excludedEquipment = FleetCar(id: "legacy:car", number: "2", equipment: "NJT-LRV", category: "passenger", lifecycle: "Active")
+		let movement = FleetObservation(timestamp: 1, location: "Allowed", route: "1", tripKey: "allowed", consistId: "mixed", cars: ["nyct:car", "legacy:car", "njt:car"])
+		let permitted = FleetCar(id: "nyct:car", number: "3", equipment: "R211A", category: "passenger", lifecycle: "Active", facts: ["equipment": "NJT-LRV", "manufacturer": "Allowed"], yard: YardEvidence(url: "", date: "", note: "", name: "NJT-Yard"), last: movement, estimatedYard: YardEvidence(url: "", date: "", note: "", name: "207 St"))
+		let page = FleetPage(rows: [.init(id: "mixed", kind: "consist", cars: [excluded, excludedEquipment, permitted], reporting: true), .init(id: "empty", kind: "car", cars: [excludedEquipment], reporting: false)], total: 2, page: 1, pages: 1, generatedAt: 1, facets: .init(equipment: ["R211A", "NJT-LRV"], yard: ["207 St", "NJT-Yard"]))
+		let projected = BetaAvailability.fleet(page)
+		#expect(projected.rows.map(\.id) == ["mixed"])
+		#expect(projected.rows.first?.cars.map(\.id) == ["nyct:car"])
+		#expect(projected.rows.first?.cars.first?.yard == nil)
+		#expect(projected.rows.first?.cars.first?.estimatedYard?.name == "207 St")
+		#expect(projected.rows.first?.cars.first?.facts == ["manufacturer": "Allowed"])
+		#expect(projected.rows.first?.cars.first?.last?.cars == ["nyct:car"])
+		#expect(projected.facets.equipment == ["R211A"] && projected.facets.yard == ["207 St"])
+		#expect(projected.total == page.total && projected.pages == page.pages)
+		let detail = BetaAvailability.fleet(FleetDetail(cars: [excluded, excludedEquipment, permitted], history: [movement], generatedAt: 1))
+		#expect(detail.cars.map(\.id) == ["nyct:car"] && detail.cars.first?.yard == nil)
+		#expect(detail.history.first?.cars == ["nyct:car"])
+	}
+
+	@Test func installedPackScopeDoesNotDisplayUnsupportedLabels() {
+		let mixed = FleetPackSelection(equipment: ["R211A", "NJT-LRV"], yards: ["207 St", "NJT-Yard"], historyDays: 30)
+		#expect(mixed.scopeDescription == "R211A · 207 St · 30 days of history")
+		let hidden = FleetPackSelection(equipment: ["NJT-LRV"], yards: ["NJT-Yard"])
+		#expect(!hidden.scopeDescription.contains("NJT") && !hidden.scopeDescription.contains("All"))
+		#expect(mixed.equipment == ["R211A", "NJT-LRV"] && mixed.yards == ["207 St", "NJT-Yard"])
+	}
+
+	@Test func removedStopsDropAnnotationsAndSurvivorsUseProjectedIndices() throws {
+		let stops = [
+			StopPrediction(id: "602", name: "602", stationId: "602"),
+			StopPrediction(id: "legacy-platform", name: "Excluded", stationId: "njt-lr-30829"),
+			StopPrediction(id: "603", name: "603", stationId: "603"),
+			StopPrediction(id: "604", name: "604", stationId: "604")]
+		func zone(_ from: String, _ to: String, _ end: Int) -> TrainSlowZone {
+			TrainSlowZone(zone: SlowZone(from: from, to: to, segment: "\(from) → \(to)", kind: "slow", since: "", through: "", extraSeconds: 10, baselineSeconds: 60, slowDays: 1), toIndex: end)
+		}
+		let removed = TripChange(id: "removed", kind: "track", classification: "unknown", label: "Excluded", stopIndices: [1], affectedStops: ["legacy-platform"])
+		let surviving = TripChange(id: "survives", kind: "track", classification: "unknown", label: "Allowed", stopIndices: [2, 3], affectedStops: ["603", "604"])
+		let mixed = TripChange(id: "mixed", kind: "track", classification: "unknown", label: "Mixed", stopIndices: [0, 1])
+		var input = OfflineFixtures.detail("allowed", stops: stops)
+		input.train.changes = [removed, surviving, mixed]
+		input.train.stops[2].changes = [removed, surviving]
+		input.train.slowZones = [zone("602", "legacy-platform", 1), zone("legacy-platform", "603", 2), zone("603", "604", 3)]
+		input.train.position = TrainPosition(stopId: "legacy-platform", name: "Excluded")
+		let live = try #require(BetaAvailability.detail(input))
+		#expect(live.train.stops.map(\.id) == ["602", "603", "604"])
+		#expect(live.train.slowZones?.map(\.toIndex) == [2])
+		#expect(live.train.slowZones?.first?.zone.to == "604")
+		#expect(live.train.changes?.map(\.id) == ["survives"])
+		#expect(live.train.changes?.first?.stopIndices == [1, 2])
+		#expect(live.train.stops[1].changes?.map(\.stopIndices) == [[1, 2]])
+		#expect(live.train.position == nil)
+		let cached = CachedTrip(tripKey: input.train.key, endpoint: OfflineFixtures.endpoint, detail: input, savedAt: 1, accessedAt: 1)
+		#expect(BetaAvailability.trip(cached)?.detail == live)
+		#expect(BetaAvailability.detail(live) == live)
+	}
+
 	@Test func mixedSettingsAndAccountRoundTrip() throws {
 		let nj = "njt-lr-30829", path = "path-hoboken", mta = "602", future = "future-nj"
 		let zero = "combined:00000000-0000-0000-0000-000000000001"
@@ -103,11 +188,11 @@ struct BetaAvailabilityTests {
 		let fakeStop = OnwardStop(stationId: "njt-lr-30829", stopId: "njt-lr-30829", name: "Hidden", time: 123)
 		let allowedStop = OnwardStop(stationId: "path-hob", stopId: "path-hob", name: "Hoboken PATH", time: 123)
 		let row = OfflineFixtures.departure("allowed", onward: [fakeStop, allowedStop])
-		let alert = ServiceAlert(id: "mixed", title: "Notice", description: "Notice", routes: ["NJT-HBLR", "1"], stops: ["njt-lr-30829", "602"], selectors: [AlertSelector(route: "NJT-HBLR"), AlertSelector(route: "1")], raw: .object(["stop": .string("njt-lr-30829")]))
-		var board = OfflineFixtures.board(departures: [row]); board.alerts = [alert]
+		let alert = ServiceAlert(id: "mixed", title: "Take NJ Transit", description: "NJ Transit is accepting tickets", routes: ["NJT-HBLR", "1"], stops: ["njt-lr-30829", "602"], selectors: [AlertSelector(route: "NJT-HBLR"), AlertSelector(route: "1")], raw: .object(["stop": .string("njt-lr-30829")]))
+		let safe = ServiceAlert(id: "safe", title: "Subway notice", description: "Local service", routes: ["1"], stops: ["602"])
+		var board = OfflineFixtures.board(departures: [row]); board.alerts = [alert, safe]
 		let result = try #require(BetaAvailability.board(board))
 		#expect(result.departures.first?.onward == [allowedStop])
-		#expect(result.alerts.first?.routes == ["1"] && result.alerts.first?.stops == ["602"])
-		#expect(result.alerts.first?.selectors == [AlertSelector(route: "1")] && result.alerts.first?.raw == nil)
+		#expect(result.alerts == [safe])
 	}
 }

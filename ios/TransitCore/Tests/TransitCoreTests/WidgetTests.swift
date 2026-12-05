@@ -86,7 +86,10 @@ struct WidgetTests {
 			for index in (0..<8).reversed() {
 				group.addTask {
 					let store = WidgetSharedStore(directory: directory)
-					try store.saveBoard(Board(station: boardStation, generatedAt: Double(index + 1)))
+					let timestamp = Double(index + 1)
+					try store.saveBoard(Board(station: boardStation, generatedAt: timestamp,
+						sources: [SourceState(id: "test", timestamp: timestamp)],
+						departures: [OfflineFixtures.departure("trip-\(index)", feed: "test", timestamp: timestamp)]))
 					try store.saveSelection(stationID: String(index), location: WidgetCoordinate(latitude: 40, longitude: -74, timestamp: Double(index + 1)))
 				}
 			}
@@ -94,6 +97,8 @@ struct WidgetTests {
 		}
 		let store = WidgetSharedStore(directory: directory)
 		#expect(store.board(stationID: "a")?.generatedAt == 8)
+		#expect(store.board(stationID: "a")?.sources.first?.timestamp == 8)
+		#expect(store.board(stationID: "a")?.departures.first?.tripKey == "trip-7")
 		#expect(store.selection()?.stationID == "7")
 		#expect(store.selection()?.location?.timestamp == 8)
 	}

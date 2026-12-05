@@ -10,14 +10,22 @@ import XCTest
 		screenshot("Download running before leaving the app", app: app)
 		XCUIDevice.shared.press(.home)
 		XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.wait(for: .runningBackgroundSuspended, timeout: 5))
-		// Longer than the archive takes, so it can only finish while the app is away.
+		// Give the transfer time to finish while away. The UI can prove
+		// saved state on return, not the exact instant of background completion.
 		Thread.sleep(forTimeInterval: 20)
 		app.activate()
-		let open = app.buttons["openSavedFleet"]
-		XCTAssertTrue(open.waitForExistence(timeout: 8), "The download did not finish while the app was in the background")
+		let saved = app.staticTexts["savedFleetScope"]
+		if !saved.waitForExistence(timeout: 8) { app.swipeDown() }
+		XCTAssertTrue(saved.waitForExistence(timeout: 2), "The manifest was not saved after returning from the background")
 		XCTAssertFalse(app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch.exists)
 		XCTAssertFalse(app.descendants(matching: .any)["fleetDownloadPaused"].firstMatch.exists)
+		let open = app.buttons["openSavedFleet"]
+		reveal(open, in: app)
+		XCTAssertTrue(open.exists && open.isHittable, "Saved fleet must be reachable below the saved manifest")
 		screenshot("Saved fleet after returning", app: app)
+		open.tap()
+		XCTAssertTrue(app.descendants(matching: .any)["fleetBrowser"].firstMatch.waitForExistence(timeout: 10))
+		XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Saved scope:")).firstMatch.waitForExistence(timeout: 10))
 	}
 
 	func testPreparingSurvivesLeavingTheApp() {

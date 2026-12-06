@@ -86,6 +86,7 @@ import XCTest
 		tab("Settings", in: app).tap()
 		let prepare = app.buttons["checkFleetDownload"]
 		reveal(prepare, in: app)
+		XCTAssertFalse(app.staticTexts["savedFleetScope"].exists, "The fresh test must begin without a saved manifest")
 		prepare.tap()
 		let download = waitForPreparedPack(in: app)
 		reveal(download, in: app)
@@ -101,9 +102,7 @@ import XCTest
 		reveal(resume, in: app)
 		resume.tap()
 		XCTAssertTrue(app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch.waitForExistence(timeout: 10))
-		XCTAssertTrue(app.buttons["openSavedFleet"].waitForExistence(timeout: 90), "Resume did not finish the download")
-		XCTAssertFalse(paused.exists)
-		screenshot("Saved fleet after Resume", app: app)
+		requireSavedFleetAndBrowse(in: app, historyDays: 7, timeout: 90)
 	}
 
 	/// `SFN_TEST_FLEET_DOWNLOAD=expire` points the download at an archive the server never issued, so

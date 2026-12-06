@@ -39,6 +39,7 @@ import XCTest
 		let prepare = app.buttons["checkFleetDownload"]
 		scrollTo(prepare, in: app)
 		keepClearOfTabBar(prepare, in: app)
+		XCTAssertFalse(app.staticTexts["savedFleetScope"].exists, "The fresh test must begin without a saved manifest")
 		prepare.tap()
 		let preparing = app.descendants(matching: .any)["preparingFleetPack"].firstMatch
 		let appeared = preparing.waitForExistence(timeout: 10)
@@ -57,7 +58,7 @@ import XCTest
 		XCTAssertEqual(downloading.label, "Downloading fleet pack")
 		waitForValue(of: downloading, matching: #"^about \d{1,3} percent\. Step 1 of 5 · Downloading the fleet pack · .+ of .+$"#)
 		screenshot("Fleet pack download progress", app: app)
-		XCTAssertTrue(app.buttons["openSavedFleet"].waitForExistence(timeout: 60))
+		requireSavedFleetAndBrowse(in: app, historyDays: 30, timeout: 60)
 	}
 
 	private func launch() -> XCUIApplication {

@@ -14,25 +14,14 @@ import XCTest
 		// saved state on return, not the exact instant of background completion.
 		Thread.sleep(forTimeInterval: 20)
 		app.activate()
-		let saved = app.staticTexts["savedFleetScope"]
-		if !saved.waitForExistence(timeout: 8) { app.swipeDown() }
-		XCTAssertTrue(saved.waitForExistence(timeout: 2), "The manifest was not saved after returning from the background")
-		XCTAssertFalse(app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch.exists)
-		XCTAssertFalse(app.descendants(matching: .any)["fleetDownloadPaused"].firstMatch.exists)
-		let open = app.buttons["openSavedFleet"]
-		reveal(open, in: app)
-		XCTAssertTrue(open.exists && open.isHittable, "Saved fleet must be reachable below the saved manifest")
-		screenshot("Saved fleet after returning", app: app)
-		open.tap()
-		XCTAssertTrue(app.descendants(matching: .any)["fleetBrowser"].firstMatch.waitForExistence(timeout: 10))
-		XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Saved scope:")).firstMatch.waitForExistence(timeout: 10))
+		requireSavedFleetAndBrowse(in: app, historyDays: 7, timeout: 10)
 	}
 
 	func testPreparingSurvivesLeavingTheApp() {
 		let app = launch()
 		tab("Settings", in: app).tap()
 		let prepare = app.buttons["checkFleetDownload"]
-		reveal(prepare, in: app)
+		requireFleetSettingsControl("checkFleetDownload", in: app)
 		prepare.tap()
 		let preparing = app.descendants(matching: .any)["preparingFleetPack"].firstMatch
 		XCTAssertTrue(preparing.waitForExistence(timeout: 10))
@@ -54,15 +43,16 @@ import XCTest
 		app.launch()
 		XCTAssertTrue(tab("Settings", in: app).waitForExistence(timeout: 10))
 		tab("Settings", in: app).tap()
-		reveal(app.buttons["fleetPackScope"], in: app)
+		XCTAssertTrue(recoverFleetTransferSection(in: app, until: Date().addingTimeInterval(90)), fleetSettingsLocation(in: app))
 		let open = app.buttons["openSavedFleet"], resume = app.buttons["resumeFleetDownload"]
 		let progress = app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch
 		// Without a visible bar or Resume, the session finished the transfer before the row was read.
 		let unseen = "finished before the row was visible"
 		var path = unseen
 		let deadline = Date().addingTimeInterval(90)
-		while Date() < deadline, !open.exists {
-			if resume.exists && resume.isHittable {
+		while Date() < deadline, !open.exists, !app.staticTexts["savedFleetScope"].exists {
+			if resume.exists {
+				requireFleetSettingsControl("resumeFleetDownload", in: app, timeout: max(0, deadline.timeIntervalSinceNow))
 				path = "resumed"
 				screenshot("Paused download offers Resume after relaunch", app: app)
 				resume.tap()
@@ -70,12 +60,13 @@ import XCTest
 				if path == unseen { path = "reattached"; screenshot("Download reattached after relaunch", app: app) }
 				_ = open.waitForExistence(timeout: 2)
 			} else if !open.waitForExistence(timeout: 1) {
-				app.swipeUp()
+				XCTAssertTrue(recoverFleetTransferSection(in: app, until: deadline), fleetSettingsLocation(in: app))
 			}
 		}
-		XCTAssertTrue(open.exists, "The download neither reattached nor offered Resume (\(path))")
+		let saved = app.staticTexts["savedFleetScope"]
+		XCTAssertTrue(open.exists || saved.exists, "The download neither reattached nor offered Resume (\(path)); \(fleetSettingsLocation(in: app))")
 		XCTAssertNil(failureText(in: app))
-		screenshot("Saved fleet after relaunch (\(path))", app: app)
+		requireSavedFleetAndBrowse(in: app, historyDays: 7, timeout: max(0, deadline.timeIntervalSinceNow))
 	}
 
 	/// `SFN_TEST_FLEET_DOWNLOAD=interrupt` stops each new transfer right after it starts, as a force
@@ -85,11 +76,11 @@ import XCTest
 		let app = launch(fleetDownload: "interrupt", session: "foreground")
 		tab("Settings", in: app).tap()
 		let prepare = app.buttons["checkFleetDownload"]
-		reveal(prepare, in: app)
+		requireFleetSettingsControl("checkFleetDownload", in: app)
 		XCTAssertFalse(app.staticTexts["savedFleetScope"].exists, "The fresh test must begin without a saved manifest")
 		prepare.tap()
 		let download = waitForPreparedPack(in: app)
-		reveal(download, in: app)
+		requireFleetSettingsControl("downloadFleet", in: app)
 		download.tap()
 		let paused = app.descendants(matching: .any)["fleetDownloadPaused"].firstMatch
 		XCTAssertTrue(paused.waitForExistence(timeout: 20), "The interrupted download did not show its paused row")
@@ -99,10 +90,10 @@ import XCTest
 		XCTAssertTrue(app.buttons["cancelFleetDownload"].exists)
 		XCTAssertFalse(app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch.exists)
 		screenshot("Paused download with Resume", app: app)
-		reveal(resume, in: app)
+		requireFleetSettingsControl("resumeFleetDownload", in: app)
 		resume.tap()
 		XCTAssertTrue(app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch.waitForExistence(timeout: 10))
-		requireSavedFleetAndBrowse(in: app, historyDays: 7, timeout: 90)
+		requireSavedFleetAndBrowse(in: app, historyDays: 7, timeout: 90, recovery: .above)
 	}
 
 	/// `SFN_TEST_FLEET_DOWNLOAD=expire` points the download at an archive the server never issued, so
@@ -111,10 +102,10 @@ import XCTest
 		let app = launch(fleetDownload: "expire", session: "foreground")
 		tab("Settings", in: app).tap()
 		let prepare = app.buttons["checkFleetDownload"]
-		reveal(prepare, in: app)
+		requireFleetSettingsControl("checkFleetDownload", in: app)
 		prepare.tap()
 		let download = waitForPreparedPack(in: app)
-		reveal(download, in: app)
+		requireFleetSettingsControl("downloadFleet", in: app)
 		download.tap()
 		let notice = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "The previous archive expired")).firstMatch
 		XCTAssertTrue(notice.waitForExistence(timeout: 60), "The expired archive was not prepared again")
@@ -129,11 +120,11 @@ import XCTest
 	private func startDownload(in app: XCUIApplication) {
 		tab("Settings", in: app).tap()
 		let prepare = app.buttons["checkFleetDownload"]
-		reveal(prepare, in: app)
+		requireFleetSettingsControl("checkFleetDownload", in: app)
 		XCTAssertFalse(app.buttons["openSavedFleet"].exists)
 		prepare.tap()
 		let download = waitForPreparedPack(in: app)
-		reveal(download, in: app)
+		requireFleetSettingsControl("downloadFleet", in: app)
 		download.tap()
 		let progress = app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch
 		XCTAssertTrue(progress.waitForExistence(timeout: 10))
@@ -173,12 +164,6 @@ import XCTest
 		let download = app.buttons["downloadFleet"]
 		if !download.waitForExistence(timeout: 5) { screenshot("Download button missing after preparing", app: app) }
 		return download
-	}
-	private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-		for _ in 0..<20 {
-			if element.exists && element.isHittable { return }
-			app.swipeUp()
-		}
 	}
 	private func screenshot(_ name: String, app: XCUIApplication) {
 		let attachment = XCTAttachment(screenshot: app.screenshot())

@@ -11,6 +11,27 @@ class BetaStorageTest {
 	private val path = Station("path-hoboken", "Hoboken", "NJ", listOf("PATH"), 0.0, 0.0)
 	private val excluded = path.copy(id = hidden, routes = listOf("NJT-HBLR"))
 	private fun trip(key: String, feed: String = "a") = TripDetail(Train(key, feed, key, "A", "Station", "NORTH", 100.0))
+	@Test fun oldCachedAllowedTrainDropsUnsafePatternAndLegacyStopReferences() = runTest {
+		val root = Files.createTempDirectory("beta-pattern-cache").toFile()
+		try {
+			val old = AndroidTransitCache(root, "https://example.test/", clock = { 100.0 }, betaAvailability = false)
+			val raw = trip("allowed").let { original ->
+				original.copy(train = original.train.copy(
+					stops = listOf(StopPrediction("a", "A"), StopPrediction("legacy", "N.J.T. stop"), StopPrediction("b", "B")),
+					scheduledPattern = ScheduledPattern("shape", "B for NJ Transit", listOf("a", "legacy", "b"), "PATH"),
+					changes = listOf(TripChange("track", "track", "changed", "Track", stopIndices = listOf(2)))))
+			}
+			old.saveTrip(raw, true)
+			val beta = AndroidTransitCache(root, "https://example.test/", clock = { 100.0 }, betaAvailability = true)
+			val visible = beta.tripSnapshot("allowed")!!
+			assertTrue(visible.manual)
+			val detail = visible.detail!!
+			assertEquals(listOf("a", "b"), detail.train.stops.map { it.id })
+			assertNull(detail.train.scheduledPattern)
+			assertEquals(listOf(1), detail.train.changes!!.single().stopIndices)
+			assertEquals(visible.detail, AndroidTransitCache(root, "https://example.test/", betaAvailability = false).tripSnapshot("allowed")!!.detail)
+		} finally { root.deleteRecursively() }
+	}
 	@Test fun upgradePrunesOnlyRestrictedRecordsBeforeWidgetOrAppRead() = runTest {
 		val root = Files.createTempDirectory("beta-storage").toFile()
 		try {

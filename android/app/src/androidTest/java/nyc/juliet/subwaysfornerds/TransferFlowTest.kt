@@ -1,6 +1,6 @@
 package nyc.juliet.subwaysfornerds
 
-import android.content.pm.ActivityInfo
+import android.util.Log
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -21,6 +21,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import nyc.juliet.subwaysfornerds.core.NerdsCodec
 import nyc.juliet.subwaysfornerds.core.Settings
@@ -141,17 +144,43 @@ class TransferFlowTest {
 		openConnections()
 		transfersNode("openTransferStationBoard").performClick()
 		compose.waitUntilAtLeastOneExists(hasTestTag("selectedStation") and hasText("6 Av / 14 St", substring = true), 5_000)
-		compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-		compose.waitForIdle()
-		compose.onRoot().saveScreenshot("transfer-station-board-landscape")
-		device.pressBack()
-		compose.waitUntilAtLeastOneExists(hasTestTag("transfersScreen"), 10_000)
-		compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
-		compose.waitForIdle()
-		compose.waitUntilAtLeastOneExists(hasTestTag("transfersScreen"), 10_000)
-		compose.onRoot().saveScreenshot("transfer-after-rotation")
-		device.pressBack()
-		compose.waitUntilAtLeastOneExists(hasTestTag("boardingStation") and hasText("Boarding at 14 St-Union Sq"), 10_000)
-		compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+		// Rotation replaces the Compose root. The grouped run stalled after the OS
+		// completed landscape and the correct two panes were already visible, before
+		// the first Compose screenshot returned. Do not wait for global Compose
+		// idleness/capture a retiring root; poll the actual visible window with bounds.
+		try {
+			rotateAndAwait(landscape = true, marker = "Accessibility")
+			awaitVisible("6 Av / 14 St")
+			rotationScreenshot("transfer-station-board-landscape")
+			device.pressBack()
+			awaitVisible("Open station board")
+			rotateAndAwait(landscape = false, marker = "Open station board")
+			rotationScreenshot("transfer-after-rotation")
+			device.pressBack()
+			awaitVisible("Boarding at 14 St-Union Sq")
+		} finally {
+			device.unfreezeRotation()
+		}
+	}
+
+	private fun awaitVisible(text: String) {
+		assertTrue("Expected visible text after navigation: $text", device.wait(Until.hasObject(By.text(text)), 10_000))
+		Log.i("TransferRotation", "visible: $text")
+	}
+
+	private fun rotateAndAwait(landscape: Boolean, marker: String) {
+		Log.i("TransferRotation", "request landscape=$landscape")
+		if (landscape) device.setOrientationLeft() else device.setOrientationNatural()
+		val deadline = android.os.SystemClock.elapsedRealtime() + 10_000
+		while ((device.displayWidth > device.displayHeight) != landscape && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(50)
+		assertEquals("Actual display orientation", landscape, device.displayWidth > device.displayHeight)
+		awaitVisible(marker)
+	}
+
+	private fun rotationScreenshot(name: String) {
+		val directory = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+		val file = File(directory, "$name.png")
+		assertTrue("Could not capture visible window: $name", device.takeScreenshot(file))
+		Log.i("SubwaysScreenshots", file.absolutePath)
 	}
 }

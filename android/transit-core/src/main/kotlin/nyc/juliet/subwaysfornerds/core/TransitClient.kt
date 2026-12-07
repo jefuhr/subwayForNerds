@@ -110,8 +110,24 @@ class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient 
 	suspend fun trip(key: String, progress: TransferProgressHandler? = null): TripDetail = get(listOf("trips"), mapOf("key" to key), TripDetail.serializer(), progress).let { if (betaAvailability) BetaAvailability.detail(it) ?: throw TransitException.NotFound() else it }
 	suspend fun transfers(key: String, stopID: String, sequence: Int? = null, progress: TransferProgressHandler? = null): TransferResult = get(listOf("trips", "transfers"), mapOf("key" to key, "stopId" to stopID) + (sequence?.let { mapOf("sequence" to it.toString()) } ?: emptyMap()), TransferResult.serializer(), progress).let { if (betaAvailability) BetaAvailability.transfers(it) else it }
 	suspend fun context(stationID: String, progress: TransferProgressHandler? = null): StationContext = get(listOf("stations", stationID, "context"), decoder = StationContext.serializer(), progress = progress).let { if (betaAvailability) BetaAvailability.context(it) else it }
-	suspend fun fleet(query: Map<String, String> = emptyMap(), progress: TransferProgressHandler? = null): FleetPage = get(listOf("fleet"), query, FleetPage.serializer(), progress).let { if (betaAvailability) BetaAvailability.fleet(it) else it }
-	suspend fun fleetDetail(kind: String, id: String, progress: TransferProgressHandler? = null): FleetDetail = get(listOf("fleet", kind, id), decoder = FleetDetail.serializer(), progress = progress).let { if (betaAvailability) BetaAvailability.fleet(it) else it }
+	// Inventory classifications belong to this endpoint/client, not a single query or
+	// HTTP validator. Preserve negative evidence across pages, filters and cache clears.
+	// Unclassified movement context remains; contradictory later rows cannot resurrect
+	// an identity explicitly identified as excluded in this session.
+	private val excludedFleetIDs = mutableSetOf<String>()
+	private fun fleetInventory(cars: List<FleetCar>): Set<String> = synchronized(lock) {
+		excludedFleetIDs += BetaAvailability.excludedCarIDs(cars)
+		excludedFleetIDs.toSet()
+	}
+	suspend fun fleet(query: Map<String, String> = emptyMap(), progress: TransferProgressHandler? = null): FleetPage =
+		get(listOf("fleet"), query, FleetPage.serializer(), progress).let { page ->
+			if (betaAvailability) BetaAvailability.fleet(page, fleetInventory(page.rows.flatMap { it.cars })) else page
+		}
+	suspend fun fleetDetail(kind: String, id: String, progress: TransferProgressHandler? = null): FleetDetail {
+		if (betaAvailability && synchronized(lock) { id in excludedFleetIDs }) throw TransitException.NotFound()
+		val detail = get(listOf("fleet", kind, id), decoder = FleetDetail.serializer(), progress = progress)
+		return if (betaAvailability) BetaAvailability.fleet(detail, fleetInventory(detail.cars)) else detail
+	}
 	/** Live train placement on the installed track map; the version path segment selects the reviewed topology. */
 	suspend fun trackMapSnapshot(mapVersion: String, progress: TransferProgressHandler? = null): TrackMapSnapshot = get(listOf("track-map", mapVersion, "snapshot"), decoder = TrackMapSnapshot.serializer(), progress = progress)
 	suspend fun offlineManifest(): FleetOfflineManifest = get(listOf("fleet", "offline", "manifest"), decoder = FleetOfflineManifest.serializer())

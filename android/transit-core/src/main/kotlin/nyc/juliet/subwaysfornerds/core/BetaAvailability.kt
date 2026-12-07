@@ -1,13 +1,20 @@
 package nyc.juliet.subwaysfornerds.core
 
+import java.text.Normalizer
 import kotlinx.serialization.json.*
 
 /** Public beta presentation policy. The wire and portable codecs remain lossless. */
 object BetaAvailability {
 	private val hiddenID = Regex("^njt(?:$|[-_:|])", RegexOption.IGNORE_CASE)
 	fun allows(id: String?): Boolean = id == null || !hiddenID.containsMatchIn(id)
-	private val mentionsNjt = Regex("(?<![a-z0-9])(?:N[.\\s]*J[.\\s_-]*Transit|New[\\s._-]+Jersey[\\s._-]+Transit|NJT)(?![a-z0-9])", RegexOption.IGNORE_CASE)
-	fun labelAllowed(value: String?): Boolean = allows(value) && (value == null || !mentionsNjt.containsMatchIn(value))
+	// Normalize compatibility punctuation and width; recognize Unicode spacing and format
+	// separators. Require operator token boundaries so unrelated words and geography survive.
+	private val mentionsNjt = Regex("(?<![\\p{L}\\p{N}])(?:N[\\p{Z}\\s\\p{Cf}.\\p{Pd}_]*J[\\p{Z}\\s\\p{Cf}.\\p{Pd}_]*T(?:ransit)?|New[\\p{Z}\\s\\p{Cf}.\\p{Pd}_]+Jersey[\\p{Z}\\s\\p{Cf}.\\p{Pd}_]+Transit)(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+	fun labelAllowed(value: String?): Boolean {
+		if (value == null) return true
+		val normalized = Normalizer.normalize(value, Normalizer.Form.NFKC)
+		return allows(normalized) && !mentionsNjt.containsMatchIn(normalized)
+	}
 	fun station(value: Station): Station? {
 		if (!allows(value.id) || !labelAllowed(value.name) || value.routes.isNotEmpty() && value.routes.none(::allows)) return null
 		return value.copy(routes = value.routes.filter(::allows), municipality = value.municipality?.takeIf(::labelAllowed), parts = value.parts.mapNotNull { part ->
@@ -41,16 +48,17 @@ object BetaAvailability {
 			?: catalog.firstOrNull()?.id ?: "602"
 	}
 
-	private fun containsHidden(value: JsonElement?, prose: Boolean = false): Boolean {
-		fun hidden(text: String) = if (prose) !labelAllowed(text) else !allows(text)
+	private fun containsHidden(value: JsonElement?, prose: Boolean = false, removed: Set<String> = emptySet()): Boolean {
+		fun hidden(text: String) = text in removed || (if (prose) !labelAllowed(text) else !allows(text))
 		return when (value) {
-			is JsonObject -> value.any { (key, member) -> hidden(key) || containsHidden(member, prose) }
-			is JsonArray -> value.any { containsHidden(it, prose) }
+			is JsonObject -> value.any { (key, member) -> hidden(key) || containsHidden(member, prose, removed) }
+			is JsonArray -> value.any { containsHidden(it, prose, removed) }
 			is JsonPrimitive -> value.isString && hidden(value.content)
 			else -> false
 		}
 	}
-	private fun position(value: VehiclePosition) = listOf(value.id, value.provider, value.route, value.stopId, value.stopName).all(::labelAllowed)
+	private fun position(value: VehiclePosition, removed: Set<String> = emptySet()) =
+		value.stopId !in removed && !containsHidden(TransitJson.encodeToJsonElement(VehiclePosition.serializer(), value), prose = true)
 	private fun source(value: SourceState): SourceState? = value.takeIf { labelAllowed(it.id) }?.let {
 		if (labelAllowed(it.error)) it else it.copy(error = "Feed unavailable")
 	}
@@ -67,49 +75,92 @@ object BetaAvailability {
 			if (remapped.size != change.stopIndices.size || unknownIndexSpace && remapped.isNotEmpty()) null else change.copy(stopIndices = remapped)
 		}
 	private fun zoneAllowed(zone: SlowZoneEstimate, removed: Set<String>) =
-		allows(zone.from) && allows(zone.to) && zone.from !in removed && zone.to !in removed
-	fun departure(value: Departure): Departure? {
-		if (!listOf(value.key, value.tripKey, value.feed, value.route, value.stopId, value.partId, value.location, value.area, value.destination).all(::labelAllowed)) return null
-		val (retained, excluded) = value.onward.partition { allows(it.stationId) && allows(it.stopId) && labelAllowed(it.name) }
-		val removed = excluded.flatMap { listOf(it.stationId, it.stopId) }.toSet()
-		return value.copy(onward = retained, alerts = value.alerts.filter(::labelAllowed),
+		listOf(zone.from, zone.to, zone.segment, zone.kind, zone.since, zone.through).all(::labelAllowed) && zone.from !in removed && zone.to !in removed
+	private fun onwardAllowed(stop: OnwardStop) = labelAllowed(stop.stationId) && labelAllowed(stop.stopId) && labelAllowed(stop.name)
+	private fun removedOnward(rows: List<Departure>): Set<String> = rows.flatMap { row ->
+		row.onward.filterNot(::onwardAllowed).flatMap { listOf(it.stationId, it.stopId) }
+	}.toSet()
+	fun departure(value: Departure): Departure? = departure(value, emptySet())
+	private fun departure(value: Departure, knownRemoved: Set<String>): Departure? {
+		if (!listOf(value.key, value.tripKey, value.feed, value.route, value.stopId, value.partId, value.location, value.area, value.destination, value.direction).all(::labelAllowed)) return null
+		if (value.stopId in knownRemoved || value.partId in knownRemoved) return null
+		val (retained, excluded) = value.onward.partition { onwardAllowed(it) && it.stationId !in knownRemoved && it.stopId !in knownRemoved }
+		val removed = knownRemoved + excluded.flatMap { listOf(it.stationId, it.stopId) }
+		return value.copy(onward = retained, stopsAway = value.stopsAway.takeIf { excluded.isEmpty() },
+			pattern = value.pattern.takeIf(::labelAllowed).orEmpty(), patternSource = value.patternSource.takeIf(::labelAllowed).orEmpty(),
+			scheduledTrack = value.scheduledTrack?.takeIf(::labelAllowed), actualTrack = value.actualTrack?.takeIf(::labelAllowed),
+			relationship = value.relationship?.takeIf(::labelAllowed), basis = value.basis?.takeIf(::labelAllowed), alerts = value.alerts.filter(::labelAllowed),
 			changes = changes(value.changes, removed, unknownIndexSpace = excluded.isNotEmpty()),
-			slowZone = value.slowZone?.takeIf { zoneAllowed(it, removed) }, vehiclePosition = value.vehiclePosition?.takeIf(::position), consist = consist(value.consist))
+			slowZone = value.slowZone?.takeIf { zoneAllowed(it, removed) }, vehiclePosition = value.vehiclePosition?.takeIf { position(it, removed) }, consist = consist(value.consist))
 	}
-	fun alert(value: ServiceAlert): ServiceAlert? = value.takeUnless {
-		containsHidden(TransitJson.encodeToJsonElement(ServiceAlert.serializer(), it), prose = true)
+	fun alert(value: ServiceAlert): ServiceAlert? = alert(value, emptySet())
+	private fun alert(value: ServiceAlert, removed: Set<String>): ServiceAlert? = value.takeUnless {
+		containsHidden(TransitJson.encodeToJsonElement(ServiceAlert.serializer(), it), prose = true) ||
+			it.stops.any { stop -> stop in removed } ||
+			(it.selectors + it.affectedSelectors.orEmpty()).any { selector -> selector.stop in removed } ||
+			containsHidden(it.raw, prose = true, removed = removed)
 	}
 	fun board(value: Board): Board? {
 		val station = station(value.station) ?: return null
-		val alerts = value.alerts.mapNotNull(::alert)
+		val removed = removedOnward(value.departures)
+		val alerts = value.alerts.mapNotNull { alert(it, removed) }
 		val suppressed = (value.alerts - alerts.toSet()).flatMap { listOf(it.id, it.title) }.toSet()
-		return value.copy(station = station, alerts = alerts, departures = value.departures.mapNotNull(::departure).map { row ->
+		return value.copy(station = station, alerts = alerts, departures = value.departures.mapNotNull { departure(it, removed) }.map { row ->
 			row.copy(alerts = row.alerts.filter { it !in suppressed }, changes = row.changes?.filter { change -> change.alertIds.none { it in suppressed } })
-		}, sources = value.sources.mapNotNull(::source), njt = null, vehiclePositions = value.vehiclePositions?.filter(::position))
+		}, sources = value.sources.mapNotNull(::source), njt = null, vehiclePositions = value.vehiclePositions?.filter { position(it, removed) })
 	}
+	/** One index map for every snapshot-relative annotation. GTFS stop sequences are wire
+	 * identities, not indexes: retain them unchanged for transfer requests. */
 	fun detail(value: TripDetail): TripDetail? {
 		val train = value.train
-		if (!listOf(train.key, train.feed, train.route, train.tripId, train.destination).all(::labelAllowed)) return null
-		val retained = train.stops.withIndex().filter { allows(it.value.id) && allows(it.value.stationId) && labelAllowed(it.value.name) }
-		val indices = retained.mapIndexed { index, original -> original.index to index }.toMap().takeIf { it.size != train.stops.size }
-		val removed = train.stops.filter { !allows(it.id) || !allows(it.stationId) || !labelAllowed(it.name) }.flatMap { listOfNotNull(it.id, it.stationId) }.toSet()
-		val stops = retained.map { (_, stop) -> stop.copy(changes = changes(stop.changes, removed, indices)) }
-		val zones = train.slowZones?.mapNotNull { zone ->
-			if (!zoneAllowed(zone, removed)) null
-			else if (indices == null) zone else indices[zone.toIndex]?.let { zone.copy(toIndex = it) }
+		if (!listOf(train.key, train.feed, train.route, train.tripId, train.destination, train.direction).all(::labelAllowed)) return null
+		val retained = train.stops.withIndex().filter { labelAllowed(it.value.id) && labelAllowed(it.value.stationId) && labelAllowed(it.value.name) }
+		val indices = retained.mapIndexed { index, original -> original.index to index }.toMap()
+		val removedIndices = train.stops.indices.filterNot { it in indices }.toSet()
+		val removed = removedIndices.flatMap { index -> train.stops[index].let { listOfNotNull(it.id, it.stationId) } }.toSet()
+		val stops = retained.map { (_, stop) ->
+			stop.copy(changes = changes(stop.changes, removed, indices),
+				scheduledTrack = stop.scheduledTrack?.takeIf(::labelAllowed), actualTrack = stop.actualTrack?.takeIf(::labelAllowed),
+				relationship = stop.relationship?.takeIf(::labelAllowed))
 		}
-		return value.copy(train = train.copy(stops = stops, alerts = train.alerts.filter(::labelAllowed),
+		val zones = train.slowZones?.mapNotNull { zone ->
+			val end = indices[zone.toIndex] ?: return@mapNotNull null
+			if (!zoneAllowed(zone, removed)) return@mapNotNull null
+			val endStop = train.stops[zone.toIndex]
+			if (zone.to != endStop.id && zone.to != endStop.stationId) return@mapNotNull null
+			val from = (zone.toIndex - 1 downTo 0).firstOrNull { i ->
+				zone.from == train.stops[i].id || zone.from == train.stops[i].stationId
+			}
+			// A current zone can begin before the snapshot. Otherwise do not imply a
+			// segment between two surviving stops when its original span was redacted.
+			if (from == null && zone.current != true || removedIndices.any { it in (from ?: 0)..zone.toIndex }) return@mapNotNull null
+			zone.copy(toIndex = end)
+		}
+		val projected = train.copy(stops = stops, alerts = train.alerts.filter(::labelAllowed),
 			changes = changes(train.changes, removed, indices), slowZones = zones,
-			position = train.position?.takeIf { allows(it.stopId) && labelAllowed(it.name) && it.stopId !in removed },
-			vehiclePosition = train.vehiclePosition?.takeIf { position(it) && it.stopId !in removed },
-			consist = consist(train.consist), scheduledPattern = train.scheduledPattern?.let { pattern -> pattern.copy(stops = pattern.stops.filter { allows(it) && it !in removed }) }),
-			raw = value.raw?.takeUnless { stops != train.stops || containsHidden(it, prose = true) },
-			source = value.source?.takeIf { !containsHidden(it.header, prose = true) }?.let { original -> source(original.state)?.let { original.copy(state = it) } })
+			position = train.position?.takeIf { it.stopId !in removed && !containsHidden(TransitJson.encodeToJsonElement(TrainPosition.serializer(), it), prose = true) },
+			vehiclePosition = train.vehiclePosition?.takeIf { position(it, removed) },
+			consist = consist(train.consist),
+			// The shape identifies the original complete pattern. Removing a stop while
+			// retaining that shape would invent a different pattern.
+			scheduledPattern = train.scheduledPattern?.takeIf { pattern ->
+				pattern.stops.none { it in removed } && !containsHidden(TransitJson.encodeToJsonElement(ScheduledPattern.serializer(), pattern), prose = true)
+			},
+			trainId = train.trainId?.takeIf(::labelAllowed), startTime = train.startTime?.takeIf(::labelAllowed),
+			serviceDate = train.serviceDate?.takeIf(::labelAllowed), relationship = train.relationship?.takeIf(::labelAllowed))
+		// Opaque source data has no reliable index/identity mapping, including legacy stop
+		// aliases without an operator prefix. Drop both raw disclosures on projection.
+		val changed = projected != train
+		return value.copy(train = projected,
+			raw = value.raw?.takeUnless { changed || containsHidden(it, prose = true) },
+			source = value.source?.let { original -> source(original.state)?.let { original.copy(state = it,
+				header = original.header?.takeUnless { changed || containsHidden(it, prose = true) }) } })
 	}
 	fun transfers(value: TransferResult): TransferResult {
 		val station = value.station?.let(::station)
 		val hidden = value.station != null && station == null
-		return value.copy(station = station, connections = if (hidden) emptyList() else value.connections.mapNotNull(::departure),
+		val removed = removedOnward(value.connections)
+		return value.copy(station = station, connections = if (hidden) emptyList() else value.connections.mapNotNull { departure(it, removed) },
 			sources = value.sources.mapNotNull(::source), message = value.message?.takeIf { !hidden && labelAllowed(it) })
 	}
 	fun context(value: StationContext): StationContext {
@@ -138,7 +189,7 @@ object BetaAvailability {
 	private fun evidence(value: Evidence) = listOf(value.url, value.note, value.date).all(::labelAllowed)
 	private fun yard(value: YardEvidence?) = value?.takeIf { listOf(it.name, it.url, it.note, it.date).all(::labelAllowed) }
 	private fun car(value: FleetCar, excluded: Set<String>): FleetCar? {
-		if (!carAllowed(value)) return null
+		if (!carAllowed(value) || value.id in excluded) return null
 		return value.copy(lifecycle = value.lifecycle.takeIf(::labelAllowed) ?: "Unknown", last = value.last?.let { observation(it, excluded) }, facts = value.facts?.filter { (key, text) -> labelAllowed(key) && labelAllowed(text) },
 			aliases = value.aliases.filter(::labelAllowed), fixedSet = value.fixedSet?.takeIf(::labelAllowed),
 			yard = yard(value.yard), estimatedYard = yard(value.estimatedYard), evidence = value.evidence.filter(::evidence), conflicts = value.conflicts?.filter(::labelAllowed))
@@ -147,7 +198,7 @@ object BetaAvailability {
 		val excluded = inventoryExcluded + excludedCarIDs(value.rows.flatMap { it.cars })
 		val rows = value.rows.mapNotNull { row ->
 			val cars = row.cars.mapNotNull { car(it, excluded) }
-			if (!labelAllowed(row.id) || !labelAllowed(row.kind) || cars.isEmpty()) null else row.copy(cars = cars, reporting = if (cars.size == row.cars.size) row.reporting else cars.any { it.reporting == true })
+			if (!labelAllowed(row.id) || row.id in excluded || !labelAllowed(row.kind) || cars.isEmpty()) null else row.copy(cars = cars, reporting = if (cars.size == row.cars.size) row.reporting else cars.any { it.reporting == true })
 		}
 		return value.copy(rows = rows, facets = value.facets.copy(equipment = value.facets.equipment.filter(::labelAllowed), route = value.facets.route.filter(::labelAllowed), yard = value.facets.yard.filter(::labelAllowed)),
 			coverage = value.coverage.filter { labelAllowed(it.category) && labelAllowed(it.note) }, sources = value.sources.filter(::evidence), error = value.error?.takeIf(::labelAllowed))

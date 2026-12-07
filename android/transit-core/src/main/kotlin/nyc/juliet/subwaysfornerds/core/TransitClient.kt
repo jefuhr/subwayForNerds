@@ -92,7 +92,7 @@ internal class HttpTransport(client: OkHttpClient, val origin: HttpUrl) {
 	}
 }
 
-class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient = defaultHttpClient(), private val maxBodyBytes: Long = 8 * 1_048_576L) {
+class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient = defaultHttpClient(), private val maxBodyBytes: Long = 8 * 1_048_576L, private val betaAvailability: Boolean = false) {
 	val baseURL: HttpUrl = apiBase(baseUrl)
 	val baseUrl: String get() = baseURL.toString()
 	private val transport = HttpTransport(client, baseURL)
@@ -105,17 +105,18 @@ class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient 
 	init { require(maxBodyBytes in 1..64 * 1_048_576L) }
 	fun requestURL(components: List<String>, query: Map<String, String> = emptyMap()): HttpUrl = requestURL(baseURL, components, query)
 	fun clearResponseCache() { synchronized(lock) { responses.clear(); generation++ } }
-	suspend fun stations(progress: TransferProgressHandler? = null): List<Station> = get(listOf("stations"), decoder = ListSerializer(Station.serializer()), progress = progress)
-	suspend fun board(stationID: String, progress: TransferProgressHandler? = null): Board = get(listOf("stations", stationID, "board"), decoder = Board.serializer(), progress = progress)
-	suspend fun trip(key: String, progress: TransferProgressHandler? = null): TripDetail = get(listOf("trips"), mapOf("key" to key), TripDetail.serializer(), progress)
-	suspend fun transfers(key: String, stopID: String, sequence: Int? = null, progress: TransferProgressHandler? = null): TransferResult = get(listOf("trips", "transfers"), mapOf("key" to key, "stopId" to stopID) + (sequence?.let { mapOf("sequence" to it.toString()) } ?: emptyMap()), TransferResult.serializer(), progress)
-	suspend fun context(stationID: String, progress: TransferProgressHandler? = null): StationContext = get(listOf("stations", stationID, "context"), decoder = StationContext.serializer(), progress = progress)
-	suspend fun fleet(query: Map<String, String> = emptyMap(), progress: TransferProgressHandler? = null): FleetPage = get(listOf("fleet"), query, FleetPage.serializer(), progress)
-	suspend fun fleetDetail(kind: String, id: String, progress: TransferProgressHandler? = null): FleetDetail = get(listOf("fleet", kind, id), decoder = FleetDetail.serializer(), progress = progress)
+	suspend fun stations(progress: TransferProgressHandler? = null): List<Station> = get(listOf("stations"), decoder = ListSerializer(Station.serializer()), progress = progress).let { if (betaAvailability) BetaAvailability.catalog(it) else it }
+	suspend fun board(stationID: String, progress: TransferProgressHandler? = null): Board = get(listOf("stations", stationID, "board"), decoder = Board.serializer(), progress = progress).let { if (betaAvailability) BetaAvailability.board(it) ?: throw TransitException.NotFound() else it }
+	suspend fun trip(key: String, progress: TransferProgressHandler? = null): TripDetail = get(listOf("trips"), mapOf("key" to key), TripDetail.serializer(), progress).let { if (betaAvailability) BetaAvailability.detail(it) ?: throw TransitException.NotFound() else it }
+	suspend fun transfers(key: String, stopID: String, sequence: Int? = null, progress: TransferProgressHandler? = null): TransferResult = get(listOf("trips", "transfers"), mapOf("key" to key, "stopId" to stopID) + (sequence?.let { mapOf("sequence" to it.toString()) } ?: emptyMap()), TransferResult.serializer(), progress).let { if (betaAvailability) BetaAvailability.transfers(it) else it }
+	suspend fun context(stationID: String, progress: TransferProgressHandler? = null): StationContext = get(listOf("stations", stationID, "context"), decoder = StationContext.serializer(), progress = progress).let { if (betaAvailability) BetaAvailability.context(it) else it }
+	suspend fun fleet(query: Map<String, String> = emptyMap(), progress: TransferProgressHandler? = null): FleetPage = get(listOf("fleet"), query, FleetPage.serializer(), progress).let { if (betaAvailability) BetaAvailability.fleet(it) else it }
+	suspend fun fleetDetail(kind: String, id: String, progress: TransferProgressHandler? = null): FleetDetail = get(listOf("fleet", kind, id), decoder = FleetDetail.serializer(), progress = progress).let { if (betaAvailability) BetaAvailability.fleet(it) else it }
 	/** Live train placement on the installed track map; the version path segment selects the reviewed topology. */
 	suspend fun trackMapSnapshot(mapVersion: String, progress: TransferProgressHandler? = null): TrackMapSnapshot = get(listOf("track-map", mapVersion, "snapshot"), decoder = TrackMapSnapshot.serializer(), progress = progress)
 	suspend fun offlineManifest(): FleetOfflineManifest = get(listOf("fleet", "offline", "manifest"), decoder = FleetOfflineManifest.serializer())
 	private suspend fun <T> get(components: List<String>, query: Map<String, String> = emptyMap(), decoder: DeserializationStrategy<T>, progress: TransferProgressHandler? = null): T {
+		if (betaAvailability && (components + query.values).any { !BetaAvailability.labelAllowed(it) }) throw TransitException.NotFound()
 		val url = requestURL(components, query)
 		val snapshot = synchronized(lock) { val cached = responses[url]; val flight = flights.getOrPut(url) { Flight(acceptedOrder = cached?.order ?: -1) }; flight.count++; Snapshot(cached, ++serial, generation, flight) }
 		val cached = snapshot.cached; val version = snapshot.order; val startedGeneration = snapshot.generation
@@ -146,7 +147,7 @@ class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient 
 	}
 	suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob {
 		if (!selection.isValid) throw IllegalArgumentException("Choose exact car types and yards, with 7 or 30 days of history.")
-		return pack(null, selection)
+		return pack(null, if (betaAvailability) BetaAvailability.packSelection(selection) ?: throw TransitException.NotFound() else selection)
 	}
 	suspend fun fleetPackStatus(jobID: String): FleetPackJob {
 		if (jobID.isEmpty() || jobID.toByteArray().size > 256) throw TransitException.InvalidResponse()

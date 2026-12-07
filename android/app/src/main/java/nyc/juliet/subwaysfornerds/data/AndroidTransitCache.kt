@@ -72,8 +72,8 @@ data class CacheFailure(val operation: String, val identity: String, val message
 @Serializable private data class NavigationDocument(val version: Int = 1, val navigation: LocalNavigation)
 
 /** Device-local endpoint-partitioned snapshots; manual/active protection lives in durable records. */
-class AndroidTransitCache internal constructor(root: File, val apiBase: String, private val clock: () -> Double = { System.currentTimeMillis() / 1000.0 }) {
-	constructor(context: Context, apiBase: String) : this(File(context.applicationContext.noBackupFilesDir, "transit-v1"), apiBase)
+class AndroidTransitCache internal constructor(root: File, val apiBase: String, private val betaAvailability: Boolean = false, private val clock: () -> Double = { System.currentTimeMillis() / 1000.0 }) {
+	constructor(context: Context, apiBase: String) : this(File(context.applicationContext.noBackupFilesDir, "transit-v1"), apiBase, betaAvailability = true)
 	private val endpoint = endpointKey(apiBase)
 	private val storage = AtomicStorage(File(root, hash(endpoint)))
 	private var preferences = OfflineSettings()
@@ -86,9 +86,10 @@ class AndroidTransitCache internal constructor(root: File, val apiBase: String, 
 	suspend fun saveBoard(board: Board, viewedStationID: String?, distanceMeters: Double? = null) { saveBoardMerged(board, viewedStationID, distanceMeters) }
 	/** Returns the untrimmed source-merged board for live presentation. Only the durable copy has quotas. */
 	suspend fun saveBoardMerged(board: Board, viewedStationID: String? = null, distanceMeters: Double? = null): Board = operation("board", board.station.id) {
-		val name = fileName("board", board.station.id)
+		val projected = if (betaAvailability) BetaAvailability.board(board) ?: throw TransitException.NotFound() else board
+		val name = fileName("board", projected.station.id)
 		val existing = record(name)?.board
-		val merged = OfflinePlanner.mergeBoard(board, existing?.board)
+		val merged = OfflinePlanner.mergeBoard(projected, existing?.board)
 		val now = clock()
 		val savedAt = if (merged.predictionsAdvanced) now else existing?.savedAt ?: now
 		val retained = OfflinePlanner.retainedBoard(merged.board, preferences)
@@ -109,7 +110,8 @@ class AndroidTransitCache internal constructor(root: File, val apiBase: String, 
 	suspend fun saveDeparture(departure: Departure, station: Station, manual: Boolean = false) = operation("partial trip", departure.tripKey) {
 		storeTrip(CachedTrip(departure.tripKey, departure = departure, savedAt = 0.0, accessedAt = 0.0, boardingStationID = station.id, boardingStationName = station.name), if (manual) true else null)
 	}
-	private fun storeTrip(candidate: CachedTrip, manual: Boolean?) {
+	private fun storeTrip(raw: CachedTrip, manual: Boolean?) {
+		val candidate = if (betaAvailability) projectTrip(raw) ?: return else raw
 		require(candidate.key.isNotEmpty())
 		val name = fileName("trip", candidate.key)
 		val existing = record(name)?.trip
@@ -174,17 +176,31 @@ class AndroidTransitCache internal constructor(root: File, val apiBase: String, 
 		CacheUsage(total, entries.filter { protected(it, active) }.sumOf { it.bytes }, entries.count { it.kind == "board" }, entries.count { it.kind == "trip" }, entries.count { it.manual }, total > preferences.storageLimitMiB * 1_048_576L)
 	}
 	suspend fun saveCatalog(stations: List<Station>) = operation("catalog") {
-		storage.write("catalog.json", TransitJson.encodeToString(CatalogDocument(stations = stations)).toByteArray())
+		storage.write("catalog.json", TransitJson.encodeToString(CatalogDocument(stations = if (betaAvailability) BetaAvailability.catalog(stations) else stations)).toByteArray())
 	}
 	suspend fun catalog(): List<Station> = operation("read catalog") { readCatalog() }
 	internal fun catalogBlocking(): List<Station> = storage.locked { readCatalog() }
-	private fun readCatalog(): List<Station> =
-		storage.read("catalog.json")?.let { TransitJson.decodeFromString<CatalogDocument>(it.decodeToString()).also { value -> require(value.version == 1) }.stations } ?: emptyList()
+	private fun readCatalog(): List<Station> {
+		val original = storage.read("catalog.json")?.let { TransitJson.decodeFromString<CatalogDocument>(it.decodeToString()).also { value -> require(value.version == 1) }.stations } ?: emptyList()
+		val projected = if (betaAvailability) BetaAvailability.catalog(original) else original
+		if (projected != original) storage.write("catalog.json", TransitJson.encodeToString(CatalogDocument(stations = projected)).toByteArray())
+		return projected
+	}
 	suspend fun saveNavigation(value: LocalNavigation) = operation("navigation") {
-		storage.write("navigation.json", TransitJson.encodeToString(NavigationDocument(navigation = value)).toByteArray())
+		storage.write("navigation.json", TransitJson.encodeToString(NavigationDocument(navigation = projectNavigation(value))).toByteArray())
 	}
 	suspend fun navigation(): LocalNavigation? = operation("read navigation") {
-		storage.read("navigation.json", 64 * 1024)?.let { TransitJson.decodeFromString<NavigationDocument>(it.decodeToString()).also { value -> require(value.version == 1) }.navigation }
+		storage.read("navigation.json", 64 * 1024)?.let { TransitJson.decodeFromString<NavigationDocument>(it.decodeToString()).also { value -> require(value.version == 1) }.navigation }?.let { original ->
+			val projected = projectNavigation(original)
+			if (projected != original) storage.write("navigation.json", TransitJson.encodeToString(NavigationDocument(navigation = projected)).toByteArray())
+			projected
+		}
+	}
+	private fun projectNavigation(value: LocalNavigation): LocalNavigation {
+		if (!betaAvailability) return value
+		if (!BetaAvailability.allows(value.stationID)) return LocalNavigation()
+		if (!BetaAvailability.allows(value.tripKey) || !BetaAvailability.labelAllowed(value.fleetID)) return LocalNavigation(stationID = value.stationID)
+		return value
 	}
 
 	private suspend fun <T> operation(kind: String, key: String = "", block: () -> T): T = withContext(Dispatchers.IO) {
@@ -193,12 +209,35 @@ class AndroidTransitCache internal constructor(root: File, val apiBase: String, 
 			catch (error: Exception) { failure(kind, key, error); throw error }
 		}
 	}
+	private fun projectTrip(value: CachedTrip): CachedTrip? {
+		if (!BetaAvailability.allows(value.key) || !BetaAvailability.allows(value.boardingStationID)) return null
+		val detail = value.detail?.let { BetaAvailability.detail(it) ?: return null }
+		val departure = value.departure?.let { BetaAvailability.departure(it) ?: return null }
+		return value.copy(detail = detail, departure = departure)
+	}
+	private fun projectRecord(value: CacheRecord): CacheRecord? {
+		if (!betaAvailability) return value
+		val trip = value.trip?.let { projectTrip(it) ?: return null }
+		val board = value.board?.let { original ->
+			val projected = BetaAvailability.board(original.board) ?: return null
+			original.copy(board = projected, viewedStationID = original.viewedStationID?.takeIf(BetaAvailability::allows))
+		}
+		return value.copy(board = board, trip = trip)
+	}
 	private fun record(name: String): CacheRecord? = storage.read(name)?.let { bytes ->
 		val value = TransitJson.decodeFromString<CacheRecord>(bytes.decodeToString(throwOnInvalidSequence = true))
 		if (value.version != 1 || value.endpoint != endpoint || (value.trip == null) == (value.board == null)) throw IOException("Saved snapshot is incompatible. It has been preserved.")
 		val expected = value.trip?.let { fileName("trip", it.key) } ?: value.board!!.let { fileName("board", it.board.station.id) }
 		if (expected != name) throw IOException("Saved snapshot identity does not match.")
-		value
+		val projected = projectRecord(value)
+		if (projected == null) {
+			// Only a proven excluded snapshot can clear an otherwise allowed ride.
+			// A missing/unreadable permitted cache entry is not evidence of exclusion.
+			if (value.trip?.key != null && rawRide()?.key == value.trip.key) clearRideRecord()
+			storage.delete(name)
+		}
+		else if (projected != value) storage.write(name, TransitJson.encodeToString(projected).toByteArray())
+		projected
 	}
 	private fun index(): CacheIndex = try {
 		storage.read("index.json", 8L * 1_048_576)?.let { TransitJson.decodeFromString<CacheIndex>(it.decodeToString()).also { index -> require(index.version == 1) } } ?: run { reconcile(); TransitJson.decodeFromString<CacheIndex>(storage.read("index.json")!!.decodeToString()) }
@@ -233,8 +272,19 @@ class AndroidTransitCache internal constructor(root: File, val apiBase: String, 
 		val entries = index().entries
 		entries[name]?.let { saveIndex(entries + (name to it.copy(accessedAt = maxOf(it.accessedAt, now)))) }
 	}
-	private fun ride(): ActiveRideRecord? = storage.read("ride.json", 64 * 1024)?.let {
+	private fun rawRide(): ActiveRideRecord? = storage.read("ride.json", 64 * 1024)?.let {
 		TransitJson.decodeFromString<RideDocument>(it.decodeToString()).also { value -> require(value.version == 1) }.ride
+	}
+	private fun clearRideRecord() { storage.write("ride.json", TransitJson.encodeToString(RideDocument()).toByteArray()) }
+	private fun ride(): ActiveRideRecord? {
+		val active = rawRide() ?: return null
+		if (!betaAvailability) return active
+		if (!BetaAvailability.allows(active.key) || !BetaAvailability.allows(active.boardingStationID)) {
+			clearRideRecord(); return null
+		}
+		// The record projection itself clears a ride if its actual feed/station is excluded.
+		record(fileName("trip", active.key))
+		return rawRide()
 	}
 	private fun protected(entry: IndexEntry, active: String?): Boolean {
 		if (entry.manual || entry.kind == "trip" && entry.key == active) return true

@@ -18,6 +18,7 @@ class AppThemeTest {
 			listOf("Subway console", "Marine", "Night", "Strawberry Milk", "Cloud Nine", "Custard", "Plum Punk", "Millennium", "Hacker", "Diner"),
 			AppTheme.all.map { it.name },
 		)
+		assertEquals("Marine", AppTheme.forId("nyc-ferry").name)
 		assertEquals("Strawberry Milk", AppTheme.forId("hello-kitty").name)
 		assertEquals("Diner", AppTheme.forId("burger-king").name)
 		val marks = Regex("nyc ferry|kitty|sanrio|cinnamoroll|pompompurin|kuromi|windows|microsoft|\\bxp\\b|burger|have it your way|beret", RegexOption.IGNORE_CASE)

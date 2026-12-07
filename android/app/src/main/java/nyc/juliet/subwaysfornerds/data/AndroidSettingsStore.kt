@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import nyc.juliet.subwaysfornerds.core.NerdsCodec
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.AccountSyncBaseline
 import nyc.juliet.subwaysfornerds.core.PRODUCTION_API_BASE
 import nyc.juliet.subwaysfornerds.core.Settings
@@ -28,8 +29,8 @@ private data class SettingsDocument(
 )
 
 /** Portable settings may be backed up; credentials, rides and location never live here. */
-class AndroidSettingsStore internal constructor(directory: File, private val beforeActivate: () -> Unit = {}) {
-	constructor(context: Context) : this(File(context.applicationContext.filesDir, "settings-v1"))
+class AndroidSettingsStore internal constructor(directory: File, private val betaAvailability: Boolean = false, private val beforeActivate: () -> Unit = {}) {
+	constructor(context: Context) : this(File(context.applicationContext.filesDir, "settings-v1"), betaAvailability = true)
 	private val storage = AtomicStorage(directory)
 
 	suspend fun load(): Settings = read { it.settings }
@@ -54,13 +55,13 @@ class AndroidSettingsStore internal constructor(directory: File, private val bef
 	}
 	suspend fun saveBaseline(value: SyncBaseline) {
 		requireIdentifier(value.userID); require(value.revision >= 0)
-		update { it.copy(baseline = value.copy(settings = NerdsCodec.validate(value.settings))) }
+		update { it.copy(baseline = value.copy(settings = NerdsCodec.validate(value.settings), nativeBaseline = value.nativeBaseline?.let(NerdsCodec::validate))) }
 	}
 	suspend fun clearBaseline() { update { it.copy(baseline = null) } }
 	/** Account acceptance/import publishes settings, station and baseline in one activation. */
 	suspend fun saveAccepted(settings: Settings, lastStation: String, baseline: SyncBaseline?, replaceUnreadable: Boolean = false) = withContext(Dispatchers.IO) {
 		val valid = NerdsCodec.validate(settings); requireIdentifier(lastStation)
-		val validBaseline = baseline?.let { value -> requireIdentifier(value.userID); require(value.revision >= 0); value.copy(settings = NerdsCodec.validate(value.settings)) }
+		val validBaseline = baseline?.let { value -> requireIdentifier(value.userID); require(value.revision >= 0); value.copy(settings = NerdsCodec.validate(value.settings), nativeBaseline = value.nativeBaseline?.let(NerdsCodec::validate)) }
 		storage.locked {
 			val current = try { loadDocument() } catch (error: IOException) { if (!replaceUnreadable) throw error else SettingsDocument() }
 			persist(current.copy(settings = valid, lastStation = lastStation, baseline = validBaseline, recent = (listOf(lastStation) + current.recent).distinct().take(32)))
@@ -85,8 +86,15 @@ class AndroidSettingsStore internal constructor(directory: File, private val bef
 			persist(next)
 		}
 	}
+	private fun project(value: SettingsDocument): SettingsDocument {
+		if (!betaAvailability) return value
+		val settings = BetaAvailability.settings(value.settings)
+		return value.copy(settings = settings, lastStation = BetaAvailability.selectedStation(value.lastStation, value.settings, settings),
+			recent = value.recent.filter { BetaAvailability.allows(it) && (!it.startsWith("combined:") || it in settings.combinedStations) })
+	}
+
 	private fun persist(next: SettingsDocument) {
-		val bytes = TransitJson.encodeToString(next).toByteArray()
+		val bytes = TransitJson.encodeToString(project(next)).toByteArray()
 		if (bytes.size > 4 * 1_048_576) throw IOException("Saved settings exceed their supported size.")
 		storage.write("state.json", bytes, beforeActivate)
 		// Primary activation is authoritative. A redundant copy is recovery only.
@@ -97,13 +105,16 @@ class AndroidSettingsStore internal constructor(directory: File, private val bef
 			val value = TransitJson.decodeFromString<SettingsDocument>(bytes.decodeToString(throwOnInvalidSequence = true))
 			if (value.version != 1) throw IOException("Saved settings need a newer app version.")
 			NerdsCodec.validate(value.settings)
-			value.baseline?.let { requireIdentifier(it.userID); require(it.revision >= 0); NerdsCodec.validate(it.settings) }
+			value.baseline?.let { requireIdentifier(it.userID); require(it.revision >= 0); NerdsCodec.validate(it.settings); it.nativeBaseline?.let(NerdsCodec::validate) }
 			value
 		}
-		return try { decode("state.json") ?: decode("state.backup") ?: SettingsDocument() }
+		val original = try { decode("state.json") ?: decode("state.backup") ?: SettingsDocument() }
 		catch (error: Exception) {
 			try { decode("state.backup") ?: throw error } catch (_: Exception) { throw IOException("Saved settings could not be read. They have been preserved.", error) }
 		}
+		val projected = project(original)
+		if (projected != original) persist(projected)
+		return projected
 	}
 	private fun requireIdentifier(value: String) { require(value.isNotBlank() && value.length <= 128 && value.none { it.code < 32 }) }
 }

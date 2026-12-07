@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.SettingsMerge
 import nyc.juliet.subwaysfornerds.core.TrainFavorites
@@ -161,7 +162,7 @@ fun LazyListScope.accountSection(model: AppModel, account: AccountModel) {
 				account.providers.filter { provider -> user.identities.none { it.provider == provider } }.forEach { provider ->
 					row("link:$provider") { ActionButton("Link ${provider.replaceFirstChar { it.uppercase() }}", { account.login(provider, "link") }, Modifier.padding(start = 4.dp), enabled = !account.signingIn && !account.pendingUnreadable) }
 				}
-				account.first?.settings?.let { remote ->
+				account.first?.settings?.let(BetaAvailability::settings)?.let { remote ->
 					row { RowContainer { Text("Choose settings to start syncing", style = TextRoles.headline) } }
 					runCatching { SettingsMerge.changes(model.settings, remote) }.getOrDefault(emptyList()).forEach { change ->
 						row("first:${change.path}") {

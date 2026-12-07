@@ -141,6 +141,10 @@ fun ContextScreen(model: AppModel, stationID: String, exit: ScreenExit, close: (
 			}
 			return@ListScreen
 		}
+		if (external && !station.isNjt) {
+			section("external") { row { RowContainer { Notice("Live equipment status and entrance details are not connected for this station.") } } }
+			return@ListScreen
+		}
 		if (external) {
 			section("external") {
 				row {

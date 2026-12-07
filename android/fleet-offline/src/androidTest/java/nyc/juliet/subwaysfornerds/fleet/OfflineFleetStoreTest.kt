@@ -41,6 +41,34 @@ class OfflineFleetStoreTest {
 			archiveByteLength = archive.length(), archiveSha256 = hash, uncompressedByteLength = bytes.size.toLong(), estimatedSavedByteLength = 1_048_576, downloadURL = "/pack.gz"), lines)
 	}
 
+	@Test fun betaReadFiltersKnownExcludedCarsAcrossPagesWithoutRewritingPack() = runBlocking {
+		val root = root()
+		try {
+			val fixture = fixture(root, 3) { lines -> lines.map { line ->
+				if (line[0].jsonPrimitive.content == "car" && line[1].jsonPrimitive.content == "car:2") {
+					val car = TransitJson.decodeFromString<FleetCar>(line[2].jsonPrimitive.content)
+					JsonArray(line.toMutableList().apply { this[2] = JsonPrimitive(TransitJson.encodeToString(car.copy(equipment = "NJT equipment"))) })
+				} else if (line[0].jsonPrimitive.content == "event" && line[1].jsonPrimitive.content == "event:1") {
+					val event = TransitJson.decodeFromString<FleetObservation>(line[3].jsonPrimitive.content)
+					JsonArray(line.toMutableList().apply { this[3] = JsonPrimitive(TransitJson.encodeToString(event.copy(route = "NJT-HBLR"))) })
+				} else line
+			} }
+			val saved = File(root, "saved")
+			val raw = OfflineFleetStore(saved); raw.install(fixture.archive, fixture.manifest)
+			val manifest = raw.manifest()
+			val hash = saved.listFiles()!!.filter { it.name.endsWith(".sqlite") }.associate { it.name to FleetArchive.digest(it) }
+			val beta = OfflineFleetStore(saved, betaAvailability = true)
+			assertEquals(listOf("car:1"), beta.fleet().rows.flatMap { it.cars }.map { it.id })
+			assertFalse(beta.fleet().facets.equipment.any { it.contains("NJT") })
+			val pages = (0..2).map { beta.fleetDetail("car", "car:1", offset = it, limit = 1) }
+			assertEquals(listOf(1, 0, 1), pages.map { it.history.size })
+			assertEquals(listOf(1, 1, 1), pages.map { it.rawHistoryCount })
+			assertEquals(listOf("car:1", "context:not-selected"), pages.first().history.single().cars)
+			assertEquals(manifest, beta.manifest())
+			assertEquals(hash, saved.listFiles()!!.filter { it.name.endsWith(".sqlite") }.associate { it.name to FleetArchive.digest(it) })
+		} finally { root.deleteRecursively() }
+	}
+
 	@Test fun selectiveImportReopensGroupsSearchesAndPagesAllRetainedHistory() = runBlocking {
 		val root = root()
 		try {

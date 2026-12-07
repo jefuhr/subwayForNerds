@@ -5,6 +5,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DeepLinksTest {
+	@Test fun betaRejectsOldNjtLinksWithoutRejectingPath() {
+		assertNull(DeepLinks.parse("subwaynerds://board?station=njt-lr-123"))
+		assertNull(DeepLinks.parse("subwaynerds://ride?key=NJT-HBLR%7C123"))
+		assertEquals(DeepLink.Station("path-hoboken"), DeepLinks.parse("subwaynerds://board?station=path-hoboken"))
+	}
 	@Test fun acceptsTheExactWidgetAndAuthLinks() {
 		assertEquals(DeepLink.Station("602"), DeepLinks.parse("subwaynerds://board?station=602"))
 		assertEquals(DeepLink.Station("combined:6d9542db-9ab7-422e-9548-fd66c1d4a384"), DeepLinks.parse("subwaynerds://board?station=combined%3A6d9542db-9ab7-422e-9548-fd66c1d4a384"))

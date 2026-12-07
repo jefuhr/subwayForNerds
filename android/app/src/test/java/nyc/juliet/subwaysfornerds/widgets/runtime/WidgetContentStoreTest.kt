@@ -16,6 +16,25 @@ class WidgetContentStoreTest {
 		Departure("trip", "trip", "A", "Uptown", "NORTH", "stop", "part", "Area", time + 300, pattern = "Local", patternSource = "reported", location = "", feed = "gtfs-a", timestamp = time)))
 	private fun content(time: Double) = WidgetContent(endpoint = "fixture/", stationID = station.id, board = board(time = time), cached = false, refreshedAt = time)
 
+	@Test fun widgetFirstReadAndActivationFilterOldMixedContent() {
+		val root = Files.createTempDirectory("sfn-widget-beta").toFile()
+		try {
+			val old = WidgetContentStore(root, betaAvailability = false)
+			val mixed = content(100.0).let { value ->
+				val board = value.board!!
+				value.copy(board = board.copy(departures = board.departures + board.departures.single().copy(key = "njt-lr-trip", feed = "njt", route = "NJT-HBLR")))
+			}
+			old.activate(mixed)
+			val beta = WidgetContentStore(root, betaAvailability = true)
+			assertEquals(1, beta.read()!!.board!!.departures.size)
+			assertEquals(1, old.read()!!.board!!.departures.size)
+			assertTrue(beta.activate(mixed.copy(refreshedAt = 200.0)))
+			assertEquals(1, beta.read()!!.board!!.departures.size)
+			assertFalse(beta.activate(mixed.copy(stationID = "njt-lr-station")))
+			assertEquals(station.id, beta.read()!!.stationID)
+		} finally { root.deleteRecursively() }
+	}
+
 	@Test fun delayedWidgetFetchCannotOverwriteNewerForegroundPublication() = runTest {
 		val root = Files.createTempDirectory("sfn-widget-activation").toFile()
 		try {

@@ -106,7 +106,7 @@ fun LinesScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
 			row { ActionButton("Hide all lines", { model.setHiddenLines(keys) }, Modifier.padding(start = 4.dp).testTag("hideAllLines")) }
 		}
 		model.settingsError?.let { error -> section("error") { row { RowContainer { Notice(error) } } } }
-		listOf("Subway & SIR", "PATH", "NJ Transit").forEach { group ->
+		listOf("Subway & SIR", "PATH").forEach { group ->
 			val routes = keys.filter { lineSystem(it) == group }
 			if (routes.isNotEmpty()) section("lines:$group", header = group) {
 				routes.forEach { route ->

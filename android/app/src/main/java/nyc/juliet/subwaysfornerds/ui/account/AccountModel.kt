@@ -14,7 +14,7 @@ import kotlinx.serialization.json.JsonElement
 import nyc.juliet.subwaysfornerds.core.Account
 import nyc.juliet.subwaysfornerds.core.AccountException
 import nyc.juliet.subwaysfornerds.core.AccountSync
-import nyc.juliet.subwaysfornerds.core.AccountSyncBaseline
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.AndroidAuthPending
 import nyc.juliet.subwaysfornerds.core.AuthCancelledException
 import nyc.juliet.subwaysfornerds.core.Settings
@@ -117,6 +117,7 @@ class AccountModel(
 	private var draft: SettingsConflictDraft? = null
 	/** The actual account snapshot, when a later conflict draft also includes already-chosen local values. */
 	private var draftBaseline: SettingsRevision? = null
+	private var draftNativeBaseline: Settings? = null
 
 	init { scope.launch { restore() } }
 
@@ -309,7 +310,7 @@ class AccountModel(
 			pending = null
 			generation += 1
 			account = session.account
-			error = null; first = null; conflicts = emptyList(); draft = null; draftBaseline = null
+			error = null; first = null; conflicts = emptyList(); draft = null; draftBaseline = null; draftNativeBaseline = null
 			signingIn = false
 			awaitingCallback = false
 			sync()
@@ -354,7 +355,7 @@ class AccountModel(
 
 	private suspend fun disconnect() {
 		vault.clear(); token = null; tokenUnreadable = false; pending = null; generation += 1; debounce?.cancel()
-		account = null; first = null; conflicts = emptyList(); draft = null; draftBaseline = null
+		account = null; first = null; conflicts = emptyList(); draft = null; draftBaseline = null; draftNativeBaseline = null
 		status = "Not signed in"; error = null
 		app?.let { model -> model.acceptSettings(sync = null) { it } }
 	}
@@ -376,11 +377,11 @@ class AccountModel(
 		try {
 			app.acceptSettings(sync = priorBaseline) { local ->
 				before = local
-				(if (remote) settings else local).also { chosen = it }
+				(if (remote) BetaAvailability.settings(settings) else local).also { chosen = it }
 			}
 			first = null; error = null
-			if (showLateConflicts(before, chosen, start)) return@launch
-			advanceBaseline(account.id, start)
+			if (showLateConflicts(before, chosen, start, BetaAvailability.settings(settings))) return@launch
+			advanceBaseline(account.id, start, BetaAvailability.settings(settings))
 			sync()
 		} catch (failure: CancellationException) { throw failure }
 		catch (failure: Exception) { error = failure.message }
@@ -393,6 +394,7 @@ class AccountModel(
 		val account = account ?: return@launch
 		val app = app ?: return@launch
 		val actualRemote = draftBaseline ?: pendingDraft.remote
+		val remoteNative = draftNativeBaseline ?: pendingDraft.remote.settings ?: return@launch
 		if (actualRemote.settings == null) return@launch
 		var remaining = emptyList<SettingsConflict>()
 		var before = app.settings
@@ -408,9 +410,9 @@ class AccountModel(
 			}
 			choices = ConflictChoices()
 			error = null
-			if (showLateConflicts(before, chosen, actualRemote)) return@launch
-			advanceBaseline(account.id, actualRemote)
-			conflicts = emptyList(); draft = null; draftBaseline = null
+			if (showLateConflicts(before, chosen, actualRemote, remoteNative)) return@launch
+			advanceBaseline(account.id, actualRemote, remoteNative)
+			conflicts = emptyList(); draft = null; draftBaseline = null; draftNativeBaseline = null
 			sync()
 		} catch (failure: CancellationException) { throw failure }
 		catch (_: UnresolvedConflicts) { conflicts = remaining }
@@ -421,7 +423,7 @@ class AccountModel(
 			val refreshed = AccountSync.rebase(pendingDraft.base, app.settings, pendingDraft.remote)
 			draft = pendingDraft.copy(local = app.settings)
 			conflicts = refreshed.conflicts; error = failure.message
-			if (conflicts.isEmpty()) { draft = null; draftBaseline = null; sync() }
+			if (conflicts.isEmpty()) { draft = null; draftBaseline = null; draftNativeBaseline = null; sync() }
 			else status = "Choose which changes to keep"
 		}
 		catch (failure: Exception) { error = failure.message }
@@ -430,7 +432,7 @@ class AccountModel(
 	private class UnresolvedConflicts : Exception()
 
 	/** A second edit while choices are saved needs fresh choices, without losing earlier decisions. */
-	private fun showLateConflicts(before: Settings, chosen: Settings, actualRemote: SettingsRevision): Boolean {
+	private fun showLateConflicts(before: Settings, chosen: Settings, actualRemote: SettingsRevision, acceptedNative: Settings): Boolean {
 		val app = app ?: return false
 		val local = app.settings
 		val accepted = actualRemote.copy(settings = chosen)
@@ -438,6 +440,7 @@ class AccountModel(
 		if (late.isEmpty()) return false
 		draft = SettingsConflictDraft(before, local, accepted)
 		draftBaseline = actualRemote
+		draftNativeBaseline = acceptedNative
 		conflicts = late; choices = ConflictChoices()
 		status = "Choose which changes to keep"
 		// The first acceptance retained the previous baseline. No rollback is needed: even if
@@ -451,10 +454,10 @@ class AccountModel(
 	 * A failure here leaves the previous baseline intact and safely repeats that check next time.
 	 * Edits during this second write follow the already-published acceptance and remain local edits.
 	 */
-	private suspend fun advanceBaseline(userID: String, revision: SettingsRevision) {
+	private suspend fun advanceBaseline(userID: String, revision: SettingsRevision, native: Settings) {
 		val app = app ?: return
 		val settings = revision.settings ?: return
-		val next = SyncBaseline(userID, revision.revision, settings)
+		val next = SyncBaseline(userID, revision.revision, settings, native)
 		if (app.syncBaseline != next) app.acceptSettings(sync = next) { it }
 	}
 
@@ -472,30 +475,32 @@ class AccountModel(
 			// The local settings this sync starts from. Edits made while it runs are rebased onto the result.
 			val local = app.settings
 			val priorBaseline = app.syncBaseline
-			val baseline = app.syncBaseline?.let { AccountSyncBaseline(it.userID, it.revision, it.settings) }
+			val baseline = app.syncBaseline
 			val remote = service.settings(current)
 			if (requestGeneration != generation) return
 			val preview = AccountSync.preview(account.id, local, baseline, remote)
 			if (preview.requiresInitialChoice) { first = remote; status = "Choose settings to start syncing"; return }
 			if (preview.conflicts.isNotEmpty()) {
-				draft = SettingsConflictDraft(baseline?.settings ?: local, local, remote)
-				draftBaseline = null
+				draft = SettingsConflictDraft(preview.base, local, remote.copy(settings = preview.remoteNative))
+				draftBaseline = remote
+				draftNativeBaseline = preview.remoteNative
 				conflicts = preview.conflicts; status = "Choose which changes to keep"; return
 			}
-			val accepted = if (preview.needsUpload) service.putSettings(current, preview.settings, remote.revision) else remote
+			val accepted = if (preview.needsUpload) service.putSettings(current, preview.outgoingSettings, remote.revision) else remote
 			if (requestGeneration != generation) return
-			val acceptedRevision = accepted.copy(settings = accepted.settings ?: preview.settings)
-			val acceptedSettings = acceptedRevision.settings!!
+			val acceptedRevision = accepted.copy(settings = accepted.settings ?: preview.outgoingSettings)
+			val acceptedSettings = AccountSync.acceptedProjection(acceptedRevision.settings!!, preview.settings)
+			val acceptedNative = acceptedRevision.copy(settings = acceptedSettings)
 			// Keep the prior common baseline through the first durable write. Advancing it before
 			// detecting storage-time conflicts would make a failed rollback or process exit unsafe.
 			app.acceptSettings(sync = priorBaseline) { now ->
-				AccountSync.rebase(local, now, acceptedRevision).settings
+				AccountSync.rebase(local, now, acceptedNative).settings
 			}
 			// Acceptance itself suspends for storage. Include edits made in that window before
 			// another sync can upload the retained local value over the account's conflicting choice.
 			lastObserved = app.settings
-			if (!showLateConflicts(local, acceptedSettings, acceptedRevision)) {
-				advanceBaseline(account.id, acceptedRevision)
+			if (!showLateConflicts(local, acceptedSettings, acceptedRevision, acceptedSettings)) {
+				advanceBaseline(account.id, acceptedRevision, acceptedSettings)
 				lastObserved = app.settings
 				status = if (app.settings == acceptedSettings) "Settings synced" else "Changes waiting to sync"
 			}

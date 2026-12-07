@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import nyc.juliet.subwaysfornerds.R
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.PRODUCTION_API_BASE
 import nyc.juliet.subwaysfornerds.core.Units
 import nyc.juliet.subwaysfornerds.ui.AppModel
@@ -155,7 +156,7 @@ fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActi
 			}
 		}
 		section("fleet", header = "Offline fleet") {
-			row { NavigationRow("Download scope", { open(Route.FleetPackScope) }, Modifier.testTag("fleetPackScope"), subtitle = fleet.selection.scopeDescription, enabled = !fleet.isDownloading) }
+			row { NavigationRow("Download scope", { open(Route.FleetPackScope) }, Modifier.testTag("fleetPackScope"), subtitle = BetaAvailability.packScopeDescription(fleet.selection), enabled = !fleet.isDownloading) }
 			val saved = fleet.offlineManifest
 			if (saved != null) row {
 				RowContainer {
@@ -164,7 +165,7 @@ fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActi
 						LabeledValue("Saved size", ByteCounts.file(saved.byteLength))
 						Text("${counted(saved.counts.cars)} cars · ${counted(saved.counts.events)} movement events", style = TextRoles.caption)
 						Text("History: ${easternDate(saved.historyStart, model.timeFormat)} – ${easternDate(saved.historyEnd, model.timeFormat)}", style = TextRoles.caption, color = palette.muted)
-						Text(saved.pack?.selection?.scopeDescription ?: "All cars · Previously saved retained history", style = TextRoles.caption, modifier = Modifier.testTag("savedFleetScope"))
+						Text(saved.pack?.selection?.let(BetaAvailability::packScopeDescription) ?: "All cars · Previously saved retained history", style = TextRoles.caption, modifier = Modifier.testTag("savedFleetScope"))
 						saved.pack?.let { Text("${counted(it.counts.matchedCars)} selected cars + ${counted(it.counts.linkedCars)} linked cars", style = TextRoles.caption) }
 					}
 				}

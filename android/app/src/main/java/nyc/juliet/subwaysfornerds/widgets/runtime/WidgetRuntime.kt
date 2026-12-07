@@ -105,7 +105,7 @@ object WidgetRuntime {
 			val settingsStore = AndroidSettingsStore(context)
 			var settings = settingsStore.load(); val base = settingsStore.apiBase()
 			val cache = AndroidTransitCache(context, base); cache.setPreferences(settings.offline)
-			val client = TransitClient(base)
+			val client = TransitClient(base, betaAvailability = true)
 			val old = readContent(context)?.takeIf { it.endpoint == AndroidTransitCache.endpointKey(base) }
 			var catalog = cache.catalog()
 			if (catalog.isEmpty() && connected(context)) {
@@ -230,8 +230,9 @@ object WidgetRuntime {
 		if (!unlocked(context)) WidgetSnapshotFactory.schedulePlan(settings, 0, false)
 		else WidgetSnapshotFactory.schedulePlan(settings, installedWidgetCount(context), true)
 	fun navigationIntent(context: Context, snapshot: WidgetSnapshot): Intent {
-		val uri = Uri.Builder().scheme("subwaynerds").authority(if (snapshot.rideKey != null) "ride" else "board")
-		if (snapshot.rideKey != null) uri.appendQueryParameter("key", snapshot.rideKey) else snapshot.stationID?.let { uri.appendQueryParameter("station", it) }
+		val rideKey = snapshot.rideKey?.takeIf(BetaAvailability::allows)
+		val uri = Uri.Builder().scheme("subwaynerds").authority(if (rideKey != null) "ride" else "board")
+		if (rideKey != null) uri.appendQueryParameter("key", rideKey) else snapshot.stationID?.takeIf(BetaAvailability::allows)?.let { uri.appendQueryParameter("station", it) }
 		return Intent(Intent.ACTION_VIEW, uri.build()).setClassName(context.packageName, "nyc.juliet.subwaysfornerds.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 	}
 	fun navigationPendingIntent(context: Context, snapshot: WidgetSnapshot): PendingIntent = PendingIntent.getActivity(context,
@@ -246,7 +247,7 @@ object WidgetRuntime {
 	}
 	private fun empty(settings: Settings, now: Double, message: String, notice: String?): WidgetSnapshot = WidgetSnapshot(themeID = settings.theme, generatedAt = now, message = message, notice = notice, display = settings.widgets.display, lockScreen = settings.widgets.lockScreen, timeFormat = settings.units.time)
 	private fun missingStation(id: String) = Station(id, id, "", lat = 0.0, lon = 0.0)
-	private fun contentStorage(context: Context) = WidgetContentStore(File(context.applicationContext.noBackupFilesDir, "widget-v1"))
+	private fun contentStorage(context: Context) = WidgetContentStore(File(context.applicationContext.noBackupFilesDir, "widget-v1"), betaAvailability = true)
 	private suspend fun cachedRideTrip(cache: AndroidTransitCache, key: String): CachedTrip? = try { cache.tripSnapshot(key) }
 		catch (error: CancellationException) { throw error } catch (_: Exception) { null }
 	private suspend fun readContent(context: Context): WidgetContent? = withContext(Dispatchers.IO) { contentStorage(context).read() }

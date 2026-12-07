@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.FleetFacets
 import nyc.juliet.subwaysfornerds.core.FleetOfflineManifest
 import nyc.juliet.subwaysfornerds.core.FleetPackJob
@@ -88,7 +89,7 @@ class FleetPackModel(private val scope: CoroutineScope, private val app: AppMode
 		facetsError = null
 		try {
 			val page = app.service.fleet(mapOf("view" to "cars", "retired" to "true"))
-			if (requested == app.endpoint) facets = page.facets
+			if (requested == app.endpoint) facets = BetaAvailability.fleet(page).facets
 		} catch (failure: CancellationException) { throw failure }
 		catch (_: Exception) {
 			if (requested == app.endpoint) facetsError = "Car type and yard choices are unavailable. You can still prepare all cars or retry loading the choices."
@@ -97,7 +98,7 @@ class FleetPackModel(private val scope: CoroutineScope, private val app: AppMode
 
 	fun chooseSelection(value: FleetPackSelection) {
 		if (isDownloading) return
-		selection = value
+		selection = BetaAvailability.packSelection(value) ?: run { error = "Choose available car types and yards."; return }
 		availablePack = null
 		error = null
 	}
@@ -110,15 +111,17 @@ class FleetPackModel(private val scope: CoroutineScope, private val app: AppMode
 		launchPrepare(selection, app.service, jobID = null, afterExpiry = false)
 	}
 
-	private fun launchPrepare(wanted: FleetPackSelection, client: TransitService, jobID: String?, afterExpiry: Boolean) {
+	private fun launchPrepare(raw: FleetPackSelection, client: TransitService, jobID: String?, afterExpiry: Boolean) {
+		val wanted = BetaAvailability.packSelection(raw) ?: run { error = "Choose available car types and yards before preparing a new pack."; return }
+		val resumeID = jobID.takeIf { wanted == raw }
 		val token = UUID.randomUUID()
 		generation = token
 		isPreparing = true
-		if (jobID == null) job = null
-		inFlight = PausedPrepare(wanted, jobID, client, afterExpiry)
+		if (resumeID == null) job = null
+		inFlight = PausedPrepare(wanted, resumeID, client, afterExpiry)
 		prepareTask = scope.launch {
 			try {
-				val pack = preparePack(client, wanted, jobID) { if (generation == token) job = it }
+				val pack = preparePack(client, wanted, resumeID) { if (generation == token) job = it }
 				if (generation == token && client === app.service) {
 					availablePack = pack
 					if (afterExpiry) error = "The previous archive expired. A fresh pack is ready; review its size and choose Download again."
@@ -171,6 +174,7 @@ class FleetPackModel(private val scope: CoroutineScope, private val app: AppMode
 	/** Schedules the prepared pack's download; it continues if the rider leaves the app. */
 	fun startDownload() {
 		val pack = availablePack ?: return
+		if (BetaAvailability.packSelection(pack.selection) != pack.selection) { error = "Choose available car types and yards before preparing a new pack."; return }
 		val storage = store ?: return
 		if (isDownloading) return
 		error = null
@@ -225,7 +229,7 @@ class FleetPackModel(private val scope: CoroutineScope, private val app: AppMode
 				rescheduled = null
 				download = null
 				background = null
-				if (state.apiBase == app.endpoint && !isPreparing && availablePack == null) availablePack = state.pack
+				if (state.apiBase == app.endpoint && !isPreparing && availablePack == null && BetaAvailability.packSelection(state.pack.selection) == state.pack.selection) availablePack = state.pack
 				error = state.message ?: "The fleet download failed. Your previous download is still available."
 				runCatching { storage.acknowledgeOutcome() }
 				refreshManifest()

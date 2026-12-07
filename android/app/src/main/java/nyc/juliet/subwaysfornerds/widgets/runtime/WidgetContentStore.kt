@@ -23,7 +23,7 @@ internal data class WidgetPublicationState(val endpoint: String, val stationID: 
 
 /** The same eligibility drives reading, refresh and the final activation guard. */
 internal fun supportedWidgetRide(settings: Settings, active: ActiveRideRecord?, trip: CachedTrip?): ActiveRideRecord? =
-	active?.takeIf { settings.offline.widgetsFollowActiveRide && !it.key.startsWith("path|") && trip?.key == it.key && trip.train?.key == it.key }
+	active?.takeIf { BetaAvailability.allows(it.key) && BetaAvailability.allows(it.boardingStationID) && settings.offline.widgetsFollowActiveRide && !it.key.startsWith("path|") && trip?.key == it.key && trip.train?.key == it.key }
 
 internal fun acceptsWidgetContent(value: WidgetContent, latest: WidgetPublicationState): Boolean {
 	if (value.endpoint != latest.endpoint) return false
@@ -32,15 +32,16 @@ internal fun acceptsWidgetContent(value: WidgetContent, latest: WidgetPublicatio
 }
 
 /** Only final local activation is serialized; no network work runs while this lock is held. */
-internal class WidgetContentStore(directory: File) {
+internal class WidgetContentStore(directory: File, private val betaAvailability: Boolean = false) {
 	private val storage = AtomicStorage(directory)
 	fun read(): WidgetContent? = storage.locked { readLocked() }
 	fun activate(next: WidgetContent, guard: (WidgetContent?) -> Boolean = { true }): Boolean = storage.locked {
 		val current = readLocked()
+		val projected = project(next) ?: return@locked false
 		if (!guard(current)) return@locked false
 		// Re-read and source-merge inside the same activation lock. A slow response
 		// may finish after the foreground has already published a newer report.
-		val merged = merge(next, current)
+		val merged = merge(projected, current)
 		storage.write("content.json", TransitJson.encodeToString(merged).toByteArray())
 		true
 	}
@@ -54,6 +55,25 @@ internal class WidgetContentStore(directory: File) {
 		return next.copy(board = mergeBoard(next.board, current.board), members = members, refreshedAt = maxOf(next.refreshedAt, current.refreshedAt))
 	}
 	private fun readLocked(): WidgetContent? = storage.read("content.json")?.let {
-		TransitJson.decodeFromString<WidgetContent>(it.decodeToString()).also { value -> require(value.version == 1) }
+		val value = TransitJson.decodeFromString<WidgetContent>(it.decodeToString()).also { record -> require(record.version == 1) }
+		val projected = project(value)
+		if (projected == null) storage.delete("content.json")
+		else if (projected != value) storage.write("content.json", TransitJson.encodeToString(projected).toByteArray())
+		projected
+	}
+	private fun project(value: WidgetContent): WidgetContent? {
+		if (!betaAvailability) return value
+		if (!BetaAvailability.allows(value.stationID) || !BetaAvailability.allows(value.rideKey)) return null
+		val board = value.board?.let { BetaAvailability.board(it) ?: return null }
+		val definition = value.definition?.let { group ->
+			val ids = group.stationIDs.filter(BetaAvailability::allows).distinct()
+			if (ids.size < 2) return null
+			group.copy(stationIDs = ids)
+		}
+		val members = value.members.mapNotNull { member ->
+			val station = BetaAvailability.station(member.station) ?: return@mapNotNull null
+			member.copy(station = station, board = member.board?.let(BetaAvailability::board), error = member.error?.takeIf(BetaAvailability::labelAllowed))
+		}
+		return value.copy(board = board, members = members, definition = definition, notice = value.notice?.takeIf(BetaAvailability::labelAllowed), message = value.message?.takeIf(BetaAvailability::labelAllowed))
 	}
 }

@@ -11,6 +11,8 @@ import nyc.juliet.subwaysfornerds.core.AndroidAuthPending
 import nyc.juliet.subwaysfornerds.core.AuthCancelledException
 import nyc.juliet.subwaysfornerds.core.AuthConfig
 import nyc.juliet.subwaysfornerds.core.Settings
+import nyc.juliet.subwaysfornerds.core.StationSettings
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.SettingsRevision
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
 import nyc.juliet.subwaysfornerds.ui.AppModel
@@ -100,6 +102,36 @@ class AccountModelTest {
 	}
 
 	private fun sync() = onModel { accounts.sync() }
+
+	@Test fun betaAcceptedOverlayKeepsLaterWebEditAndHiddenMembership() {
+		val raw = Settings(favorites = listOf("njt-lr-test", "602"), stations = mapOf("602" to StationSettings("SOUTH", listOf("NJT-HBLR"))))
+		val visible = BetaAvailability.settings(raw)
+		signedIn(visible, remote = raw, baseline = raw)
+		waitFor("the first sync") { accounts.status == "Settings synced" }
+		onModel { model.acceptSettings(visible.copy(stations = mapOf("602" to StationSettings("NORTH"))), sync = model.syncBaseline) }
+		sync()
+		assertEquals(listOf("NJT-HBLR"), server.remote.settings!!.stations["602"]!!.routes)
+		assertEquals(listOf("njt-lr-test", "602"), server.remote.settings!!.favorites)
+		assertEquals(StationSettings("NORTH"), model.settings.stations["602"])
+		assertEquals(1, server.puts.size)
+		val updated = server.remote.settings!!.copy(stations = mapOf("602" to StationSettings("SOUTH", listOf("NJT-HBLR"))))
+		server.remote = SettingsRevision(server.remote.revision + 1, updated)
+		val writes = server.puts.size
+		sync()
+		assertEquals(StationSettings("SOUTH"), model.settings.stations["602"])
+		assertEquals(writes, server.puts.size)
+		assertEquals(updated, server.remote.settings)
+		val saved = runBlocking { harness.storage.store.loadBaseline() }!!
+		assertEquals(updated, saved.settings)
+		assertEquals(model.settings, saved.nativeBaseline)
+		val relaunchedApp = harness.create()
+		val relaunched = onModel { AccountModel(harness.scope, server, TestVault("token-1")) { NOW } }
+		harness.scope.launch { relaunched.run(relaunchedApp) }
+		waitFor("the relaunched sync decision") { relaunched.status == "Settings synced" }
+		assertEquals(StationSettings("SOUTH"), relaunchedApp.settings.stations["602"])
+		assertEquals(writes, server.puts.size)
+	}
+
 
 	@Test fun remoteOnlyChangesAreAdoptedAndNeverUploadedBack() {
 		val local = Settings(theme = "subway")

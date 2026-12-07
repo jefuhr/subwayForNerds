@@ -83,8 +83,9 @@ internal class FakeTransit : TransitService {
 	@Volatile var fleetStatusChecks = 0
 	@Volatile var fleetPrepareRequests = 0
 	/** Job ids the app polled, in order. */
+	val fleetPreparedSelections: MutableList<FleetPackSelection> = java.util.Collections.synchronizedList(mutableListOf())
 	val fleetStatusJobIDs: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
-	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob { fleetPrepareRequests += 1; return preparingJob ?: throw IOException("not recorded") }
+	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob { fleetPrepareRequests += 1; fleetPreparedSelections += selection; return preparingJob ?: throw IOException("not recorded") }
 	override suspend fun fleetPackStatus(jobID: String): FleetPackJob { fleetStatusChecks += 1; fleetStatusJobIDs += jobID; return preparingJob ?: throw IOException("not recorded") }
 }
 

@@ -10,6 +10,7 @@ import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.DeviceNetworkStatus
 import nyc.juliet.subwaysfornerds.core.FleetPackJob
 import nyc.juliet.subwaysfornerds.core.FleetPackManifest
+import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.NerdsCodec
 import nyc.juliet.subwaysfornerds.core.NetworkActivityState
 import nyc.juliet.subwaysfornerds.core.NetworkTransport
@@ -143,14 +144,21 @@ class AppModelTest {
 		assertTrue(earlierL.containsAll(keptL))
 	}
 
-	@Test fun configuredNjtStationsAreStillPlanned() {
+	@Test fun betaCatalogAndPlanExcludeNjtButKeepHobokenPath() {
+		val catalog = TransitJson.decodeFromString<List<nyc.juliet.subwaysfornerds.core.Station>>(fixture("catalog.json"))
+		val hidden = catalog.first { it.isNjt }
+		val path = catalog.first { it.name.contains("Hoboken", ignoreCase = true) && !it.isNjt }
 		start()
 		activate()
 		waitFor("the catalog") { model.stations.isNotEmpty() }
-		val njt = model.stations.first { it.isNjt && it.departureMode == "external" }
-		onModel { model.toggleFavorite(njt.id) }
-		val targets = onModel { model.plannedRequests() }.map { it.target }
-		assertTrue(OfflineFetchTarget.Board(njt.id) in targets)
+		assertTrue(model.stations.none { it.isNjt })
+		assertTrue(model.stations.any { it.id == path.id })
+		val selected = model.stationID
+		onModel { model.toggleFavorite(hidden.id); model.selectStation(hidden.id); model.openStationLink(hidden.id) }
+		assertEquals(selected, model.stationID)
+		assertFalse(hidden.id in model.favorites)
+		assertFalse(OfflineFetchTarget.Board(hidden.id) in onModel { model.plannedRequests() }.map { it.target })
+		assertFalse(transit.requests.any { it.contains(hidden.id) })
 	}
 
 	@Test fun favoritesPersistAndBecomeStationPages() {
@@ -352,6 +360,22 @@ class AppModelTest {
 		assertEquals(NerdsCodec.decode(fixture("combined-stations.nerds")).settings.favorites, model.favorites)
 	}
 
+	@Test fun oldNjtNerdsFileIsProjectedBeforePreviewAndAcceptance() {
+		start()
+		val old = Settings(theme = "nyc-ferry", favorites = listOf("njt-lr-old", STATION), hiddenRoutes = listOf("NJT-HBLR", "A"))
+		val file = NerdsCodec.encode(old, "njt-lr-old")
+		onModel { model.previewSettingsFile(file) }
+		val preview = model.pendingImport!!
+		assertEquals(listOf(STATION), preview.settings.favorites)
+		assertEquals(STATION, preview.lastStation)
+		assertEquals(listOf("A"), preview.settings.hiddenRoutes)
+		assertEquals("nyc-ferry", preview.settings.theme)
+		onModel { model.importSettings(preview) }
+		assertEquals(STATION, model.stationID)
+		assertEquals(preview.settings, runBlocking { harness.storage.store.load() })
+		assertEquals("Marine", model.theme.name)
+	}
+
 	@Test fun invalidFilesNeverReplaceSettings() {
 		start()
 		onModel { model.previewSettingsFile("{\"format\":\"something-else\"}") }
@@ -500,6 +524,23 @@ class AppModelTest {
 		assertTrue("The expired outcome is acknowledged", storage.acknowledged >= 1)
 		assertNull(storage.state.value)
 		assertEquals(listOf(old), storage.enqueued.toList())
+	}
+
+	@Test fun expiredLegacyMixedPackRepreparesOnlyAllowedSelection() {
+		val allowed = FleetPackSelection(listOf("R160"), listOf("unknown"))
+		val mixed = fixturePack('a', allowed.copy(equipment = allowed.equipment + "NJT equipment", yards = allowed.yards + "NJ Transit yard"))
+		val storage = startFleet(FakeFleetStorage(mixed.saved()))
+		val fresh = fixturePack('b', allowed)
+		transit.preparingJob = FleetPackJob("job-b", "ready", manifest = fresh)
+		storage.state.value = FleetBackgroundDownload(mixed, model.endpoint, FleetBackgroundDownload.Phase.EXPIRED)
+		waitFor("the re-prepared beta pack") { model.fleet.availablePack == fresh && !model.fleet.isDownloading }
+		assertEquals(listOf(allowed), transit.fleetPreparedSelections)
+		assertEquals(mixed.saved(), storage.saved)
+		val count = transit.fleetPrepareRequests
+		storage.state.value = FleetBackgroundDownload(fixturePack('c', FleetPackSelection(listOf("NJT equipment"))), model.endpoint, FleetBackgroundDownload.Phase.EXPIRED)
+		waitFor("the blocked legacy scope") { model.fleet.error?.contains("Choose available car types") == true }
+		assertEquals(count, transit.fleetPrepareRequests)
+		assertEquals(mixed.saved(), storage.saved)
 	}
 
 	@Test fun cancellingTheDownloadKeepsTheSavedFleet() {

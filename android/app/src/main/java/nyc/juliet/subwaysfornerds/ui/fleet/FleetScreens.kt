@@ -60,6 +60,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.Evidence
 import nyc.juliet.subwaysfornerds.core.FleetCar
@@ -119,7 +120,7 @@ object FleetRules {
 	fun observedNow(car: FleetCar, now: Double): Boolean = car.reporting == true && car.last?.let { now - it.timestamp <= 90 } == true
 
 	fun savedScope(manifest: FleetOfflineManifest, timeFormat: String): String {
-		val scope = manifest.pack?.selection?.scopeDescription ?: "All cars · Previously saved retained history"
+		val scope = manifest.pack?.selection?.let(BetaAvailability::packScopeDescription) ?: "All cars · Previously saved retained history"
 		val linked = manifest.pack?.let { " ${counted(it.counts.linkedCars)} linked cars are included for fixed sets and recent formations." } ?: ""
 		return "Saved fleet · ${easternDate(manifest.generatedAt, timeFormat)}. Saved scope: $scope.$linked Every report is historical."
 	}
@@ -426,7 +427,7 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 			if (identity != loadKey || current != generation) return
 			usingSaved = savedMode
 			data = value
-			hasMore = savedMode && value.history.size == 200
+			hasMore = savedMode && value.rawHistoryCount == 200
 			error = null
 		} catch (failure: CancellationException) { throw failure }
 		catch (_: Exception) {
@@ -434,8 +435,8 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 			val saved = if (store != null && fleet.offlineManifest != null) runCatching { store.detail(kind, id, 0, 200) }.getOrNull() else null
 			if (saved != null) {
 				val previous = data
-				if (!force && usingSaved && previous != null && previous.generatedAt == saved.generatedAt) data = FleetDetail(saved.cars, previous.history, saved.generatedAt)
-				else { data = saved; hasMore = saved.history.size == 200 }
+				if (!force && usingSaved && previous != null && previous.generatedAt == saved.generatedAt) data = FleetDetail(saved.cars, previous.history, saved.generatedAt, previous.rawHistoryCount)
+				else { data = saved; hasMore = saved.rawHistoryCount == 200 }
 				usingSaved = true
 				error = "Live fleet unavailable. Showing saved historical reports."
 			} else error = "Car history unavailable. Previous reports are not current."
@@ -450,10 +451,10 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 		val current = generation
 		loadingMore = true
 		try {
-			val next = store.detail(kind, id, previous.history.size, 200)
-			if (identity != loadKey || current != generation || data?.history?.size != previous.history.size) return
-			data = FleetDetail(previous.cars, previous.history + next.history, previous.generatedAt)
-			hasMore = next.history.size == 200
+			val next = store.detail(kind, id, previous.rawHistoryCount, 200)
+			if (identity != loadKey || current != generation || data?.rawHistoryCount != previous.rawHistoryCount) return
+			data = FleetDetail(previous.cars, previous.history + next.history, previous.generatedAt, previous.rawHistoryCount + next.rawHistoryCount)
+			hasMore = next.rawHistoryCount == 200
 		} catch (failure: CancellationException) { throw failure }
 		catch (_: Exception) { error = "Could not load more saved history. Try again." }
 		finally { loadingMore = false }

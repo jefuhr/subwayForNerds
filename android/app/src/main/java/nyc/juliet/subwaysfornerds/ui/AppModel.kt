@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import nyc.juliet.subwaysfornerds.core.Board
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.CombinedStation
 import nyc.juliet.subwaysfornerds.core.Departure
 import nyc.juliet.subwaysfornerds.core.DepartureRowSettings
@@ -354,7 +355,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		return BoardOrigin(station, departure, boardIsCached, boardSavedAt)
 	}
 	fun departureIsCached(key: String): Boolean = !connected || (combinedBoard?.origins?.get(key)?.cached ?: boardIsCached)
-	fun realStationIDs(ids: List<String>): List<String> = ids.flatMap { combinedStations[it]?.stationIDs ?: listOf(it) }.distinct().sorted()
+	fun realStationIDs(ids: List<String>): List<String> = ids.flatMap { combinedStations[it]?.stationIDs ?: listOf(it) }.filter(BetaAvailability::allows).distinct().sorted()
 	fun isTripSaved(key: String): Boolean = savedTrips.any { it.key == key }
 
 	/** Pages for the station pager: a temporary station, favorites by distance, then the current station. */
@@ -387,17 +388,19 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 			settingsUnreadable = true
 			settingsError = "Saved settings could not be read. Restore a .nerds backup to recover your preferences."
 		}
-		val loadedSettings = snapshot?.settings ?: Settings()
+		val originalSettings = snapshot?.settings ?: Settings()
+		val loadedSettings = BetaAvailability.settings(originalSettings)
 		settings = loadedSettings
 		durableSettings = loadedSettings
-		stationID = snapshot?.lastStation ?: "602"
+		stationID = BetaAvailability.selectedStation(snapshot?.lastStation ?: "602", originalSettings, loadedSettings)
 		syncBaseline = snapshot?.baseline
 		val savedEndpoint = deps.endpointOverride ?: snapshot?.apiBase?.takeIf { deps.debug }
 		savedEndpoint?.let { saved ->
 			if (saved != endpoint) { endpoint = saved; service = deps.transit(saved); cache = deps.cache(saved) }
 		}
+		stations = BetaAvailability.catalog(runCatching { cache.catalog() }.getOrDefault(emptyList()))
+		stationID = BetaAvailability.selectedStation(snapshot?.lastStation ?: "602", originalSettings, loadedSettings, stations)
 		temporaryStation = stationID.takeIf { it !in favorites }
-		stations = runCatching { cache.catalog() }.getOrDefault(emptyList())
 		loaded = true
 		watchFailures()
 		// Assigned before the signal, so foreground startup can wait for restoration.
@@ -422,6 +425,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** `keepNavigation` leaves every tab's screens in place, for a board opened from connections. */
 	private fun selectStation(id: String, fromPager: Boolean, keepNavigation: Boolean) {
+		if (!BetaAvailability.allows(id) || id.startsWith("combined:") && id !in combinedStations) return
 		favoriteStartupAttempted = true
 		browsing = true
 		if (id !in favorites) temporaryStation = id
@@ -450,6 +454,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	 * the train and transfer to return to. Open trains keep boarding where they were opened.
 	 */
 	fun openTransferStationBoard(id: String) {
+		if (!BetaAvailability.allows(id)) return
 		val from = navigator.tab
 		val trains = AppTab.entries.flatMap { navigator.stack(it) }.filterIsInstance<Route.Train>()
 		pinnedOrigins = pinnedOrigins + trains.mapNotNull { it.origin }.mapNotNull { key -> departureOrigin(key)?.let { key to it } }
@@ -465,7 +470,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	fun rememberedTransfers(route: Route.Transfers): TransferResult? = transferResults[route]
 	fun rememberTransfers(route: Route.Transfers, value: TransferResult) {
 		pruneNavigationState()
-		transferResults = transferResults + (route to value)
+		transferResults = transferResults + (route to BetaAvailability.transfers(value))
 	}
 
 	/** Captured origins and connections are kept only while a screen that uses them can be returned to. */
@@ -479,6 +484,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	}
 
 	fun toggleFavorite(id: String) {
+		if (!BetaAvailability.allows(id)) return
 		browsing = true
 		if (id in favorites && id == stationID) temporaryStation = id
 		if (id !in favorites && temporaryStation == id) temporaryStation = null
@@ -594,7 +600,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		setHiddenLines(if (enabled) hiddenRoutes.filter { CoreBridge.lineKey(it) != key } else hiddenRoutes + key)
 	}
 	fun setHiddenLines(routes: List<String>) {
-		val keys = routes.map(CoreBridge::lineKey).distinct().sorted()
+		val keys = routes.filter(BetaAvailability::allows).map(CoreBridge::lineKey).distinct().sorted()
 		scope.launch {
 			try {
 				acceptSettings(sync = syncBaseline, notify = true) { it.copy(hiddenRoutes = keys) }
@@ -607,8 +613,10 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	/** Saves a combined station and opens its board. Returns its ID; throws when it cannot be saved. */
 	suspend fun saveCombinedStation(id: String?, name: String, stationIDs: List<String>): String {
 		val key = id ?: "combined:" + UUID.randomUUID().toString().lowercase()
+		val members = stationIDs.filter(BetaAvailability::allows).distinct().sorted()
+		if (members.size < 2) throw SettingsException("Choose at least two available stations.")
 		acceptSettings(lastStation = key, sync = syncBaseline, notify = true) { current ->
-			val next = current.copy(combinedStations = current.combinedStations + (key to CombinedStation(name.trim(), stationIDs.distinct().sorted())))
+			val next = current.copy(combinedStations = current.combinedStations + (key to CombinedStation(name.trim(), members)))
 			if (id == null) next.copy(stations = next.stations + (key to StationSettings(view = "direction"))) else next
 		}
 		navigator.select(AppTab.BOARD)
@@ -636,7 +644,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** Applies a local edit at once and saves it; a failed save restores the previous durable value. */
 	private fun updateSettings(change: (Settings) -> Settings) {
-		val next = try { NerdsCodec.validate(change(settings)) } catch (error: Exception) { settingsError = error.message; return }
+		val next = try { BetaAvailability.settings(NerdsCodec.validate(change(settings))) } catch (error: Exception) { settingsError = error.message; return }
 		if (next == settings) return
 		if (settingsUnreadable) {
 			settingsError = "Saved settings could not be read. Restore a .nerds backup before changing preferences."
@@ -699,12 +707,12 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		settingsWrites.withLock {
 			if (settingsUnreadable && !replacingUnreadable) throw SettingsException("Saved settings could not be read. Restore a .nerds backup first.")
 			val before = settings
-			val valid = NerdsCodec.validate(compute(before))
+			val valid = BetaAvailability.settings(NerdsCodec.validate(compute(before)))
 			val savedStation = stationFor(lastStation ?: stationID, valid)
 			deps.settingsStore.saveAccepted(valid, savedStation, sync, replacingUnreadable)
 			// A local edit made while saving stays on top of the accepted settings and saves next.
 			val current = settings
-			val published = if (current == before) valid else runCatching { NerdsCodec.validate(SettingsMerge.merge(before, current, valid).settings) }.getOrDefault(valid)
+			val published = if (current == before) valid else runCatching { BetaAvailability.settings(NerdsCodec.validate(SettingsMerge.merge(before, current, valid).settings)) }.getOrDefault(valid)
 			// Read the latest tap after storage returns, then publish without another suspension.
 			// A follow-up write belongs to the serialized queue and must never publish an old tap.
 			val selected = stationFor(lastStation ?: stationID, published)
@@ -737,6 +745,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** The station to keep under `valid`: a removed combined station falls back to a visible member. */
 	private fun stationFor(id: String, valid: Settings): String {
+		if (!BetaAvailability.allows(id)) return BetaAvailability.selectedStation(id, settings, valid, stations)
 		if (!id.startsWith("combined:") || valid.combinedStations[id] != null) return id
 		val visible = stations.mapNotNull { CoreBridge.visibleStation(it, valid.hiddenRoutes) }
 		return combinedStations[id]?.stationIDs?.firstOrNull { member -> visible.any { it.id == member } } ?: visible.firstOrNull()?.id ?: stations.firstOrNull()?.id ?: "602"
@@ -755,7 +764,9 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		navigator.select(AppTab.SETTINGS)
 		if (text == null) { settingsError = error ?: "Choose a .nerds settings file."; return }
 		try {
-			pendingImport = NerdsCodec.decode(text)
+			val file = NerdsCodec.decode(text)
+			val visible = BetaAvailability.settings(file.settings)
+			pendingImport = file.copy(settings = visible, lastStation = BetaAvailability.selectedStation(file.lastStation, file.settings, visible, stations))
 			settingsError = null
 			navigator.push(Route.ImportPreview)
 		} catch (failure: Exception) {
@@ -764,7 +775,8 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	}
 	/** Replaces this device's settings with a previewed file. Throws, keeping the preview, if saving fails. */
 	suspend fun importSettings(file: NerdsFile) {
-		acceptSettings(lastStation = file.lastStation, sync = syncBaseline, notify = true, replacingUnreadable = true) { file.settings }
+		val visible = BetaAvailability.settings(file.settings)
+		acceptSettings(lastStation = BetaAvailability.selectedStation(file.lastStation, file.settings, visible, stations), sync = syncBaseline, notify = true, replacingUnreadable = true) { visible }
 		pendingImport = null
 	}
 	fun cancelImport() { pendingImport = null }
@@ -931,9 +943,9 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		try {
 			val value = timed { service.stations() }
 			if (generation != catalogGeneration || requested != endpoint) return
-			stations = value
+			stations = BetaAvailability.catalog(value)
 			rebuildCombinedBoard()
-			runCatching { cache.saveCatalog(value) }
+			runCatching { cache.saveCatalog(stations) }
 			deps.widgets.settingsChanged()
 			catalogError = null
 			if (active) openClosestFavoriteOnce()
@@ -1051,6 +1063,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** Train details register for their lifetime so fetched details stay available offline. */
 	fun openTrip(key: String) {
+		if (!BetaAvailability.allows(key)) return
 		openTrips[key] = (openTrips[key] ?: 0) + 1
 		if (openTrips[key] == 1) planOffline()
 	}
@@ -1066,6 +1079,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** "Save trip offline": kept until removed. Without details, the board's onward stops are saved as a labeled partial trip. */
 	suspend fun saveTripOffline(key: String, detail: TripDetail?, origin: BoardOrigin? = null) {
+		if (!BetaAvailability.allows(key)) return
 		val requested = endpoint
 		try {
 			if (detail != null) cache.saveTrip(detail, manual = true)
@@ -1090,6 +1104,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** "I'm on this train": one active ride, protected across relaunch until ended. */
 	suspend fun startRide(key: String, detail: TripDetail?, origin: BoardOrigin? = null) {
+		if (!BetaAvailability.allows(key)) return
 		if (OfflineIdentity.isPositionalTrip(key)) {
 			offlineActionError = "PATH reports identify a station arrival, not one train, so rides can't follow them."
 			return
@@ -1240,7 +1255,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	fun plannedRequests(): List<OfflineFetchRequest> {
 		// Persistence owns the plan: selected/combined members, favorites, boards near the viewed station,
-		// next-trip quotas and the ride. Eligibility includes configured NJT stations in the catalog.
+		// next-trip quotas and the ride. Catalog and snapshots are beta-projected.
 		val viewed = station
 		val boards = buildList {
 			if (combinedStations[stationID] != null) addAll(memberBoards.values.mapNotNull { it.board })
@@ -1254,7 +1269,10 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		val requests = (planned + opened).groupBy { it.identity }.values.map { values -> values.minBy { it.priority.ordinal } }
 		// Automatic next-trip snapshots are stored even when "save trains I open" is off.
 		snapshotKeys = (planned.mapNotNull { (it.target as? OfflineFetchTarget.Trip)?.key?.takeIf { _ -> it.priority == OfflineFetchPriority.BACKGROUND } }).toSet()
-		return requests
+		return requests.filter { request -> when (val target = request.target) {
+			is OfflineFetchTarget.Board -> BetaAvailability.allows(target.stationID)
+			is OfflineFetchTarget.Trip -> BetaAvailability.allows(target.key)
+		} }
 	}
 
 	/** The coordinator's only network path. Calling the public refresh methods here would deadlock. */
@@ -1268,6 +1286,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** Only newer source data replaces a snapshot; the store keeps the previous source time otherwise. */
 	private suspend fun performBoard(id: String) {
+		if (!BetaAvailability.allows(id)) return
 		val requested = endpoint
 		val generation = boardGeneration
 		val client = service
@@ -1275,7 +1294,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		val subject = (stations.firstOrNull { it.id == id } ?: station?.takeIf { it.id == id })?.let { "departures for ${it.name}" } ?: "departures"
 		val token = if (board == null && id == stationID) trackFetch(target) else null
 		try {
-			val value = timed { client.board(id, token?.let { sink(target, it, subject) }) }
+			val value = BetaAvailability.board(timed { client.board(id, token?.let { sink(target, it, subject) }) }) ?: throw TransitException.NotFound()
 			if (requested != endpoint) return
 			val member = combinedStations[stationID] != null && id in selectedMemberIDs && generation == boardGeneration
 			val selected = id == stationID && generation == boardGeneration
@@ -1333,12 +1352,13 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	}
 
 	private suspend fun performTrip(key: String) {
+		if (!BetaAvailability.allows(key)) return
 		val requested = endpoint
 		val client = service
 		val target = OfflineFetchTarget.Trip(key)
 		val token = if (openTrips[key] != null && liveTrips[key]?.detail == null) trackFetch(target) else null
 		try {
-			val value = timed { client.trip(key, token?.let { sink(target, it, "train details") }) }
+			val value = BetaAvailability.detail(timed { client.trip(key, token?.let { sink(target, it, "train details") }) }) ?: throw TransitException.NotFound()
 			if (requested != endpoint) return
 			val open = openTrips[key] != null
 			if (open) liveTrips = liveTrips + (key to LiveTrip(detail = value))
@@ -1506,11 +1526,13 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** A widget or notification link. Ride links open the trip without changing the station. */
 	fun openStationLink(id: String) {
+		if (!BetaAvailability.allows(id)) return
 		if (!loaded) { pendingStationLink = id; return }
 		if (combinedStations[id] == null && stations.none { it.id == id } && (id.startsWith("combined:") || id !in favorites)) return
 		selectStation(id)
 	}
 	fun openRideLink(key: String) {
+		if (!BetaAvailability.allows(key)) return
 		favoriteStartupAttempted = true
 		navigator.closeOverlays()
 		navigator.show(Route.Train(key), AppTab.BOARD)

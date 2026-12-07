@@ -1,5 +1,6 @@
 package nyc.juliet.subwaysfornerds.ui
 
+import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -27,8 +28,8 @@ object DeepLinks {
 		if (uri.rawUserInfo != null || uri.port != -1 || uri.rawFragment != null) return null
 		return when (uri.scheme) {
 			"subwaynerds" -> when (uri.host) {
-				"board" -> single(uri, "station", MAX_ID)?.takeIf(::validStationID)?.let(DeepLink::Station)
-				"ride" -> single(uri, "key", MAX_TRIP_KEY)?.let(DeepLink::Ride)
+				"board" -> single(uri, "station", MAX_ID)?.takeIf { validStationID(it) && BetaAvailability.allows(it) }?.let(DeepLink::Station)
+				"ride" -> single(uri, "key", MAX_TRIP_KEY)?.takeIf(BetaAvailability::allows)?.let(DeepLink::Ride)
 				else -> null
 			}
 			// Core validates the PKCE state, handoff and expiry; only the exact callback shape reaches it.

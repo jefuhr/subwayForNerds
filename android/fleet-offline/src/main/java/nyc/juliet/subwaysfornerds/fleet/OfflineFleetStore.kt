@@ -48,8 +48,9 @@ class OfflineFleetStore internal constructor(
 	private val directory: File,
 	private val availableBytes: () -> Long = { directory.usableSpace },
 	private val clock: () -> Double = { System.currentTimeMillis() / 1000.0 },
+	private val betaAvailability: Boolean = false,
 ) {
-	constructor(context: Context) : this(File(context.applicationContext.noBackupFilesDir, "fleet-v1"))
+	constructor(context: Context) : this(File(context.applicationContext.noBackupFilesDir, "fleet-v1"), betaAvailability = true)
 	private class Shared {
 		val update = Mutex(); val state = ReentrantLock(); var initialized = false; var generation = 0L
 		var updateJob: Job? = null
@@ -71,6 +72,7 @@ class OfflineFleetStore internal constructor(
 	 */
 	suspend fun savePending(pack: FleetPackManifest, apiBase: String): PendingFleetDownload = withContext(Dispatchers.IO) {
 		validate(pack)
+		if (betaAvailability && BetaAvailability.packSelection(pack.selection) != pack.selection) throw FleetValidationException("Choose available car types and yards before preparing a new pack.")
 		downloadURL(pack.downloadURL, apiBase)
 		shared.state.withLock {
 			initialize()
@@ -98,6 +100,7 @@ class OfflineFleetStore internal constructor(
 			val pack = current.pack
 			val partial = File(directory, current.archiveFileName)
 			try {
+				if (betaAvailability && BetaAvailability.packSelection(pack.selection) != pack.selection) throw FleetPackExpiredException()
 				requireSpace(safeAdd((pack.archiveByteLength - partial.length()).coerceAtLeast(0), safeAdd(pack.estimatedSavedByteLength, pack.estimatedSavedByteLength)))
 				FleetArchiveDownloader(requireSpace = { requireSpace(0) }).download(downloadURL(pack.downloadURL, current.apiBase), partial, pack.archiveByteLength, pack.archiveSha256, check, emit)
 				installPack(partial, pack, token, check, emit, current)
@@ -313,6 +316,7 @@ class OfflineFleetStore internal constructor(
 	}
 	/** History remains paged in SQLite beyond 200 events. Each page is capped at 200. */
 	suspend fun fleetDetail(kind: String, id: String, offset: Int = 0, limit: Int = 200): FleetDetail = query { db, manifest ->
+		if (betaAvailability && !BetaAvailability.labelAllowed(id)) throw FleetValidationException("This car or consist is not available.")
 		val membership = if (kind == "car") null else db.rows("SELECT data FROM consists WHERE id=?", listOf(id)).firstOrNull()?.firstOrNull()
 		val members = membership?.let { TransitJson.decodeFromString<List<String>>(it) }.orEmpty()
 		val cars = if (members.isNotEmpty()) members.flatMap { member -> db.rows("SELECT data FROM cars WHERE id=?", listOf(member)).map { car(it[0]) } }
@@ -321,11 +325,12 @@ class OfflineFleetStore internal constructor(
 		val arguments = cars.map { it.id } + (if (members.isEmpty()) emptyList() else listOf(id)) + listOf(limit.coerceIn(1, 200).toString(), offset.coerceAtLeast(0).toString())
 		val restriction = if (members.isEmpty()) "" else " AND json_extract(e.data,'$.consistId')=?"
 		val history = db.rows("SELECT e.data FROM events e WHERE e.id IN (SELECT ec.event_id FROM event_cars ec WHERE ec.car_id IN (${cars.joinToString(",") { "?" }}))$restriction ORDER BY e.timestamp DESC,e.id DESC LIMIT ? OFFSET ?", arguments).map { TransitJson.decodeFromString<FleetObservation>(it[0]) }
-		FleetDetail(cars, history, manifest.generatedAt)
+		val detail = FleetDetail(cars, history, manifest.generatedAt)
+		if (betaAvailability) BetaAvailability.fleet(detail, excludedMembers(db, history.flatMap { it.cars } + cars.flatMap { it.last?.cars.orEmpty() })) else detail
 	}
 	suspend fun fleet(query: Map<String, String> = emptyMap()): FleetPage = query { db, manifest ->
 		val grouping = if (query["view"] == "cars") "id" else "COALESCE(json_extract(data,'$.fixedSet'),id)"
-		val (condition, values) = selection(query)
+		val (condition, values) = if (betaAvailability && query.values.any { !BetaAvailability.labelAllowed(it) }) "0=1" to emptyList() else selection(query)
 		val keys = db.rows("SELECT $grouping,json_extract(data,'$.number') FROM cars WHERE $grouping IN (SELECT $grouping FROM cars WHERE $condition)", values)
 		val numbers = mutableMapOf<String, String>()
 		keys.forEach { row -> if (numbers[row[0]]?.let { naturalCompare(row[1], it) < 0 } != false) numbers[row[0]] = row[1] }
@@ -341,8 +346,15 @@ class OfflineFleetStore internal constructor(
 			db.rows("SELECT data FROM meta WHERE key='roster'").firstOrNull()?.firstOrNull()?.let { raw -> add(TransitJson.decodeFromString<Evidence>(raw)) }
 			db.rows("SELECT data FROM meta WHERE key='supplement'").firstOrNull()?.firstOrNull()?.let { raw -> addAll(TransitJson.decodeFromString<List<Evidence>>(raw)) }
 		}
-		FleetPage(rows, ordered.size, page, pages, manifest.generatedAt, coverage, FleetFacets(facet("$.equipment"), facet("$.last.route"), facet("$.estimatedYard.name")), sources)
+		val result = FleetPage(rows, ordered.size, page, pages, manifest.generatedAt, coverage, FleetFacets(facet("$.equipment"), facet("$.last.route"), facet("$.estimatedYard.name")), sources)
+		if (betaAvailability) BetaAvailability.fleet(result, excludedMembers(db, rows.flatMap { it.cars }.flatMap { it.last?.cars.orEmpty() })) else result
 	}
+	/** Look up every known movement member, including cars outside the current query/page. */
+	private fun excludedMembers(db: FleetDatabase, ids: List<String>): Set<String> =
+		ids.distinct().chunked(400).flatMap { batch ->
+			db.rows("SELECT data FROM cars WHERE id IN (${batch.joinToString(",") { "?" }})", batch).map { car(it[0]) }
+		}.let(BetaAvailability::excludedCarIDs)
+
 	private suspend fun <T> query(block: (FleetDatabase, FleetOfflineManifest) -> T): T = withContext(Dispatchers.IO) {
 		val job = currentCoroutineContext()[Job]
 		// Holding state through the read prevents an activation/clear deleting this database mid-query.

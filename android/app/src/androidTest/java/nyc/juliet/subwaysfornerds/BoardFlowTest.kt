@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -55,6 +56,23 @@ class BoardFlowTest {
 	private val fixtures = FixtureRule()
 	private val compose = createAndroidComposeRule<MainActivity>()
 	@get:Rule val rules: RuleChain = RuleChain.outerRule(fixtures).around(compose).around(FailureArtifacts(compose))
+
+	@Test fun betaSearchHidesNjtAndKeepsHobokenPath() {
+		val catalog = nyc.juliet.subwaysfornerds.core.TransitJson.decodeFromString<List<nyc.juliet.subwaysfornerds.core.Station>>(asset("catalog.json"))
+		val hidden = catalog.first { it.isNjt }
+		val path = catalog.first { it.name.contains("Hoboken", ignoreCase = true) && !it.isNjt }
+		compose.waitForDepartures()
+		compose.onNodeWithTag("findStation").performClick()
+		compose.onNodeWithTag("stationSearchField").performTextInput("NJ Transit")
+		compose.waitUntilAtLeastOneExists(hasText("0 station complexes", substring = true), 5_000)
+		compose.onNodeWithTag("station_${hidden.id}").assertDoesNotExist()
+		compose.onRoot().saveScreenshot("beta-no-njt-search")
+		compose.onNodeWithTag("stationSearchField").performTextReplacement("Hoboken")
+		compose.waitUntilAtLeastOneExists(hasTestTag("station_${path.id}"), 5_000)
+		compose.onNodeWithTag("station_${path.id}").assertIsDisplayed().performClick()
+		compose.waitUntilAtLeastOneExists(hasText(path.name), 5_000)
+		compose.onRoot().saveScreenshot("beta-path-hoboken")
+	}
 
 	@Test fun recordedBoardShowsLiveGroupedDepartures() {
 		compose.waitForDepartures()

@@ -279,7 +279,11 @@ private fun LazyListScope.boardContent(model: AppModel, open: (Route) -> Unit, s
 		}
 		return
 	}
-	if (external && station != null) { njtDeparturesSection(station, configured = false); return }
+	if (external && station != null) {
+		if (station.isNjt) njtDeparturesSection(station, configured = false)
+		else section("external") { row { RowContainer { Notice("Live departures are not connected for this station.") } } }
+		return
+	}
 
 	val error = model.boardError
 	val degraded = BoardLogic.degraded(board, model.combinedBoard, now)
@@ -342,7 +346,7 @@ private fun StationActions(model: AppModel, open: (Route) -> Unit, external: Boo
 	// External stations have no alerts of their own to count, so their button opens the operator's alerts page.
 	val count = if (external) 0 else model.displayBoard?.alerts?.size ?: 0
 	IconButton(
-		onClick = { if (external) openLink(context, TransitLinks.njtAlerts) else model.navigator.push(Route.Alerts) },
+		onClick = { if (external && model.station?.isNjt == true) openLink(context, TransitLinks.njtAlerts) else model.navigator.push(Route.Alerts) },
 		modifier = Modifier.testTag("stationAlerts").semantics { contentDescription = if (external) "Alerts" else "Alerts, $count" },
 	) {
 		Box {

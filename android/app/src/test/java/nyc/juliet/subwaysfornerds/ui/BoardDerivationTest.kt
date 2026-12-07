@@ -30,7 +30,7 @@ class BoardDerivationTest {
 		model = harness.onModel {
 			AppModel(harness.scope, AppDependencies(
 				settingsStore = harness.storage,
-				cache = { endpoint -> AndroidTransitCache(File(harness.directory, "cache"), endpoint, clock) },
+				cache = { endpoint -> AndroidTransitCache(File(harness.directory, "cache"), endpoint, clock = clock) },
 				transit = { service },
 				fleet = null,
 				location = harness.location,

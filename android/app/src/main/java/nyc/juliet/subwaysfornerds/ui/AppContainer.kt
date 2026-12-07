@@ -84,7 +84,7 @@ class AppContainer(private val context: Context) {
 		return AppDependencies(
 			settingsStore = DeviceSettingsStorage(settingsStore),
 			cache = { endpoint -> AndroidTransitCache(context, endpoint) },
-			transit = { endpoint -> ClientTransitService(TransitClient(endpoint)) },
+			transit = { endpoint -> ClientTransitService(TransitClient(endpoint, betaAvailability = true)) },
 			fleet = OfflineFleetStorage(context, fleetStore),
 			location = if (options?.location != null) FixedLocationSource(options.location) else DeviceLocationSource(location, flags),
 			widgets = AppWidgetHooks(context),

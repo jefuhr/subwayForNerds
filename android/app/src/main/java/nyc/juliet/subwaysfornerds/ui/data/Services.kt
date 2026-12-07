@@ -36,6 +36,7 @@ interface TransitService {
 	suspend fun trip(key: String, progress: TransferSink? = null): TripDetail
 	suspend fun transfers(key: String, stopID: String, sequence: Int?, progress: TransferSink? = null): TransferResult
 	suspend fun context(stationID: String, progress: TransferSink? = null): StationContext
+	fun knownExcludedFleetIDs(): Set<String> = emptySet()
 	suspend fun fleet(query: Map<String, String>, progress: TransferSink? = null): FleetPage
 	suspend fun fleetDetail(kind: String, id: String, progress: TransferSink? = null): FleetDetail
 	suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob
@@ -110,6 +111,7 @@ interface FleetStorage {
 	/** Clears a failed or expired outcome once it is shown. An active download is never cleared. */
 	suspend fun acknowledgeOutcome()
 	suspend fun delete()
+	suspend fun excludedCarIDs(ids: List<String>): Set<String> = emptySet()
 	suspend fun page(query: Map<String, String>): FleetPage
 	/** Saved history pages beyond the online endpoint's 200-event limit. */
 	suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail

@@ -69,4 +69,96 @@ class BetaStorageTest {
 			assertEquals(snapshot.settings, AndroidSettingsStore(root, betaAvailability = false).load())
 		} finally { root.deleteRecursively() }
 	}
+	@Test fun sharedPlatformMigrationRetainsAllowedSiblingInRawBytesAndPartialTrip() = runTest {
+		val root = Files.createTempDirectory("beta-shared-platform").toFile()
+		try {
+			val legacy = OnwardStop(path.id, "legacy-hidden", "NJ Transit platform")
+			val sibling = OnwardStop(path.id, "path-platform", "PATH platform")
+			val row = Departure("row", "trip", "PATH", "Hoboken", "TO_NJ", "origin", "origin", "",
+				pattern = "", patternSource = "", location = "", feed = "path", timestamp = 100.0, onward = listOf(legacy, sibling),
+				changes = listOf(TripChange("board", "track", "changed", "Track", affectedStops = listOf("origin"), stopIndices = listOf(4)),
+					TripChange("sibling", "boarding", "changed", "Boarding", affectedStops = listOf(sibling.stopId), stopIndices = listOf(6))))
+			val raw = AndroidTransitCache(root, "https://example.test/", betaAvailability = false, clock = { 100.0 })
+			raw.saveBoard(Board(path, 100.0, departures = listOf(row)))
+			raw.saveDeparture(row, path, true)
+			val beta = AndroidTransitCache(root, "https://example.test/", betaAvailability = true, clock = { 100.0 })
+			assertEquals(listOf(sibling), beta.loadBoard(path.id)!!.departures.single().onward)
+			val detail = beta.tripSnapshot("trip")!!.asDetail()!!.train
+			assertEquals(listOf("origin", sibling.stopId), detail.stops.map { it.id })
+			assertEquals(listOf(listOf(0), listOf(1)), detail.changes!!.map { it.stopIndices })
+			val reopened = AndroidTransitCache(root, "https://example.test/", betaAvailability = false, clock = { 100.0 })
+			assertEquals(listOf(sibling), reopened.loadBoard(path.id)!!.departures.single().onward)
+			assertEquals(listOf(sibling), reopened.tripSnapshot("trip")!!.departure!!.onward)
+		} finally { root.deleteRecursively() }
+	}
+
+	@Test fun savedPartialChangesOnlyUseProvableStopAssociationsAndOriginalBoardingTrackLabel() = runTest {
+		val root = Files.createTempDirectory("beta-partial-changes").toFile()
+		try {
+			val base = TripChange("boarding", "track", "unknown", "Track changed", location = "Union Sq", affectedStops = listOf("origin"), stopIndices = listOf(4))
+			val ahead = base.copy(id = "ahead", kind = "boarding", label = "Boarding changed · ahead at 6 Av", location = "6 Av", affectedStops = listOf("next"), stopIndices = listOf(7))
+			val unproved = base.copy(id = "unproved", affectedStops = emptyList(), stopIndices = listOf(1))
+			val offSnapshot = base.copy(id = "off-snapshot", affectedStops = listOf("old"), stopIndices = listOf(0))
+			val ambiguous = base.copy(id = "ambiguous", affectedStops = listOf("repeat"), stopIndices = listOf(5))
+			val row = Departure("row", "trip", "A", "Destination", "NORTH", "origin", "origin", "",
+				pattern = "", patternSource = "", location = "", feed = "gtfs-l", timestamp = 100.0,
+				onward = listOf(OnwardStop("next", "next", "6 Av"), OnwardStop("repeat", "repeat", "Repeat"), OnwardStop("repeat", "repeat", "Repeat again")),
+				changes = listOf(base, ahead, unproved, offSnapshot, ambiguous))
+			val old = AndroidTransitCache(root, "https://example.test/", betaAvailability = false, clock = { 100.0 })
+			old.saveDeparture(row, path, true)
+			val beta = AndroidTransitCache(root, "https://example.test/", betaAvailability = true, clock = { 100.0 })
+			val partial = beta.tripSnapshot("trip")!!.asDetail()!!.train
+			assertEquals(listOf("origin", "next", "repeat", "repeat"), partial.stops.map { it.id })
+			assertEquals(listOf(listOf(0), listOf(1)), partial.changes!!.map { it.stopIndices })
+			assertEquals(listOf("Track changed", "Boarding changed · ahead at 6 Av"), Display.changesAhead(partial.changes, 0).map { it.label })
+			assertEquals(partial, AndroidTransitCache(root, "https://example.test/", betaAvailability = false, clock = { 100.0 }).tripSnapshot("trip")!!.asDetail()!!.train)
+		} finally { root.deleteRecursively() }
+	}
+
+	@Test fun hiddenTrainFavoritesAreKeptOnDiskButNotNativeAndAllowedDeletionStaysDeleted() = runTest {
+		val root = Files.createTempDirectory("beta-hidden-favorites").toFile()
+		try {
+			val hiddenCar = "nyct:NJT:42"
+			val allowed = "nyct:R160:1"
+			val later = "sir:R44:2"
+			val mixed = listOf(hiddenCar, allowed).sorted()
+			val raw = NerdsCodec.validate(Settings(trainFavorites = TrainFavorites(listOf(hiddenCar, allowed), listOf(mixed, listOf(allowed)))))
+			AndroidSettingsStore(root, betaAvailability = false).save(raw)
+			val beta = AndroidSettingsStore(root, betaAvailability = true)
+			val visible = beta.load()
+			assertEquals(listOf(allowed), visible.trainFavorites.cars)
+			assertEquals(listOf(listOf(allowed)), visible.trainFavorites.consists)
+			assertEquals(raw, AndroidSettingsStore(root, betaAvailability = false).load())
+			beta.save(visible.copy(theme = "hello-kitty", trainFavorites = TrainFavorites(listOf(later))))
+			val disk = AndroidSettingsStore(root, betaAvailability = false).load()
+			assertEquals(setOf(hiddenCar, later), disk.trainFavorites.cars.toSet())
+			assertEquals(listOf(mixed), disk.trainFavorites.consists)
+			assertEquals(listOf(later), beta.load().trainFavorites.cars)
+			assertTrue(beta.load().trainFavorites.consists.isEmpty())
+			beta.replaceFromImport(Settings(trainFavorites = TrainFavorites(listOf("sir:NJT:11", later))), path.id)
+			assertEquals(listOf(later), beta.load().trainFavorites.cars)
+			assertEquals(setOf("sir:NJT:11", later), AndroidSettingsStore(root, betaAvailability = false).load().trainFavorites.cars.toSet())
+		} finally { root.deleteRecursively() }
+	}
+
+	@Test fun newerWireFavoriteMembershipDeletionDoesNotDeleteUnrelatedLocalHiddenPreference() = runTest {
+		val root = Files.createTempDirectory("beta-favorite-wire").toFile()
+		try {
+			val localHidden = "sir:NJT:local"
+			val webHidden = "nyct:NJT:web"
+			val allowed = "nyct:R160:1"
+			val oldWire = NerdsCodec.validate(Settings(trainFavorites = TrainFavorites(listOf(webHidden, allowed))))
+			val raw = oldWire.copy(trainFavorites = oldWire.trainFavorites.copy(cars = oldWire.trainFavorites.cars + localHidden))
+			val baseline = SyncBaseline("user", 1, oldWire, BetaAvailability.settings(oldWire))
+			AndroidSettingsStore(root, betaAvailability = false).saveAccepted(raw, path.id, baseline)
+			val nextWire = oldWire.copy(trainFavorites = TrainFavorites(listOf(allowed)))
+			val beta = AndroidSettingsStore(root, betaAvailability = true)
+			val newBaseline = SyncBaseline("user", 2, nextWire, BetaAvailability.settings(nextWire))
+			beta.saveAccepted(BetaAvailability.settings(nextWire), path.id, newBaseline)
+			assertEquals(listOf(allowed), beta.load().trainFavorites.cars)
+			assertEquals(setOf(localHidden, allowed), AndroidSettingsStore(root, betaAvailability = false).load().trainFavorites.cars.toSet())
+			assertEquals(newBaseline, beta.loadBaseline())
+		} finally { root.deleteRecursively() }
+	}
+
 }

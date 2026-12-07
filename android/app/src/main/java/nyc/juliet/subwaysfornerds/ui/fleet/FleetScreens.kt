@@ -71,6 +71,7 @@ import nyc.juliet.subwaysfornerds.core.FleetRow
 import nyc.juliet.subwaysfornerds.core.LoadProgress
 import nyc.juliet.subwaysfornerds.core.TrainFavorites
 import nyc.juliet.subwaysfornerds.core.TransitJson
+import nyc.juliet.subwaysfornerds.core.TransitException
 import nyc.juliet.subwaysfornerds.ui.AppModel
 import nyc.juliet.subwaysfornerds.ui.components.ChipRow
 import nyc.juliet.subwaysfornerds.ui.components.ChoiceChip
@@ -180,6 +181,7 @@ fun FleetScreen(model: AppModel, initialSearch: String, exit: ScreenExit, close:
 				store.page(query)
 			} else model.service.fleet(query, if (waiting) { update -> if (current == generation) progress = update.load("the fleet inventory") } else null)
 			if (identity != loadKey || current != generation) return
+			model.observeFleetInventory()
 			usingSaved = savedMode
 			data = value
 			error = null
@@ -425,14 +427,32 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 				store.detail(kind, id, 0, 200)
 			} else model.service.fleetDetail(kind, id, if (waiting) { update -> if (current == generation) progress = update.load("this car's history") } else null)
 			if (identity != loadKey || current != generation) return
+			model.observeFleetInventory()
 			usingSaved = savedMode
 			data = value
 			hasMore = savedMode && value.rawHistoryCount == 200
 			error = null
 		} catch (failure: CancellationException) { throw failure }
+		catch (_: TransitException.Excluded) {
+			if (identity != loadKey || current != generation) return
+			// A classified hidden subject invalidates previous history and must not fall back to it.
+			model.markUnavailableFleetFavorite(id)
+			data = null; hasMore = false; usingSaved = false
+			error = "Car history unavailable."
+		}
 		catch (_: Exception) {
 			if (identity != loadKey || current != generation) return
-			val saved = if (store != null && fleet.offlineManifest != null) runCatching { store.detail(kind, id, 0, 200) }.getOrNull() else null
+			val saved = try {
+				if (store != null && fleet.offlineManifest != null) store.detail(kind, id, 0, 200) else null
+			} catch (failure: CancellationException) { throw failure }
+			catch (_: TransitException.Excluded) {
+				if (identity == loadKey && current == generation) {
+					model.markUnavailableFleetFavorite(id)
+					data = null; hasMore = false; usingSaved = false; error = "Car history unavailable."
+				}
+				return
+			} catch (_: Exception) { null }
+			if (identity != loadKey || current != generation) return
 			if (saved != null) {
 				val previous = data
 				if (!force && usingSaved && previous != null && previous.generatedAt == saved.generatedAt) data = FleetDetail(saved.cars, previous.history, saved.generatedAt, previous.rawHistoryCount)
@@ -456,6 +476,12 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 			data = FleetDetail(previous.cars, previous.history + next.history, previous.generatedAt, previous.rawHistoryCount + next.rawHistoryCount)
 			hasMore = next.rawHistoryCount == 200
 		} catch (failure: CancellationException) { throw failure }
+		catch (_: TransitException.Excluded) {
+			if (identity == loadKey && current == generation) {
+				model.markUnavailableFleetFavorite(id)
+				data = null; hasMore = false; usingSaved = false; error = "Car history unavailable."
+			}
+		}
 		catch (_: Exception) { error = "Could not load more saved history. Try again." }
 		finally { loadingMore = false }
 	}

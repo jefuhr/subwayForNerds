@@ -37,22 +37,33 @@ data class CachedTrip(
 	fun asDetail(): TripDetail? {
 		detail?.let { return it }
 		val row = departure ?: return null
-		val stops = buildList<JsonElement> {
-			if (row.onward.firstOrNull()?.stopId != row.stopId) add(buildJsonObject {
-				put("id", row.stopId); put("name", boardingStationName ?: "Boarding stop")
-				boardingStationID?.let { put("stationId", it) }
-				row.arrival?.let { put("arrival", it) }; (row.departure ?: row.time)?.let { put("departure", it) }
-				row.scheduledTrack?.let { put("scheduledTrack", it) }; row.actualTrack?.let { put("actualTrack", it) }
-				row.relationship?.let { put("relationship", it) }
-			})
-			row.onward.forEach { stop -> add(buildJsonObject {
-				put("id", stop.stopId); put("name", stop.name); stop.stationId?.let { put("stationId", it) }; stop.time?.let { put("arrival", it) }
-			}) }
+		val stops = buildList<StopPrediction> {
+			val boarding = StopPrediction(row.stopId, boardingStationName ?: "Boarding stop", boardingStationID,
+				arrival = row.arrival, departure = row.departure ?: row.time, scheduledTrack = row.scheduledTrack,
+				actualTrack = row.actualTrack, relationship = row.relationship)
+			if (row.onward.firstOrNull()?.stopId != row.stopId) add(boarding)
+			row.onward.forEachIndexed { index, stop ->
+				add(if (index == 0 && stop.stopId == row.stopId) boarding.copy(name = stop.name, stationId = stop.stationId,
+					arrival = boarding.arrival ?: stop.time) else StopPrediction(stop.stopId, stop.name, stop.stationId, arrival = stop.time))
+			}
+		}
+		// The server's board annotations use the complete train's original indices.
+		// This partial snapshot may omit skipped or otherwise unavailable stops: do
+		// not invent the missing index offsets or guess which occurrence of a repeated
+		// platform was affected. Exact, unique stop identities are the only proof.
+		val indices = stops.withIndex().groupBy({ it.value.id }, { it.index })
+		val changes = row.changes?.mapNotNull { change ->
+			val mapped = change.affectedStops.distinct().map { indices[it]?.singleOrNull() }
+			if (mapped.isEmpty() || mapped.any { it == null }) return@mapNotNull null
+			val aheadSuffix = " · ahead" + (change.location?.let { " at $it" } ?: "")
+			val label = if (change.kind in listOf("track", "boarding")) change.label.removeSuffix(aheadSuffix) else change.label
+			change.copy(label = label, stopIndices = mapped.filterNotNull().distinct().sorted())
 		}
 		val encoded = TransitJson.encodeToJsonElement(row).jsonObject
 		val train = buildJsonObject {
-			for (field in listOf("changes", "route", "destination", "direction", "assigned", "timestamp", "relationship", "alerts", "consist", "staleAfter", "vehiclePosition")) encoded[field]?.let { put(field, it) }
-			put("key", key); put("tripId", key); put("feed", row.feed); put("stops", JsonArray(stops))
+			for (field in listOf("route", "destination", "direction", "assigned", "timestamp", "relationship", "alerts", "consist", "staleAfter", "vehiclePosition")) encoded[field]?.let { put(field, it) }
+			changes?.let { put("changes", TransitJson.encodeToJsonElement(it)) }
+			put("key", key); put("tripId", key); put("feed", row.feed); put("stops", TransitJson.encodeToJsonElement(stops))
 		}
 		return TransitJson.decodeFromJsonElement(buildJsonObject { put("train", train) })
 	}

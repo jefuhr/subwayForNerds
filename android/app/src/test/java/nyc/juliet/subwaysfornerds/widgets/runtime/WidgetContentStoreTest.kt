@@ -35,6 +35,30 @@ class WidgetContentStoreTest {
 		} finally { root.deleteRecursively() }
 	}
 
+	@Test fun combinedWidgetPreservesSameParentAllowedPlatformAndItsDirection() {
+		val root = Files.createTempDirectory("sfn-widget-shared-platform").toFile()
+		try {
+			val safe = OnwardStop(station.id, "safe-platform", "Subway platform")
+			val hidden = OnwardStop(station.id, "legacy-platform", "NJT platform")
+			val north = board(time = 100.0).departures.single().copy(onward = listOf(hidden, safe))
+			val south = north.copy(key = "south", direction = "SOUTH", onward = listOf(safe))
+			val mixed = board(time = 100.0).copy(departures = listOf(north, south))
+			val other = station.copy(id = "other")
+			val definition = CombinedStation("Combined", listOf(station.id, other.id))
+			val content = WidgetContent(endpoint = "fixture/", stationID = "combined:test", definition = definition, refreshedAt = 100.0,
+				members = listOf(SavedWidgetMember(station, mixed, false), SavedWidgetMember(other, board(other, 100.0), false)))
+			val raw = WidgetContentStore(root)
+			assertTrue(raw.activate(content))
+			val beta = WidgetContentStore(root, betaAvailability = true)
+			val projected = beta.read()!!.members.first().board!!
+			assertEquals(listOf(listOf(safe), listOf(safe)), projected.departures.map { it.onward })
+			val snapshot = WidgetSnapshotFactory.board(projected, Settings(), 100.0, false)
+			assertEquals(listOf("NORTH", "SOUTH"), snapshot.columns.map { it.direction })
+			assertEquals(listOf(1, 1), snapshot.columns.map { it.rows.size })
+			assertEquals(projected, raw.read()!!.members.first().board)
+		} finally { root.deleteRecursively() }
+	}
+
 	@Test fun delayedWidgetFetchCannotOverwriteNewerForegroundPublication() = runTest {
 		val root = Files.createTempDirectory("sfn-widget-activation").toFile()
 		try {

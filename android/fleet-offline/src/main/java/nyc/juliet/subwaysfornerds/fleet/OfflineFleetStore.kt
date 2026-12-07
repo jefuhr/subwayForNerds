@@ -316,12 +316,13 @@ class OfflineFleetStore internal constructor(
 	}
 	/** History remains paged in SQLite beyond 200 events. Each page is capped at 200. */
 	suspend fun fleetDetail(kind: String, id: String, offset: Int = 0, limit: Int = 200): FleetDetail = query { db, manifest ->
-		if (betaAvailability && !BetaAvailability.labelAllowed(id)) throw FleetValidationException("This car or consist is not available.")
+		if (betaAvailability && !BetaAvailability.labelAllowed(id)) throw TransitException.Excluded()
 		val membership = if (kind == "car") null else db.rows("SELECT data FROM consists WHERE id=?", listOf(id)).firstOrNull()?.firstOrNull()
 		val members = membership?.let { TransitJson.decodeFromString<List<String>>(it) }.orEmpty()
 		val cars = if (members.isNotEmpty()) members.flatMap { member -> db.rows("SELECT data FROM cars WHERE id=?", listOf(member)).map { car(it[0]) } }
 			else db.rows("SELECT data FROM cars WHERE id=? OR json_extract(data,'$.fixedSet')=? ORDER BY id", listOf(id, id)).map { car(it[0]) }
 		if (cars.isEmpty()) throw FleetValidationException("This car or consist is not in the saved fleet.")
+		if (betaAvailability && !BetaAvailability.fleetSubjectAllowed(kind, id, cars, excludedMembers(db, cars.map { it.id }))) throw TransitException.Excluded()
 		val arguments = cars.map { it.id } + (if (members.isEmpty()) emptyList() else listOf(id)) + listOf(limit.coerceIn(1, 200).toString(), offset.coerceAtLeast(0).toString())
 		val restriction = if (members.isEmpty()) "" else " AND json_extract(e.data,'$.consistId')=?"
 		val history = db.rows("SELECT e.data FROM events e WHERE e.id IN (SELECT ec.event_id FROM event_cars ec WHERE ec.car_id IN (${cars.joinToString(",") { "?" }}))$restriction ORDER BY e.timestamp DESC,e.id DESC LIMIT ? OFFSET ?", arguments).map { TransitJson.decodeFromString<FleetObservation>(it[0]) }
@@ -349,6 +350,10 @@ class OfflineFleetStore internal constructor(
 		val result = FleetPage(rows, ordered.size, page, pages, manifest.generatedAt, coverage, FleetFacets(facet("$.equipment"), facet("$.last.route"), facet("$.estimatedYard.name")), sources)
 		if (betaAvailability) BetaAvailability.fleet(result, excludedMembers(db, rows.flatMap { it.cars }.flatMap { it.last?.cars.orEmpty() })) else result
 	}
+	/** Classify saved favorite identities without fetching pages or altering the installed pack. */
+	suspend fun excludedCarIDs(ids: List<String>): Set<String> =
+		if (betaAvailability && ids.isNotEmpty()) query { db, _ -> excludedMembers(db, ids) } else emptySet()
+
 	/** Look up every known movement member, including cars outside the current query/page. */
 	private fun excludedMembers(db: FleetDatabase, ids: List<String>): Set<String> =
 		ids.distinct().chunked(400).flatMap { batch ->

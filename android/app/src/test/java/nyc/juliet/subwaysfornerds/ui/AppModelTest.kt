@@ -376,6 +376,43 @@ class AppModelTest {
 		assertEquals("Marine", model.theme.name)
 	}
 
+	@Test fun importedExcludedFleetMembershipIsHiddenFromPreviewAndNativeButPersisted() {
+		start()
+		val hidden = "nyct:NJT:42"
+		val allowed = "nyct:R160:1"
+		val recorded = NerdsCodec.validate(Settings(trainFavorites = nyc.juliet.subwaysfornerds.core.TrainFavorites(
+			listOf(hidden, allowed), listOf(listOf(hidden, allowed)), "anyCar")))
+		onModel { model.previewSettingsFile(NerdsCodec.encode(recorded, STATION)) }
+		val preview = model.pendingImport!!
+		assertEquals(listOf(allowed), preview.settings.trainFavorites.cars)
+		assertTrue(preview.settings.trainFavorites.consists.isEmpty())
+		onModel { model.importSettings(preview) }
+		assertEquals(preview.settings.trainFavorites, model.trainFavorites)
+		assertEquals(recorded.trainFavorites, runBlocking { harness.storage.store.load() }.trainFavorites)
+		onModel { model.toggleFavoriteCar(hidden); model.toggleFavoriteConsist(listOf(allowed, hidden)) }
+		assertEquals(preview.settings.trainFavorites, model.trainFavorites)
+		assertNull(model.pendingImport)
+	}
+
+	@Test fun knownOpaqueFleetFavoritesAreHiddenWithoutDeletingTheirPreferencesOrRequestingThem() {
+		val liveExcluded = "nyct:R160:2"
+		val savedExcluded = "nyct:R160:3"
+		val allowed = "nyct:R160:1"
+		val favorites = NerdsCodec.validate(Settings(trainFavorites = nyc.juliet.subwaysfornerds.core.TrainFavorites(
+			listOf(liveExcluded, savedExcluded, allowed), listOf(listOf(allowed, liveExcluded), listOf(allowed)))))
+		runBlocking { harness.storage.store.save(favorites) }
+		val fleet = FakeFleetStorage(fixturePack().saved()).apply { excludedIDs = setOf(savedExcluded) }
+		harness.fleet = fleet
+		start()
+		transit.excludedFleetIDs = setOf(liveExcluded)
+		onModel { model.refreshFleetFavoriteAvailability() }
+		assertEquals(listOf(allowed), model.trainFavorites.cars)
+		assertEquals(listOf(listOf(allowed)), model.trainFavorites.consists)
+		assertEquals(favorites.trainFavorites, model.settings.trainFavorites)
+		assertFalse(transit.requests.any { it.startsWith("fleet") })
+		assertEquals(favorites.trainFavorites, runBlocking { harness.storage.store.load() }.trainFavorites)
+	}
+
 	@Test fun invalidFilesNeverReplaceSettings() {
 		start()
 		onModel { model.previewSettingsFile("{\"format\":\"something-else\"}") }

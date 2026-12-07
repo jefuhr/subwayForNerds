@@ -71,6 +71,7 @@ object AccountSync {
 			else row.routes.filterNot(BetaAvailability::allows).takeIf { it.isNotEmpty() }?.let { transfers[id] = row.copy(routes = it) }
 		}
 		return native.copy(favorites = restore(native.favorites, web.favorites, projected.favorites),
+			trainFavorites = BetaAvailability.restoreTrainFavorites(native.trainFavorites, web.trainFavorites),
 			hiddenRoutes = restore(native.hiddenRoutes, web.hiddenRoutes, projected.hiddenRoutes),
 			combinedStations = groups, stations = rows(native.stations, web.stations, projected.stations),
 			widgets = native.widgets.copy(stations = rows(native.widgets.stations, web.widgets.stations, projected.widgets.stations)),

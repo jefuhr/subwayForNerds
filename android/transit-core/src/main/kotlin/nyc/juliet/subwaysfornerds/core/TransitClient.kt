@@ -22,7 +22,8 @@ const val LEGACY_PRODUCTION_API_BASE = "https://juliet.nyc/subwaysForNerds/api/v
 sealed class TransitException(message: String) : IOException(message) {
 	class InvalidURL : TransitException("The train feed address is invalid.")
 	class InvalidResponse : TransitException("The train feed returned an invalid response.")
-	class NotFound : TransitException("No longer available in the current feed.")
+	open class NotFound : TransitException("No longer available in the current feed.")
+	class Excluded : NotFound()
 	class HttpStatus(val status: Int) : TransitException("Could not reach the train feed (HTTP $status).")
 	class UnexpectedNotModified : TransitException("The train feed cache is unavailable. Try again.")
 	class BodyTooLarge : TransitException("The response exceeds the safe size limit.")
@@ -115,18 +116,30 @@ class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient 
 	// Unclassified movement context remains; contradictory later rows cannot resurrect
 	// an identity explicitly identified as excluded in this session.
 	private val excludedFleetIDs = mutableSetOf<String>()
+	fun knownExcludedFleetIDs(): Set<String> = synchronized(lock) { excludedFleetIDs.toSet() }
 	private fun fleetInventory(cars: List<FleetCar>): Set<String> = synchronized(lock) {
 		excludedFleetIDs += BetaAvailability.excludedCarIDs(cars)
 		excludedFleetIDs.toSet()
 	}
 	suspend fun fleet(query: Map<String, String> = emptyMap(), progress: TransferProgressHandler? = null): FleetPage =
 		get(listOf("fleet"), query, FleetPage.serializer(), progress).let { page ->
-			if (betaAvailability) BetaAvailability.fleet(page, fleetInventory(page.rows.flatMap { it.cars })) else page
+			if (!betaAvailability) page else {
+				val excluded = fleetInventory(page.rows.flatMap { it.cars })
+				val unavailable = page.rows.filterNot { BetaAvailability.fleetSubjectAllowed(it.kind, it.id, it.cars, excluded) }.map { it.id }
+				val identities = synchronized(lock) { excludedFleetIDs += unavailable; excludedFleetIDs.toSet() }
+				BetaAvailability.fleet(page, identities)
+			}
 		}
 	suspend fun fleetDetail(kind: String, id: String, progress: TransferProgressHandler? = null): FleetDetail {
-		if (betaAvailability && synchronized(lock) { id in excludedFleetIDs }) throw TransitException.NotFound()
+		if (betaAvailability && (!BetaAvailability.labelAllowed(id) || synchronized(lock) { id in excludedFleetIDs })) throw TransitException.Excluded()
 		val detail = get(listOf("fleet", kind, id), decoder = FleetDetail.serializer(), progress = progress)
-		return if (betaAvailability) BetaAvailability.fleet(detail, fleetInventory(detail.cars)) else detail
+		if (!betaAvailability) return detail
+		val excluded = fleetInventory(detail.cars)
+		if (!BetaAvailability.fleetSubjectAllowed(kind, id, detail.cars, excluded)) {
+			synchronized(lock) { excludedFleetIDs += id }
+			throw TransitException.Excluded()
+		}
+		return BetaAvailability.fleet(detail, excluded)
 	}
 	/** Live train placement on the installed track map; the version path segment selects the reviewed topology. */
 	suspend fun trackMapSnapshot(mapVersion: String, progress: TransferProgressHandler? = null): TrackMapSnapshot = get(listOf("track-map", mapVersion, "snapshot"), decoder = TrackMapSnapshot.serializer(), progress = progress)

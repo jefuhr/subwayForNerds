@@ -160,6 +160,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	/** The saved record could not be read; only an explicit import may replace it, and accounts never sync it. */
 	var settingsUnreadable by mutableStateOf(false); private set
 	var pendingImport by mutableStateOf<NerdsFile?>(null)
+	private var pendingImportOriginal: NerdsFile? = null
 	var loaded by mutableStateOf(false); private set
 	private val loadedSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
 	/** Waits until saved settings, station and sync baseline are restored (or found unreadable). */
@@ -174,7 +175,23 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	val offlinePreferences: OfflineSettings get() = settings.offline
 	val hiddenRoutes: List<String> by derivedStateOf(structuralEqualityPolicy()) { settings.hiddenRoutes }
 	val combinedStations: Map<String, CombinedStation> by derivedStateOf(structuralEqualityPolicy()) { settings.combinedStations }
-	val trainFavorites: TrainFavorites get() = settings.trainFavorites
+	private var unavailableFleetFavoriteIDs by mutableStateOf(emptySet<String>())
+	val trainFavorites: TrainFavorites get() = BetaAvailability.trainFavorites(settings.trainFavorites, unavailableFleetFavoriteIDs)
+
+	/** Only positive classification hides an otherwise ordinary-looking saved ID, never a network
+	 * fetch or a guessed roster membership. Stored and account preferences remain unchanged. */
+	suspend fun refreshFleetFavoriteAvailability() {
+		val source = service
+		val ids = (settings.trainFavorites.cars + settings.trainFavorites.consists.flatten()).distinct()
+		val saved = try { fleet.store?.excludedCarIDs(ids).orEmpty() }
+		catch (failure: CancellationException) { throw failure } catch (_: Exception) { emptySet() }
+		if (source === service) unavailableFleetFavoriteIDs = unavailableFleetFavoriteIDs + source.knownExcludedFleetIDs() + saved
+	}
+	fun observeFleetInventory() { unavailableFleetFavoriteIDs = unavailableFleetFavoriteIDs + service.knownExcludedFleetIDs() }
+	fun markUnavailableFleetFavorite(id: String) {
+		observeFleetInventory()
+		unavailableFleetFavoriteIDs = unavailableFleetFavoriteIDs + id
+	}
 	val departureRows: DepartureRowSettings get() = settings.departureRows
 
 	// MARK: Network and catalog
@@ -492,11 +509,12 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		planOffline()
 	}
 	fun toggleFavoriteCar(id: String) {
-		if (!TrainFavorites.validCarID(id)) return
+		if (!TrainFavorites.validCarID(id) || !BetaAvailability.labelAllowed(id) || id in unavailableFleetFavoriteIDs) return
 		updateSettings { value -> val cars = value.trainFavorites.cars; value.copy(trainFavorites = value.trainFavorites.copy(cars = if (id in cars) cars - id else cars + id)) }
 	}
 	fun toggleFavoriteConsist(ids: List<String>) {
-		if (ids.size !in 1..20 || ids.distinct().size != ids.size || !ids.all(TrainFavorites::validCarID)) return
+		if (ids.size !in 1..20 || ids.distinct().size != ids.size || !ids.all(TrainFavorites::validCarID) ||
+			ids.any { !BetaAvailability.labelAllowed(it) || it in unavailableFleetFavoriteIDs }) return
 		updateSettings { value ->
 			val favorites = value.trainFavorites
 			val key = TrainFavorites.consistKey(ids)
@@ -707,9 +725,11 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		settingsWrites.withLock {
 			if (settingsUnreadable && !replacingUnreadable) throw SettingsException("Saved settings could not be read. Restore a .nerds backup first.")
 			val before = settings
-			val valid = BetaAvailability.settings(NerdsCodec.validate(compute(before)))
+			val requested = NerdsCodec.validate(compute(before))
+			val valid = BetaAvailability.settings(requested)
 			val savedStation = stationFor(lastStation ?: stationID, valid)
-			deps.settingsStore.saveAccepted(valid, savedStation, sync, replacingUnreadable)
+			val stored = if (replacingUnreadable) valid.copy(trainFavorites = requested.trainFavorites) else valid
+			deps.settingsStore.saveAccepted(stored, savedStation, sync, replacingUnreadable)
 			// A local edit made while saving stays on top of the accepted settings and saves next.
 			val current = settings
 			val published = if (current == before) valid else runCatching { BetaAvailability.settings(NerdsCodec.validate(SettingsMerge.merge(before, current, valid).settings)) }.getOrDefault(valid)
@@ -766,6 +786,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		try {
 			val file = NerdsCodec.decode(text)
 			val visible = BetaAvailability.settings(file.settings)
+			pendingImportOriginal = file
 			pendingImport = file.copy(settings = visible, lastStation = BetaAvailability.selectedStation(file.lastStation, file.settings, visible, stations))
 			settingsError = null
 			navigator.push(Route.ImportPreview)
@@ -775,11 +796,12 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	}
 	/** Replaces this device's settings with a previewed file. Throws, keeping the preview, if saving fails. */
 	suspend fun importSettings(file: NerdsFile) {
-		val visible = BetaAvailability.settings(file.settings)
-		acceptSettings(lastStation = BetaAvailability.selectedStation(file.lastStation, file.settings, visible, stations), sync = syncBaseline, notify = true, replacingUnreadable = true) { visible }
-		pendingImport = null
+		val original = pendingImportOriginal?.takeIf { pendingImport == file } ?: file
+		val visible = BetaAvailability.settings(original.settings)
+		acceptSettings(lastStation = BetaAvailability.selectedStation(original.lastStation, original.settings, visible, stations), sync = syncBaseline, notify = true, replacingUnreadable = true) { original.settings }
+		pendingImport = null; pendingImportOriginal = null
 	}
-	fun cancelImport() { pendingImport = null }
+	fun cancelImport() { pendingImport = null; pendingImportOriginal = null }
 	fun exportSettings(): String = NerdsCodec.encode(settings, stationID)
 
 	// MARK: Endpoint (debug)
@@ -795,6 +817,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		boardGeneration += 1; catalogGeneration += 1
 		memberBoards = emptyMap(); combinedBoard = null
 		service = deps.transit(normalized)
+		unavailableFleetFavoriteIDs = emptySet()
 		cache = deps.cache(normalized)
 		watchFailures()
 		boardIsCached = true

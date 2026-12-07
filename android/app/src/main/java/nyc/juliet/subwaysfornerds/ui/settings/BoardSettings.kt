@@ -273,6 +273,7 @@ private fun RadiusEditor(radiusFeet: Int, unit: String, identifier: String, comm
 fun FavoriteTrainsScreen(model: AppModel, exit: ScreenExit, close: () -> Unit, open: (Route) -> Unit) {
 	var removedCar by rememberSaveable { mutableStateOf<String?>(null) }
 	var removedConsist by rememberSaveable { mutableStateOf<List<String>?>(null) }
+	LaunchedEffect(model.endpoint, model.settings.trainFavorites, model.fleet.offlineManifest?.id) { model.refreshFleetFavoriteAvailability() }
 	val favorites = model.trainFavorites
 	ListScreen("Favorite trains", exit = exit, onExit = close, tag = "favoriteTrains") {
 		if (removedCar != null || removedConsist != null) section("undo") {

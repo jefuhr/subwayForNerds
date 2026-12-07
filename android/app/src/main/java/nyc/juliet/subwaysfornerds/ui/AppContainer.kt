@@ -119,6 +119,7 @@ class ClientTransitService(private val client: TransitClient) : TransitService {
 	override suspend fun trip(key: String, progress: TransferSink?): TripDetail = client.trip(key, progress)
 	override suspend fun transfers(key: String, stopID: String, sequence: Int?, progress: TransferSink?): TransferResult = client.transfers(key, stopID, sequence, progress)
 	override suspend fun context(stationID: String, progress: TransferSink?): StationContext = client.context(stationID, progress)
+	override fun knownExcludedFleetIDs(): Set<String> = client.knownExcludedFleetIDs()
 	override suspend fun fleet(query: Map<String, String>, progress: TransferSink?): FleetPage = client.fleet(query.filterValues { it.isNotEmpty() }, progress)
 	override suspend fun fleetDetail(kind: String, id: String, progress: TransferSink?): FleetDetail = client.fleetDetail(kind, id, progress)
 	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob = client.prepareFleetPack(selection)
@@ -159,6 +160,7 @@ class OfflineFleetStorage(private val context: Context, private val store: Offli
 		FleetDownloadNotifications.cancelOutcome(context)
 	}
 	override suspend fun delete() { store.clear() }
+	override suspend fun excludedCarIDs(ids: List<String>): Set<String> = store.excludedCarIDs(ids)
 	override suspend fun page(query: Map<String, String>): FleetPage = store.fleet(query)
 	override suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail =
 		store.fleetDetail(if (kind == "cars") "car" else kind, id, offset, limit)

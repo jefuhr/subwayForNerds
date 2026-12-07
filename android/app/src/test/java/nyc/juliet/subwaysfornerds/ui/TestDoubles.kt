@@ -56,6 +56,8 @@ internal fun fixture(name: String): String = ModelHarness::class.java.classLoade
 
 internal class FakeTransit : TransitService {
 	var online = true
+	var excludedFleetIDs: Set<String> = emptySet()
+	override fun knownExcludedFleetIDs(): Set<String> = excludedFleetIDs
 	/** Replaces the recorded board for one fetch, for merge and failure scenarios. */
 	var boardOverride: ((String) -> Board?)? = null
 	val requests = mutableListOf<String>()
@@ -107,6 +109,8 @@ internal fun FleetPackManifest.saved(): FleetOfflineManifest = FleetOfflineManif
  * move [state] the way the worker would: queued, running, finished, failed or expired.
  */
 internal class FakeFleetStorage(var saved: FleetOfflineManifest? = null) : FleetStorage {
+	var excludedIDs: Set<String> = emptySet()
+	override suspend fun excludedCarIDs(ids: List<String>): Set<String> = excludedIDs.intersect(ids.toSet())
 	val state = MutableStateFlow<FleetBackgroundDownload?>(null)
 	val enqueued: MutableList<FleetPackManifest> = java.util.Collections.synchronizedList(mutableListOf())
 	@Volatile var resumes = 0

@@ -33,16 +33,19 @@ class AndroidSettingsStore internal constructor(directory: File, private val bet
 	constructor(context: Context) : this(File(context.applicationContext.filesDir, "settings-v1"), betaAvailability = true)
 	private val storage = AtomicStorage(directory)
 
-	suspend fun load(): Settings = read { it.settings }
+	suspend fun load(): Settings = read { native(it.settings) }
 	suspend fun lastStation(): String = read { it.lastStation }
 	suspend fun recentStations(): List<String> = read { it.recent }
 	suspend fun apiBase(): String = read { it.apiBase }
 	suspend fun loadBaseline(): SyncBaseline? = read { it.baseline }
 	suspend fun snapshot(): LocalSettingsSnapshot = withContext(Dispatchers.IO) { snapshotBlocking() }
 	/** Runtime activation guards use this only on Dispatchers.IO without awaiting other work. */
-	internal fun snapshotBlocking(): LocalSettingsSnapshot = storage.locked { loadDocument().let { LocalSettingsSnapshot(it.settings, it.lastStation, it.apiBase, it.recent, it.baseline) } }
+	internal fun snapshotBlocking(): LocalSettingsSnapshot = storage.locked { loadDocument().let { LocalSettingsSnapshot(native(it.settings), it.lastStation, it.apiBase, it.recent, it.baseline) } }
 
-	suspend fun save(settings: Settings) { val valid = NerdsCodec.validate(settings); update { it.copy(settings = valid) } }
+	suspend fun save(settings: Settings) {
+		val valid = NerdsCodec.validate(settings)
+		update { it.copy(settings = restoreHiddenTrainFavorites(valid, it.settings)) }
+	}
 	suspend fun saveLastStation(id: String) {
 		requireIdentifier(id)
 		update { it.copy(lastStation = id, recent = (listOf(id) + it.recent).distinct().take(32)) }
@@ -64,7 +67,20 @@ class AndroidSettingsStore internal constructor(directory: File, private val bet
 		val validBaseline = baseline?.let { value -> requireIdentifier(value.userID); require(value.revision >= 0); value.copy(settings = NerdsCodec.validate(value.settings), nativeBaseline = value.nativeBaseline?.let(NerdsCodec::validate)) }
 		storage.locked {
 			val current = try { loadDocument() } catch (error: IOException) { if (!replaceUnreadable) throw error else SettingsDocument() }
-			persist(current.copy(settings = valid, lastStation = lastStation, baseline = validBaseline, recent = (listOf(lastStation) + current.recent).distinct().take(32)))
+			// A normal edit cannot delete the hidden memberships it never saw. An explicit
+			// import replaces the preference; a newly accepted wire revision owns web edits.
+			val stored = when {
+				replaceUnreadable -> valid
+				validBaseline != null && validBaseline != current.baseline -> {
+					val prior = current.baseline?.settings?.trainFavorites
+					val original = current.settings.trainFavorites
+					val localOnly = original.copy(cars = original.cars.filterNot { it in prior?.cars.orEmpty() },
+						consists = original.consists.filterNot { it in prior?.consists.orEmpty() })
+					restoreHiddenTrainFavorites(restoreHiddenTrainFavorites(valid, validBaseline.settings), current.settings.copy(trainFavorites = localOnly))
+				}
+				else -> restoreHiddenTrainFavorites(valid, current.settings)
+			}
+			persist(current.copy(settings = stored, lastStation = lastStation, baseline = validBaseline, recent = (listOf(lastStation) + current.recent).distinct().take(32)))
 		}
 	}
 	/** Explicit user import is the only path that may replace an unreadable settings record. */
@@ -86,10 +102,17 @@ class AndroidSettingsStore internal constructor(directory: File, private val bet
 			persist(next)
 		}
 	}
+	private fun native(settings: Settings): Settings = if (betaAvailability) BetaAvailability.settings(settings) else settings
+	private fun restoreHiddenTrainFavorites(next: Settings, original: Settings): Settings = if (!betaAvailability) next else
+		NerdsCodec.validate(next.copy(trainFavorites = BetaAvailability.restoreTrainFavorites(next.trainFavorites, original.trainFavorites)))
+
 	private fun project(value: SettingsDocument): SettingsDocument {
 		if (!betaAvailability) return value
 		val settings = BetaAvailability.settings(value.settings)
-		return value.copy(settings = settings, lastStation = BetaAvailability.selectedStation(value.lastStation, value.settings, settings),
+		// Keep portable car and consist preferences on disk, but never expose them
+		// through the native snapshot/load APIs. Station migration remains destructive
+		// only for the explicitly excluded beta station/filter state.
+		return value.copy(settings = settings.copy(trainFavorites = value.settings.trainFavorites), lastStation = BetaAvailability.selectedStation(value.lastStation, value.settings, settings),
 			recent = value.recent.filter { BetaAvailability.allows(it) && (!it.startsWith("combined:") || it in settings.combinedStations) })
 	}
 

@@ -36,10 +36,25 @@ object BetaAvailability {
 		return value.copy(combinedStations = combined, favorites = value.favorites.filter(::permitted),
 			hiddenRoutes = value.hiddenRoutes.filter(::allows), stations = filters(value.stations),
 			widgets = value.widgets.copy(stations = filters(value.widgets.stations)),
+			trainFavorites = trainFavorites(value.trainFavorites),
 			transfers = value.transfers.copy(stations = value.transfers.stations.mapNotNull { (id, row) ->
 				val routes = row.routes.filter(::allows)
 				if (permitted(id) && (row.routes.isEmpty() || routes.isNotEmpty())) id to row.copy(routes = routes) else null
 			}.toMap()))
+	}
+	/** A consist is an exact membership, not a smaller consist with hidden cars removed. */
+	fun trainFavorites(value: TrainFavorites, inventoryExcluded: Set<String> = emptySet()): TrainFavorites = value.copy(
+		cars = value.cars.filter { labelAllowed(it) && it !in inventoryExcluded },
+		consists = value.consists.filter { ids -> ids.all { labelAllowed(it) && it !in inventoryExcluded } },
+	)
+
+	/** Restore only hidden memberships, never a deleted visible car or whole visible consist. */
+	fun restoreTrainFavorites(visible: TrainFavorites, original: TrainFavorites): TrainFavorites {
+		val allowed = trainFavorites(original)
+		fun <T> restore(native: List<T>, old: List<T>, projected: List<T>): List<T> =
+			(old.filter { it !in projected || it in native } + native.filter { it !in old }).distinct()
+		return visible.copy(cars = restore(visible.cars, original.cars, allowed.cars).sorted(),
+			consists = restore(visible.consists, original.consists, allowed.consists).sortedBy { JsonArray(it.map(::JsonPrimitive)).toString() })
 	}
 	fun selectedStation(id: String, original: Settings, projected: Settings, catalog: List<Station> = emptyList()): String {
 		if (allows(id) && (!id.startsWith("combined:") || id in projected.combinedStations)) return id
@@ -67,30 +82,53 @@ object BetaAvailability {
 		val cars = value.cars.filter { labelAllowed(it.number) && labelAllowed(it.type) }
 		return value.copy(cars = cars).takeIf { value.cars.isEmpty() || cars.isNotEmpty() }
 	}
-	private fun changes(value: List<TripChange>?, removed: Set<String> = emptySet(), indices: Map<Int, Int>? = null, unknownIndexSpace: Boolean = false): List<TripChange>? =
+	private fun changes(value: List<TripChange>?, removed: Set<String> = emptySet(), indices: Map<Int, Int>? = null, unknownIndexSpace: Boolean = false, knownStopIDs: Set<String> = emptySet()): List<TripChange>? =
 		value?.mapNotNull { change ->
 			if (!change.affectedStops.all { allows(it) && it !in removed } ||
 				containsHidden(TransitJson.encodeToJsonElement(TripChange.serializer(), change), prose = true)) return@mapNotNull null
 			val remapped = indices?.let { map -> change.stopIndices.mapNotNull { map[it] } } ?: change.stopIndices
-			if (remapped.size != change.stopIndices.size || unknownIndexSpace && remapped.isNotEmpty()) null else change.copy(stopIndices = remapped)
+			if (remapped.size != change.stopIndices.size) return@mapNotNull null
+			if (unknownIndexSpace && remapped.isNotEmpty()) {
+				// The original positions are unsafe, but exact surviving identities can
+				// still drive board annotations or later partial-trip reconstruction.
+				if (change.affectedStops.isEmpty() || !change.affectedStops.all { it in knownStopIDs }) return@mapNotNull null
+				change.copy(stopIndices = emptyList())
+			} else change.copy(stopIndices = remapped)
 		}
 	private fun zoneAllowed(zone: SlowZoneEstimate, removed: Set<String>) =
 		listOf(zone.from, zone.to, zone.segment, zone.kind, zone.since, zone.through).all(::labelAllowed) && zone.from !in removed && zone.to !in removed
-	private fun onwardAllowed(stop: OnwardStop) = labelAllowed(stop.stationId) && labelAllowed(stop.stopId) && labelAllowed(stop.name)
-	private fun removedOnward(rows: List<Departure>): Set<String> = rows.flatMap { row ->
-		row.onward.filterNot(::onwardAllowed).flatMap { listOf(it.stationId, it.stopId) }
-	}.toSet()
-	fun departure(value: Departure): Departure? = departure(value, emptySet())
+	private data class StopIdentity(val stopID: String, val stationID: String?, val name: String) {
+		val allowed: Boolean get() = labelAllowed(stopID) && labelAllowed(stationID) && labelAllowed(name)
+	}
+
+	/** Negative platform evidence is not negative evidence about a permitted sibling's parent.
+	 * An otherwise opaque parent with no surviving child is unsafe as an annotation reference.
+	 * Evidence of a surviving child (even in a different row) or a visible station protects it. */
+	private fun removedStopReferences(stops: List<StopIdentity>, visibleStations: Set<String> = emptySet()): Set<String> {
+		val excluded = stops.filterNot { it.allowed }
+		val stopIDs = excluded.map { it.stopID }.toSet()
+		val parents = stops.filter { it.allowed && it.stopID !in stopIDs }.mapNotNull { it.stationID }.toSet() + visibleStations
+		return stopIDs + excluded.mapNotNull { it.stationID }.filter { !labelAllowed(it) || it !in parents }
+	}
+	private fun onwardAllowed(stop: OnwardStop) = StopIdentity(stop.stopId, stop.stationId, stop.name).allowed
+	private fun removedOnward(rows: List<Departure>, original: Station? = null, visible: Station? = null): Set<String> {
+		val parts = original?.parts.orEmpty().filterNot { part -> visible?.parts?.any { it.id == part.id } == true }
+		val parents = setOfNotNull(visible?.id) + visible?.parts.orEmpty().map { it.stationId }
+		return removedStopReferences(rows.flatMap { row -> row.onward.map { StopIdentity(it.stopId, it.stationId, it.name) } }, parents) +
+			parts.map { it.id }
+	}
+	fun departure(value: Departure): Departure? = departure(value, removedOnward(listOf(value)))
 	private fun departure(value: Departure, knownRemoved: Set<String>): Departure? {
 		if (!listOf(value.key, value.tripKey, value.feed, value.route, value.stopId, value.partId, value.location, value.area, value.destination, value.direction).all(::labelAllowed)) return null
 		if (value.stopId in knownRemoved || value.partId in knownRemoved) return null
 		val (retained, excluded) = value.onward.partition { onwardAllowed(it) && it.stationId !in knownRemoved && it.stopId !in knownRemoved }
-		val removed = knownRemoved + excluded.flatMap { listOf(it.stationId, it.stopId) }
+		val removed = knownRemoved
 		return value.copy(onward = retained, stopsAway = value.stopsAway.takeIf { excluded.isEmpty() },
 			pattern = value.pattern.takeIf(::labelAllowed).orEmpty(), patternSource = value.patternSource.takeIf(::labelAllowed).orEmpty(),
 			scheduledTrack = value.scheduledTrack?.takeIf(::labelAllowed), actualTrack = value.actualTrack?.takeIf(::labelAllowed),
 			relationship = value.relationship?.takeIf(::labelAllowed), basis = value.basis?.takeIf(::labelAllowed), alerts = value.alerts.filter(::labelAllowed),
-			changes = changes(value.changes, removed, unknownIndexSpace = excluded.isNotEmpty()),
+			changes = changes(value.changes, removed, unknownIndexSpace = excluded.isNotEmpty(),
+				knownStopIDs = setOf(value.stopId) + retained.map { it.stopId }),
 			slowZone = value.slowZone?.takeIf { zoneAllowed(it, removed) }, vehiclePosition = value.vehiclePosition?.takeIf { position(it, removed) }, consist = consist(value.consist))
 	}
 	fun alert(value: ServiceAlert): ServiceAlert? = alert(value, emptySet())
@@ -102,7 +140,7 @@ object BetaAvailability {
 	}
 	fun board(value: Board): Board? {
 		val station = station(value.station) ?: return null
-		val removed = removedOnward(value.departures)
+		val removed = removedOnward(value.departures, value.station, station)
 		val alerts = value.alerts.mapNotNull { alert(it, removed) }
 		val suppressed = (value.alerts - alerts.toSet()).flatMap { listOf(it.id, it.title) }.toSet()
 		return value.copy(station = station, alerts = alerts, departures = value.departures.mapNotNull { departure(it, removed) }.map { row ->
@@ -114,10 +152,12 @@ object BetaAvailability {
 	fun detail(value: TripDetail): TripDetail? {
 		val train = value.train
 		if (!listOf(train.key, train.feed, train.route, train.tripId, train.destination, train.direction).all(::labelAllowed)) return null
-		val retained = train.stops.withIndex().filter { labelAllowed(it.value.id) && labelAllowed(it.value.stationId) && labelAllowed(it.value.name) }
+		val removed = removedStopReferences(train.stops.map { StopIdentity(it.id, it.stationId, it.name) })
+		val retained = train.stops.withIndex().filter { (_, stop) ->
+			StopIdentity(stop.id, stop.stationId, stop.name).allowed && stop.id !in removed && stop.stationId !in removed
+		}
 		val indices = retained.mapIndexed { index, original -> original.index to index }.toMap()
 		val removedIndices = train.stops.indices.filterNot { it in indices }.toSet()
-		val removed = removedIndices.flatMap { index -> train.stops[index].let { listOfNotNull(it.id, it.stationId) } }.toSet()
 		val stops = retained.map { (_, stop) ->
 			stop.copy(changes = changes(stop.changes, removed, indices),
 				scheduledTrack = stop.scheduledTrack?.takeIf(::labelAllowed), actualTrack = stop.actualTrack?.takeIf(::labelAllowed),
@@ -144,7 +184,7 @@ object BetaAvailability {
 			// The shape identifies the original complete pattern. Removing a stop while
 			// retaining that shape would invent a different pattern.
 			scheduledPattern = train.scheduledPattern?.takeIf { pattern ->
-				pattern.stops.none { it in removed } && !containsHidden(TransitJson.encodeToJsonElement(ScheduledPattern.serializer(), pattern), prose = true)
+				removedIndices.isEmpty() && pattern.stops.none { it in removed } && !containsHidden(TransitJson.encodeToJsonElement(ScheduledPattern.serializer(), pattern), prose = true)
 			},
 			trainId = train.trainId?.takeIf(::labelAllowed), startTime = train.startTime?.takeIf(::labelAllowed),
 			serviceDate = train.serviceDate?.takeIf(::labelAllowed), relationship = train.relationship?.takeIf(::labelAllowed))
@@ -159,7 +199,7 @@ object BetaAvailability {
 	fun transfers(value: TransferResult): TransferResult {
 		val station = value.station?.let(::station)
 		val hidden = value.station != null && station == null
-		val removed = removedOnward(value.connections)
+		val removed = removedOnward(value.connections, value.station, station)
 		return value.copy(station = station, connections = if (hidden) emptyList() else value.connections.mapNotNull { departure(it, removed) },
 			sources = value.sources.mapNotNull(::source), message = value.message?.takeIf { !hidden && labelAllowed(it) })
 	}
@@ -202,6 +242,15 @@ object BetaAvailability {
 		}
 		return value.copy(rows = rows, facets = value.facets.copy(equipment = value.facets.equipment.filter(::labelAllowed), route = value.facets.route.filter(::labelAllowed), yard = value.facets.yard.filter(::labelAllowed)),
 			coverage = value.coverage.filter { labelAllowed(it.category) && labelAllowed(it.note) }, sources = value.sources.filter(::evidence), error = value.error?.takeIf(::labelAllowed))
+	}
+	/** A detail has a requested subject as well as historical co-members. Do not turn an
+	 * excluded subject into a page about an otherwise harmless companion. */
+	fun fleetSubjectAllowed(kind: String, id: String, cars: List<FleetCar>, inventoryExcluded: Set<String> = emptySet()): Boolean {
+		val excluded = inventoryExcluded + excludedCarIDs(cars)
+		if (!labelAllowed(id) || id in excluded) return false
+		// Missing metadata is not proof about a car subject. For a known consist,
+		// however, an entirely excluded membership is not a visible consist.
+		return kind in listOf("car", "cars") || cars.isEmpty() || cars.any { it.id !in excluded && carAllowed(it) }
 	}
 	fun fleet(value: FleetDetail, inventoryExcluded: Set<String> = emptySet()): FleetDetail {
 		val excluded = inventoryExcluded + excludedCarIDs(value.cars)

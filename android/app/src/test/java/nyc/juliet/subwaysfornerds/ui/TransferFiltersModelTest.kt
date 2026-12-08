@@ -113,7 +113,7 @@ class TransferFiltersModelTest {
 		harness.storage.failSave = null
 		onModel { model.setTransferDirection(target, "SOUTH") }
 		waitForSaved("the retry to save") { it.transfers.stations[target] == TransferFilter("SOUTH") }
-		assertNull(model.settingsError)
+		waitFor("the retry to clear the save error") { model.settingsError == null }
 	}
 
 	@Test fun openingTheTransferStationBoardKeepsTheTrainAndTransferToReturnTo() {

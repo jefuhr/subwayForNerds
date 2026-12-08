@@ -1,3 +1,4 @@
+import { fleetWalHealth } from './fleet-wal.mjs';
 import { Worker } from 'node:worker_threads';
 import type { FleetDetail, FleetPage, FleetSnapshot } from '../shared/fleet';
 import type { Train } from '../shared/types';
@@ -28,7 +29,7 @@ export class FleetService {
   private writing = false;
   private writeDone: Promise<void> = Promise.resolve();
   private closing = false;
-  constructor(file: string) {
+  constructor(readonly file: string) {
     this.worker = new Worker(new URL('./fleet-worker.mjs', import.meta.url), { workerData: { file } });
     this.ready = new Promise((resolve, reject) => this.pending.set(0, { resolve, reject }));
     this.worker.on('message', ({ id, value, error }) => {
@@ -49,6 +50,7 @@ export class FleetService {
     const id = ++this.serial;
     return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.worker.postMessage({ id, action, args }); });
   }
+  walHealth() { try { return fleetWalHealth(this.file); } catch { return { status: 'unknown' as const }; } }
   list(query: Record<string, string>, now: number) { return this.call<FleetPage>('list', query, now); }
   detail(id: string, now: number) { return this.call<FleetDetail | undefined>('detail', id, now); }
   observe(snapshots: FleetSnapshot[], now: number) {

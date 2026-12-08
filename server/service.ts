@@ -266,7 +266,23 @@ export class TransitService {
       if (!Array.isArray(rows) || rows.length >= 50000) throw new Error('Fleet inventory exceeds import limit');
       await this.fleet!.call('importRoster', rows, new Date().toISOString().slice(0, 10));
     }, 86400000);
-    this.schedule(async () => { await this.fleet!.call('cleanup', nowSeconds()); }, 86400000);
+    let lastWalStatus = 'unknown';
+    this.schedule(async () => {
+      const health = this.fleet!.walHealth();
+      if (health.status !== lastWalStatus && health.status !== 'ok') console.warn('Fleet WAL health:', JSON.stringify(health));
+      lastWalStatus = health.status;
+    }, 60000);
+    let nextCleanupAt = 0;
+    this.schedule(async () => {
+      const now = nowSeconds();
+      if (now < nextCleanupAt) return;
+      while (!this.stopped) {
+        const result = await this.fleet!.call<'more' | 'done' | 'deferred'>('cleanupBatch', now);
+        if (result === 'deferred') return; // Retry in one minute without pinning a reader.
+        if (result === 'done') { nextCleanupAt = now + 86400; return; }
+        // Each batch is a separate worker message/transaction: observation writes can interleave.
+      }
+    }, 60000);
   }
   startContext() {
     const jobs: { id: string; url: string; interval: number; apply: (r: any) => void }[] = [

@@ -1,6 +1,8 @@
-import { DatabaseSync } from 'node:sqlite';
+import { fork } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { link, mkdtemp, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fleetReaderTimeoutMs, watchFleetReader } from '../server/fleet-wal.mjs';
 
 const [action, input, output] = process.argv.slice(2);
 if (!['backup', 'check'].includes(action) || !input || (action === 'backup' && !output)) {
@@ -8,11 +10,28 @@ if (!['backup', 'check'].includes(action) || !input || (action === 'backup' && !
 }
 const file = resolve(input);
 if (!existsSync(file)) throw new Error('Source database does not exist');
-if (output && existsSync(resolve(output))) throw new Error('Destination exists; refusing to overwrite it');
-const db = new DatabaseSync(file, { readOnly: true });
+const destination = output && resolve(output);
+if (destination && existsSync(destination)) throw new Error('Destination exists; refusing to overwrite it');
+// Only a completed, validated backup becomes visible at the requested path.
+const staging = action === 'backup' ? await mkdtemp(join(dirname(destination), '.fleet-backup-')) : undefined;
+const snapshot = staging && join(staging, 'snapshot.sqlite');
 try {
-  const result = db.prepare('PRAGMA integrity_check').all();
-  if (result.length !== 1 || result[0].integrity_check !== 'ok') throw new Error('Database integrity check failed');
-  if (action === 'backup') { db.prepare('VACUUM INTO ?').run(resolve(output)); console.log(`Consistent snapshot created: ${resolve(output)}`); }
-  else console.log('Database integrity: ok');
-} finally { db.close(); }
+  await new Promise((resolve, reject) => {
+    const child = fork(new URL('./fleet-db-worker.mjs', import.meta.url), [action, file, ...(snapshot ? [snapshot] : [])]);
+    let failure;
+    const abort = error => { failure ??= error; child.kill('SIGKILL'); };
+    const stopWatch = watchFleetReader(file, {}, abort);
+    const timeout = setTimeout(() => abort(new Error('Fleet database operation timed out')), fleetReaderTimeoutMs);
+    child.on('message', message => { if (message === 'readerReleased') stopWatch(); });
+    child.once('error', error => { failure = error; });
+    child.once('close', code => {
+      clearTimeout(timeout); stopWatch();
+      if (failure || code !== 0) reject(failure || new Error(`Fleet database operation failed (${code})`));
+      else resolve();
+    });
+  });
+  if (snapshot) {
+    await link(snapshot, destination); // Atomic and refuses overwrite even if another command won the race.
+    console.log(`Consistent snapshot created: ${destination}`);
+  } else console.log('Database integrity: ok');
+} finally { if (staging) await rm(staging, { recursive: true, force: true }); }

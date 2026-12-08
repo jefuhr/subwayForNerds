@@ -1,10 +1,11 @@
-import { Worker } from 'node:worker_threads';
+import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { statfsSync } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readFleetCars } from './fleet-store.mjs';
+import { fleetReaderTimeoutMs, watchFleetReader } from './fleet-wal.mjs';
 import { packProgress } from './fleet-pack-progress.mjs';
 import type { FleetPackManifest, FleetPackProgress, FleetPackSelection } from '../shared/offline';
 
@@ -15,14 +16,14 @@ const maximumCacheBytes = 6 * 1024 ** 3;
 type PackState = { jobId: string; state: 'preparing' | 'ready' | 'unavailable'; manifest?: FleetPackManifest; progress?: FleetPackProgress; error?: string };
 type PackJob = PackState & { key: string; createdAt: number };
 type WorkerResult = Omit<FleetPackManifest, 'id' | 'downloadURL'>;
-export interface FleetPackOptions { reserveBytes?: number; availableBytesForTests?: number[]; maximumArtifactBytes?: number; generatedAtForTests?: number }
+export interface FleetPackOptions { reserveBytes?: number; availableBytesForTests?: number[]; maximumArtifactBytes?: number; generatedAtForTests?: number; maximumWalBytes?: number; readerTimeoutMs?: number }
 
 /** The v2 pack is prepared on demand, independently of the legacy full SQLite export. */
 export class FleetPackService {
   ready = false;
   error = '';
   private jobs = new Map<string, PackJob>();
-  private active?: { key: string; worker: Worker; done: Promise<void> };
+  private active?: { key: string; worker: ChildProcess; done: Promise<void> };
   private reserving = false;
   private retained = new Map<string, FleetPackManifest>();
   private leases = new Map<string, number>();
@@ -109,28 +110,31 @@ export class FleetPackService {
     } finally { this.reserving = false; }
     if (this.stopped) { job.state = 'unavailable'; job.error = 'Fleet pack service stopped'; return this.publicState(job); }
     const destination = join(this.directory, `.building-${jobId}.jsonl.gz`);
-    let worker: Worker;
+    let worker: ChildProcess;
     try {
-      worker = new Worker(new URL('./fleet-pack-worker.mjs', import.meta.url), {
-        workerData: { source: this.source, destination, selection, generatedAt, reserveBytes: this.options.reserveBytes,
-          availableBytesForTests: this.options.availableBytesForTests, maximumArtifactBytes: this.options.maximumArtifactBytes ?? maximumCacheBytes },
-      });
+      worker = fork(new URL('./fleet-pack-worker.mjs', import.meta.url), [JSON.stringify({ source: this.source, destination, selection, generatedAt, reportReaderRelease: true, reserveBytes: this.options.reserveBytes,
+          availableBytesForTests: this.options.availableBytesForTests, maximumWalBytes: this.options.maximumWalBytes, readerTimeoutMs: this.options.readerTimeoutMs, maximumArtifactBytes: this.options.maximumArtifactBytes ?? maximumCacheBytes,
+      })], { execArgv: [] });
     } catch (error) {
       job.state = 'unavailable'; job.error = String(error); this.error = job.error;
       return this.publicState(job);
     }
     const done = new Promise<void>(resolve => {
       let result: WorkerResult | undefined, failure: Error | undefined;
-      const timeout = setTimeout(() => { failure = new Error('Fleet pack preparation timed out'); void worker.terminate(); }, 20 * 60_000);
+      const timeout = setTimeout(() => { failure = new Error('Fleet pack preparation timed out'); worker.kill('SIGKILL'); }, this.options.readerTimeoutMs ?? fleetReaderTimeoutMs);
       timeout.unref();
-      worker.on('message', message => {
+      const stopWatch = watchFleetReader(this.source, this.options, error => {
+        failure ??= error; worker.kill('SIGKILL');
+      });
+      worker.on('message', (message: any) => {
+        if (message.readerReleased) { stopWatch(); return; }
         if (message.progress) { job.progress = message.progress; return; }
         if (result || failure) return;
         if (message.error) failure = new Error(message.error); else result = message;
       });
       worker.once('error', error => { failure = error; });
-      worker.once('exit', async code => {
-        clearTimeout(timeout);
+      worker.once('close', async code => {
+        clearTimeout(timeout); stopWatch();
         let published: FleetPackManifest | undefined, failed: string | undefined;
         try {
           if (failure || !result || code !== 0 || this.stopped) throw failure || new Error(`Pack worker exited (${code})`);
@@ -228,7 +232,7 @@ export class FleetPackService {
 
   async stop() {
     this.stopped = true;
-    await this.active?.worker.terminate();
+    this.active?.worker.kill('SIGKILL');
     await this.active?.done;
   }
 }

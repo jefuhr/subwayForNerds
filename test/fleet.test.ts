@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -72,7 +73,7 @@ test('backup and restart preserve last seen; retention removes events, never the
   let db: FleetStore | undefined;
   try {
     db = new FleetStore(join(dir, 'fleet.sqlite')); db.observe([snapshot()], now);
-    db.backup(join(dir, 'backup.sqlite')); db.close();
+    execFileSync(process.execPath, ['scripts/fleet-db.mjs', 'backup', join(dir, 'fleet.sqlite'), join(dir, 'backup.sqlite')]); db.close();
     db = new FleetStore(join(dir, 'backup.sqlite'));
     assert.equal(db.detail('nyct:R160:1', now)!.cars[0].last!.timestamp, now);
     assert.equal(db.detail('nyct:R160:1', now)!.cars[0].reporting, false);

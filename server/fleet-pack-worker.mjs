@@ -1,4 +1,4 @@
-import { parentPort, workerData } from 'node:worker_threads';
+import { parentPort, workerData as threadData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { createWriteStream, statfsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -8,10 +8,20 @@ import { pipeline } from 'node:stream/promises';
 import { once } from 'node:events';
 import { createGzip } from 'node:zlib';
 import { dirname } from 'node:path';
+import { acquireFleetReader, fleetReaderGuard } from './fleet-wal.mjs';
 import { readFleetCars } from './fleet-store.mjs';
 import { packProgress } from './fleet-pack-progress.mjs';
 
-let source;
+// A service-owned child process can be killed even during synchronous SQLite
+// work; the worker-thread interface remains available to focused tests.
+const workerData = threadData ?? JSON.parse(process.argv[2]);
+const port = parentPort ?? {
+  postMessage: message => { if (process.connected) process.send(message); },
+  close: () => { process.removeListener('disconnect', parentGone); if (process.connected) process.disconnect(); },
+};
+function parentGone() { process.exit(1); }
+if (!parentPort) process.once('disconnect', parentGone);
+let source, releaseReader, guard;
 let gzip, writing;
 const reserve = workerData.reserveBytes ?? 2 * 1024 ** 3;
 const maximumArtifactBytes = workerData.maximumArtifactBytes ?? 6 * 1024 ** 3;
@@ -23,9 +33,10 @@ function report(stage, done = 0, total = 0, force = false) {
 	const at = Date.now();
 	if (!force && stage === reportedStage && at - reportedAt < progressInterval) return;
 	reportedStage = stage; reportedAt = at;
-	parentPort.postMessage({ progress: packProgress(stage, done, total) });
+	port.postMessage({ progress: packProgress(stage, done, total) });
 }
 function space(required = 1024 * 1024) {
+	guard?.();
 	const disk = statfsSync(dirname(workerData.destination));
 	const sequence = workerData.availableBytesForTests;
 	const available = sequence ? sequence[Math.min(checks++, sequence.length - 1)] : disk.bavail * disk.bsize;
@@ -40,6 +51,8 @@ function currentConsist(car, generatedAt) {
 }
 try {
 	report('opening', 0, 0, true);
+	releaseReader = acquireFleetReader(workerData.source);
+	guard = fleetReaderGuard(workerData.source, workerData); guard();
 	source = new DatabaseSync(workerData.source, { readOnly: true });
 	source.exec('PRAGMA busy_timeout=3000; PRAGMA temp_store=MEMORY; BEGIN');
 	const version = source.prepare('SELECT MAX(version) AS version FROM migrations').get()?.version;
@@ -126,7 +139,7 @@ try {
 	let rows = 0;
 	for (const row of firstRecentRow == null ? [] : query.iterate(firstRecentRow, historyStart)) {
 		// This scan can cover millions of rows; consult the clock only every 4,096 of them.
-		if ((++rows & 4095) === 0) report('history', Number(row.rowid) - Number(firstRecentRow) + 1, scanned);
+		if ((++rows & 4095) === 0) { guard(); report('history', Number(row.rowid) - Number(firstRecentRow) + 1, scanned); }
 		let event;
 		try { event = JSON.parse(row.data); } catch { event = null; }
 		// Live observations store the same car IDs in the payload and event_cars.
@@ -157,19 +170,23 @@ try {
 	}
 	report('finishing', 0, 0, true);
 	await line(['end', counts]);
+	guard();
+	source.exec('COMMIT'); source.close(); source = undefined;
+	releaseReader(); releaseReader = undefined; guard = undefined;
+	if (workerData.reportReaderRelease) port.postMessage({ readerReleased: true });
 	gzip.end();
 	await writing;
-	source.exec('COMMIT'); source.close(); source = undefined;
 	const actual = (await stat(workerData.destination)).size;
 	if (archiveByteLength !== actual) throw new Error('Pack archive length mismatch');
-	parentPort.postMessage({ schemaVersion: 2, format: 'fleet-jsonl-v2', compression: 'gzip', generatedAt, historyStart, historyEnd,
+	port.postMessage({ schemaVersion: 2, format: 'fleet-jsonl-v2', compression: 'gzip', generatedAt, historyStart, historyEnd,
 		...(typeof observedAt === 'number' && Number.isFinite(observedAt) ? { observedAt } : {}), selection, counts,
 		archiveByteLength, archiveSha256: digest.digest('hex'), uncompressedByteLength,
 		estimatedSavedByteLength: Math.ceil(uncompressedByteLength * 2.5 + 4 * 1024 ** 2) });
 } catch (error) {
+	source?.close(); source = undefined; releaseReader?.(); releaseReader = undefined;
 	gzip?.destroy(error);
 	await writing?.catch(() => {});
-	parentPort.postMessage({ error: String(error), code: error.code });
+	port.postMessage({ error: String(error), code: error.code });
 } finally {
-	source?.close(); parentPort.close();
+	source?.close(); releaseReader?.(); port.close();
 }

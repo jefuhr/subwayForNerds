@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
+import { acquireFleetReader, walRetainedBytes } from './fleet-wal.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
 const family = type => /^R160[AB]?$/.test(type || '') ? 'R160' : type;
@@ -8,12 +9,14 @@ const carNumberOrder = new Intl.Collator(undefined, { numeric: true });
 export class FleetStore {
   constructor(file) {
     this.current = new Map();
+    this.file = file;
     this.db = new DatabaseSync(file);
     if (this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='migrations'").get()) {
       const version = this.db.prepare('SELECT MAX(version) AS v FROM migrations').get().v;
       if (version !== 1) { this.db.close(); throw new Error('Unsupported fleet schema; restore a compatible backup'); }
     }
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;
+      PRAGMA wal_autocheckpoint=1000; PRAGMA journal_size_limit=${walRetainedBytes};
       CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS cars(id TEXT PRIMARY KEY, data TEXT NOT NULL, last TEXT, signature TEXT);
       CREATE TABLE IF NOT EXISTS assertions(id TEXT PRIMARY KEY, car_id TEXT NOT NULL, data TEXT NOT NULL);
@@ -162,8 +165,16 @@ export class FleetStore {
     const history = this.db.prepare(`SELECT DISTINCT e.id,e.data,e.timestamp FROM events e JOIN event_cars ec ON ec.event_id=e.id WHERE ec.car_id IN (${params}) AND e.timestamp>=? ${members.length ? "AND json_extract(e.data, '$.consistId')=?" : ''} ORDER BY e.timestamp DESC LIMIT 200`).all(...ids, now - 30 * 86400, ...(members.length ? [id] : [])).map(r => JSON.parse(r.data));
     return { cars, history, generatedAt: now };
   }
-  cleanup(now) { this.db.prepare('DELETE FROM events WHERE timestamp<?').run(now - 30 * 86400); }
-  backup(destination) { this.db.prepare('VACUUM INTO ?').run(destination); }
+  cleanupBatch(now) {
+    let release;
+    try { if (this.file !== ':memory:') release = acquireFleetReader(this.file); }
+    catch (error) { if (error.code === 'FLEET_READER_BUSY') return 'deferred'; throw error; }
+    try {
+      const { changes } = this.db.prepare('DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE timestamp<? ORDER BY timestamp LIMIT 5000)').run(now - 30 * 86400);
+      return Number(changes) === 5000 ? 'more' : 'done';
+    } finally { release?.(); }
+  }
+  cleanup(now) { while (this.cleanupBatch(now) === 'more') {} }
   close() { this.db.close(); }
 }
 

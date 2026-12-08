@@ -85,6 +85,7 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
   });
   app.get(api + '/fleet/health', () => ({
     available: !!service.fleet?.initialized && !service.fleet.error, error: service.fleet?.error || null,
+    wal: service.fleet?.walHealth() ?? { status: 'unknown' },
     offline: { available: !!service.offline?.manifest, generatedAt: service.offline?.manifest?.generatedAt ?? null, error: service.offline?.error || null },
     offlineV2: { available: !!service.packs?.ready, error: service.packs?.error || null },
   }));

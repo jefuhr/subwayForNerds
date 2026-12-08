@@ -50,13 +50,13 @@ test('final Docker stage packages both fleet maintenance commands', async () => 
       else await copyFile(source, join(dir, target));
     }
     const source = join(dir, 'source.sqlite'), output = join(dir, 'backup.sqlite');
-    const db = new DatabaseSync(source);
-    db.exec('CREATE TABLE events(id INTEGER PRIMARY KEY); INSERT INTO events VALUES(7)'); db.close();
+    const store = new FleetStore(source);
+    store.db.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY); INSERT INTO sample VALUES(7)'); store.close();
     const packaged = join(dir, 'scripts/fleet-db.mjs');
     await run(process.execPath, [packaged, 'check', source]);
     await run(process.execPath, [packaged, 'backup', source, output]);
     const copy = new DatabaseSync(output, { readOnly: true });
-    try { assert.equal(copy.prepare('SELECT id FROM events').get()!.id, 7); } finally { copy.close(); }
+    try { assert.equal(copy.prepare('SELECT id FROM sample').get()!.id, 7); } finally { copy.close(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -91,8 +91,8 @@ test('next backup reclaims staging abandoned by a killed supervisor', { timeout:
   const source = join(dir, 'source.sqlite'), output = join(dir, 'aborted.sqlite'), next = join(dir, 'next.sqlite');
   let child: ReturnType<typeof spawn> | undefined, groupClosed = false;
   try {
-    const db = new DatabaseSync(source);
-    db.exec('CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB); INSERT INTO events VALUES(1,zeroblob(20000000))'); db.close();
+    const store = new FleetStore(source);
+    store.db.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY,data BLOB); INSERT INTO sample VALUES(1,zeroblob(20000000))'); store.close();
     child = spawn(process.execPath, [cli, 'backup', source, output], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const closed = once(child, 'close').then(value => { groupClosed = true; return value; });
     let staging: string | undefined;
@@ -112,7 +112,7 @@ test('next backup reclaims staging abandoned by a killed supervisor', { timeout:
     await run(process.execPath, [cli, 'backup', source, next]);
     assert.equal(await exists(staging), false, 'confirmed orphan must be reclaimed');
     const restored = new DatabaseSync(next, { readOnly: true });
-    try { assert.equal(restored.prepare('SELECT length(data) AS n FROM events').get()!.n, 20000000); } finally { restored.close(); }
+    try { assert.equal(restored.prepare('SELECT length(data) AS n FROM sample').get()!.n, 20000000); } finally { restored.close(); }
   } finally {
     if (child?.pid && !groupClosed) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
     await rm(dir, { recursive: true, force: true });
@@ -138,8 +138,8 @@ test('reaping never removes staging while a separate child still owns it or an u
   const legacy = join(dir, '.fleet-backup-legacy'), unknown = join(dir, '.fleet-backup-v2-AbCd12');
   let owner: ReturnType<typeof fork> | undefined;
   try {
-    const db = new DatabaseSync(source);
-    db.exec('CREATE TABLE events(id INTEGER PRIMARY KEY); INSERT INTO events VALUES(7)'); db.close();
+    const store = new FleetStore(source);
+    store.db.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY); INSERT INTO sample VALUES(7)'); store.close();
     await mkdir(legacy); await mkdir(unknown);
     await writeFile(script, `import { createBackupStaging, acquireBackupStaging } from ${JSON.stringify(new URL('../scripts/fleet-backup-staging.mjs', import.meta.url).href)};
 import { writeFileSync } from 'node:fs';
@@ -172,9 +172,9 @@ release();`);
 test('backup copies the source read snapshot and committed WAL, while a writer can commit', { timeout: 15000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fleet-backup-snapshot-'));
   const source = join(dir, 'source.sqlite'), output = join(dir, 'output.sqlite');
-  const db = new DatabaseSync(source);
+  const store = new FleetStore(source), db = store.db;
   try {
-    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB); CREATE TABLE latest(v TEXT); INSERT INTO events VALUES(1,zeroblob(20000000)); INSERT INTO latest VALUES('before')");
+    db.exec("CREATE TABLE sample(id INTEGER PRIMARY KEY,data BLOB); CREATE TABLE latest(v TEXT); INSERT INTO sample VALUES(1,zeroblob(20000000)); INSERT INTO latest VALUES('before')");
     const copying = run(process.execPath, [cli, 'backup', source, output]);
     let sawCopy = false;
     for (let i=0;i<2000 && !sawCopy;i++) {
@@ -189,7 +189,7 @@ test('backup copies the source read snapshot and committed WAL, while a writer c
     const restored = new DatabaseSync(output, { readOnly: true });
     try {
       assert.equal(restored.prepare('SELECT v FROM latest').get()!.v,'before');
-      assert.equal(restored.prepare('SELECT length(data) AS n FROM events').get()!.n,20000000);
+      assert.equal(restored.prepare('SELECT length(data) AS n FROM sample').get()!.n,20000000);
       assert.equal(restored.prepare('PRAGMA integrity_check').get()!.integrity_check,'ok');
       assert.equal(restored.prepare('PRAGMA journal_mode').get()!.journal_mode,'delete');
       assert.equal(db.prepare('SELECT v FROM latest').get()!.v,'after');

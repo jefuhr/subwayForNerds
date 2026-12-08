@@ -1,7 +1,7 @@
 import { fork, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { statfsSync } from 'node:fs';
+import { createReadStream, statfsSync } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readFleetCars } from './fleet-store.mjs';
@@ -201,12 +201,27 @@ export class FleetPackService {
     const candidates = await Promise.all([...this.retained.values()].map(async manifest => ({ manifest,
       info: await stat(join(this.directory, `${manifest.id}.jsonl.gz`)).catch(() => undefined) })));
     candidates.sort((a, b) => (a.info?.mtimeMs || 0) - (b.info?.mtimeMs || 0));
-    // Never discard the last readable generation on speculative admission.
-    // A busy reader gate (or later build failure) must not leave no usable pack.
-    const protectedId = candidates.filter(({ manifest, info }) => info?.size === manifest.archiveByteLength).at(-1)?.manifest.id;
+    // Only protect a fresh, digest-verified generation. Size alone cannot
+    // distinguish a corrupted archive. Hash only on the rare low-space path.
+    const cutoff = Date.now() - 24 * hour;
+    const invalid = new Set<string>();
+    let protectedId: string | undefined;
+    for (const { manifest, info } of [...candidates].reverse()) {
+      if (!info || info.mtimeMs <= cutoff || info.size !== manifest.archiveByteLength) continue;
+      const digest = createHash('sha256');
+      for await (const chunk of createReadStream(join(this.directory, `${manifest.id}.jsonl.gz`))) digest.update(chunk);
+      if (digest.digest('hex') === manifest.archiveSha256) { protectedId = manifest.id; break; }
+      invalid.add(manifest.id);
+    }
+    // Keep the existing 24-hour mtime policy even when builds fail repeatedly;
+    // leased files are still protected until their download closes.
+    for (const { manifest, info } of candidates) {
+      if (this.leases.has(manifest.id)) continue;
+      if (invalid.has(manifest.id) || (info && info.mtimeMs <= cutoff)) await this.remove(manifest);
+    }
     for (const { manifest } of candidates) {
       if (free() >= required) break;
-      if (manifest.id === protectedId || this.leases.has(manifest.id)) continue;
+      if (manifest.id === protectedId || this.leases.has(manifest.id) || !this.retained.has(manifest.id)) continue;
       await this.remove(manifest);
     }
   }

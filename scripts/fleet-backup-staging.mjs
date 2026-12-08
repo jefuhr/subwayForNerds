@@ -1,11 +1,20 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, realpathSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { mkdtempSync, realpathSync, readFileSync, readdirSync, rmdirSync, unlinkSync, lstatSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, sep } from 'node:path';
 
 const prefix = '.fleet-backup-v2-';
 const stagingName = /^\.fleet-backup-v2-[A-Za-z0-9]{6}$/;
 const marker = 'fleet-backup-staging-v2\n';
 const markerName = 'owner';
+const createdFiles = new Set([markerName, 'snapshot.sqlite', 'snapshot.sqlite-journal', 'snapshot.sqlite-wal', 'snapshot.sqlite-shm']);
+
+// Both lexical and canonical paths are checked by the CLI; never use the
+// tool's private staging tree as a recovery source or destination.
+export function assertOutsideBackupStaging(path) {
+  if (path.split(sep).some(component => component.startsWith('.fleet-backup-'))) {
+    throw new Error('Input or output cannot be inside the fleet backup staging namespace; preserve recovery files outside it first');
+  }
+}
 
 // Shared locks prove a cooperating supervisor or reader still owns staging.
 // An exclusive rollback-journal lock is necessary to reclaim any orphan.
@@ -21,7 +30,27 @@ function lock(directory, exclusive = false) {
 }
 
 function owned(path) {
-  return stagingName.test(basename(path)) && readFileSync(join(path, markerName), 'utf8') === marker;
+  return stagingName.test(basename(path)) && lstatSync(path).isDirectory() &&
+    lstatSync(join(path, markerName)).isFile() && readFileSync(join(path, markerName), 'utf8') === marker;
+}
+
+// Never recurse. A directory containing an unexpected file, link or nested
+// job is not ours to reclaim; even known files remain untouched in that case.
+export function cleanupBackupStaging(path) {
+  try {
+    if (!owned(path)) { console.warn(`Unexpected backup staging ownership; leaving ${path} intact`); return; }
+    const entries = readdirSync(path, { withFileTypes: true });
+    if (entries.some(entry => !createdFiles.has(entry.name) || !entry.isFile())) {
+      console.warn(`Unexpected contents in backup staging; leaving ${path} intact`);
+      return;
+    }
+    for (const entry of entries) if (entry.name !== markerName) unlinkSync(join(path, entry.name));
+    unlinkSync(join(path, markerName));
+    rmdirSync(path);
+  } catch (error) {
+    // Never retry recursively, even if an external process changed the contents.
+    console.warn(`Could not safely clean backup staging ${path}: ${error.message}`);
+  }
 }
 
 // No deletion of older or unknown directories: they lack this ownership
@@ -34,14 +63,14 @@ function reap(directory) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       if (!entry.isDirectory() || !stagingName.test(entry.name)) continue;
       const path = join(directory, entry.name);
-      let confirmed;
-      try { confirmed = owned(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (confirmed) rmSync(path, { recursive: true, force: true });
+      cleanupBackupStaging(path);
     }
   } finally { release(); }
 }
 
 export function createBackupStaging(directory) {
+  assertOutsideBackupStaging(directory);
+  assertOutsideBackupStaging(realpathSync(directory));
   reap(directory);
   const release = lock(directory);
   let path;
@@ -50,7 +79,7 @@ export function createBackupStaging(directory) {
     writeFileSync(join(path, markerName), marker, { flag: 'wx' });
     return { path, release };
   } catch (error) {
-    try { if (path) rmSync(path, { recursive: true, force: true }); } finally { release(); }
+    try { if (path) cleanupBackupStaging(path); } finally { release(); }
     throw error;
   }
 }

@@ -1,18 +1,24 @@
 import { fork } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { link, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
-import { createBackupStaging } from './fleet-backup-staging.mjs';
+import { existsSync, realpathSync } from 'node:fs';
+import { link } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { assertOutsideBackupStaging, cleanupBackupStaging, createBackupStaging } from './fleet-backup-staging.mjs';
 import { fleetReaderTimeoutMs, watchFleetReader } from '../server/fleet-wal.mjs';
 
 const [action, input, output] = process.argv.slice(2);
 if (!['backup', 'check'].includes(action) || !input || (action === 'backup' && !output)) {
   throw new Error('Usage: node scripts/fleet-db.mjs check <database> | backup <database> <new-snapshot>');
 }
-const file = resolve(input);
-if (!existsSync(file)) throw new Error('Source database does not exist');
-const destination = output && resolve(output);
-if (destination && existsSync(destination)) throw new Error('Destination exists; refusing to overwrite it');
+const inputPath = resolve(input);
+assertOutsideBackupStaging(inputPath);
+if (!existsSync(inputPath)) throw new Error('Source database does not exist');
+const file = realpathSync(inputPath);
+assertOutsideBackupStaging(file);
+const outputPath = output && resolve(output);
+if (outputPath) assertOutsideBackupStaging(outputPath);
+if (outputPath && existsSync(outputPath)) throw new Error('Destination exists; refusing to overwrite it');
+const destination = outputPath && join(realpathSync(dirname(outputPath)), basename(outputPath));
+if (destination) assertOutsideBackupStaging(destination);
 // Only a completed, validated backup becomes visible at the requested path.
 const staging = action === 'backup' ? createBackupStaging(dirname(destination)) : undefined;
 const snapshot = staging && join(staging.path, 'snapshot.sqlite');
@@ -42,7 +48,7 @@ try {
   } else console.log('Database integrity: ok');
 } finally {
   if (staging) {
-    try { await rm(staging.path, { recursive: true, force: true }); }
+    try { cleanupBackupStaging(staging.path); }
     finally { staging.release(); }
   }
 }

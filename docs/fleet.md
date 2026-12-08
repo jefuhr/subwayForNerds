@@ -77,7 +77,8 @@ npm run fleet:db -- check /absolute/path/fleet-snapshot.sqlite
 The destination must not exist and must have room for a full database copy plus
 2 GiB of free-space reserve. On Node.js 22.16 or newer the CLI validates
 the source and performs SQLite's backup API within the same read snapshot.
-It validates the standalone staged copy before publishing it without
+Both check and backup require a nonempty, initialized version-1 fleet schema,
+not a generic SQLite file. The CLI validates the standalone staged copy before publishing it without
 overwriting anything. The copy includes committed WAL content and may include
 free pages; copying only a live `.sqlite` file does not include committed WAL.
 Run large backups off the state volume. Prefer discretionary integrity checks
@@ -88,9 +89,14 @@ the entire group if interrupted. SIGINT/SIGTERM also abort the active reader
 and wait for it to close. A supervisor-only SIGKILL can leave a native reader
 until it yields. On a later backup in the same destination directory, orphan
 staging with the versioned ownership marker is reclaimed only when neither
-a supervisor nor a child holds the staging coordination lock. Never unlink
-`.fleet-backup-jobs.sqlite` or blindly remove hidden staging directories.
-Unmarked/legacy staging requires operator confirmation that no job owns it.
+a supervisor nor a child holds the staging coordination lock. Reclamation
+unlinks only the tool's known regular files and removes the empty directory;
+any unexpected content (including nested directories or links) is reported and
+left intact. Never use a managed `.fleet-backup-*` tree as an input or output,
+even through a symlink. Preserve a recovery candidate outside staging before
+another backup; an ordinary abandoned snapshot is eligible for reclamation.
+Never unlink `.fleet-backup-jobs.sqlite` or blindly remove hidden staging
+directories. Unmarked/legacy or unexpected staging requires operator review.
 
 ### WAL maintenance
 
@@ -104,8 +110,12 @@ V1 and V2 exporters and the backup/check CLI share a separate SQLite reader
 gate (`fleet.sqlite.reader-lock.sqlite`); retention batches defer while the
 gate is held. Do not unlink the gate database: the OS/SQLite release its lock
 when the holder exits. A competing export fails with a retryable error; the
-hourly V1 scheduler retries gate contention after one minute. Existing artifacts
-remain available. Each export uses one consistent source transaction and closes
+hourly V1 scheduler retries gate contention after one minute. During V2
+low-space admission, protect the newest digest-verified unexpired generation
+globally, not one per selection. Expire unleased files at the normal 24-hour
+file-mtime boundary even if the replacement fails; an open download retains
+its lease until closed. A last-good fresh pack may prevent a replacement from
+fitting, while an expired pack is deliberately not kept indefinitely. Each export uses one consistent source transaction and closes
 it before final artifact integrity/compression where possible. No additional
 full-sized copy is needed for exports. Readers abort rather than publish an
 incomplete snapshot if the WAL exceeds 512 MiB or the job reaches 20 minutes.

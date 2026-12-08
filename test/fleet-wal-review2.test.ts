@@ -50,7 +50,7 @@ test('staged recovery input and canonical aliases are refused before its bytes c
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('nested and aliased output destinations refused; unexpected completed backup preserved by sibling reaper', async () => {
+test('nested and aliased output destinations refused; unexpected completed backup preserved by sibling scan', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fleet-stage-output-'));
   try {
     const source = join(dir,'source.sqlite'); initialized(source);
@@ -67,13 +67,13 @@ test('nested and aliased output destinations refused; unexpected completed backu
     const snapshot = join(stage,'snapshot.sqlite'); await copyFile(source,snapshot);
     const prior = await readFile(completed);
     const result = await run(process.execPath, [cli, 'backup', source, join(dir,'next.sqlite')]);
-    assert.match(result.stderr, /Unexpected|unexpected/);
+    assert.match(result.stderr, /Orphaned backup staging:.*bytes/);
     assert.deepEqual(await readFile(completed), prior);
     assert.deepEqual(await readFile(snapshot), prior);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('sibling reaper preserves a genuine old nested live owner and its staging', async () => {
+test('sibling scan preserves a genuine old nested live owner and its staging', async () => {
   const dir = await mkdtemp(join(tmpdir(),'fleet-stage-nested-'));
   let owner: ReturnType<typeof fork> | undefined;
   try {

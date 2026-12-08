@@ -77,8 +77,10 @@ npm run fleet:db -- check /absolute/path/fleet-snapshot.sqlite
 The destination must not exist and must have room for a full database copy plus
 2 GiB of free-space reserve. On Node.js 22.16 or newer the CLI validates
 the source and performs SQLite's backup API within the same read snapshot.
-Both check and backup require a nonempty, initialized version-1 fleet schema,
-not a generic SQLite file. The CLI validates the standalone staged copy before publishing it without
+Both check and backup require a nonempty, initialized fleet schema with
+maximum migration version 1, not a generic SQLite file. Historical ledger rows
+and SQLite's case-insensitive identifiers are supported. The CLI validates the
+standalone staged copy before publishing it without
 overwriting anything. The copy includes committed WAL content and may include
 free pages; copying only a live `.sqlite` file does not include committed WAL.
 Run large backups off the state volume. Prefer discretionary integrity checks
@@ -87,16 +89,18 @@ on the backup rather than the live database.
 Run backups under a supervised process group (or service cgroup), stopping
 the entire group if interrupted. SIGINT/SIGTERM also abort the active reader
 and wait for it to close. A supervisor-only SIGKILL can leave a native reader
-until it yields. On a later backup in the same destination directory, orphan
-staging with the versioned ownership marker is reclaimed only when neither
-a supervisor nor a child holds the staging coordination lock. Reclamation
-unlinks only the tool's known regular files and removes the empty directory;
-any unexpected content (including nested directories or links) is reported and
-left intact. Never use a managed `.fleet-backup-*` tree as an input or output,
-even through a symlink. Preserve a recovery candidate outside staging before
-another backup; an ordinary abandoned snapshot is eligible for reclamation.
-Never unlink `.fleet-backup-jobs.sqlite` or blindly remove hidden staging
-directories. Unmarked/legacy or unexpected staging requires operator review.
+until it yields. On a later backup in the same destination directory, the CLI
+reports marked abandoned staging paths and their logical regular-file bytes
+on stderr and stdout. If another backup owner holds the coordination lock,
+the scan defers rather than guessing which jobs are alive. **No orphan staging
+is automatically deleted or modified.** Only the current invocation's private
+stage is cleaned in its finally block. Never use a managed `.fleet-backup-*`
+tree as an input or output, even through case/Unicode or symlink aliases.
+An operator must stop admission and confirm all relevant supervisors and
+descendants have exited, preserve any needed recovery files outside staging,
+inspect each reported or legacy/unmarked tree, and obtain approval before
+removing it manually. Never unlink `.fleet-backup-jobs.sqlite` or blindly
+remove hidden staging directories.
 
 ### WAL maintenance
 

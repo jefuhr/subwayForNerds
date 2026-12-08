@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, stat, open, readdir, readFile, copyFile, cp, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { execFile, spawn, fork } from 'node:child_process';
@@ -86,7 +87,7 @@ test('busy gate denial preserves the last usable pack under disk pressure', asyn
   } finally { await packs.stop(); store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('next backup reclaims staging abandoned by a killed supervisor', { timeout: 15000 }, async () => {
+test('next backup reports but preserves staging abandoned by a killed supervisor', { timeout: 15000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fleet-orphan-'));
   const source = join(dir, 'source.sqlite'), output = join(dir, 'aborted.sqlite'), next = join(dir, 'next.sqlite');
   let child: ReturnType<typeof spawn> | undefined, groupClosed = false;
@@ -109,8 +110,13 @@ test('next backup reclaims staging abandoned by a killed supervisor', { timeout:
     await closed;
     assert.equal(await exists(output), false);
     assert.ok(await exists(staging), 'supervisor death should leave private staging for recovery');
-    await run(process.execPath, [cli, 'backup', source, next]);
-    assert.equal(await exists(staging), false, 'confirmed orphan must be reclaimed');
+    const prior = await readFile(join(staging,'snapshot.sqlite'));
+    const result = await run(process.execPath, [cli, 'backup', source, next]);
+    assert.deepEqual(await readFile(join(staging,'snapshot.sqlite')),prior);
+    for (const text of [result.stdout, result.stderr]) {
+      assert.ok(text.includes(realpathSync.native(staging)));
+      assert.match(text, /Orphaned backup staging:.*bytes/);
+    }
     const restored = new DatabaseSync(next, { readOnly: true });
     try { assert.equal(restored.prepare('SELECT length(data) AS n FROM sample').get()!.n, 20000000); } finally { restored.close(); }
   } finally {
@@ -131,7 +137,7 @@ test('missing source is not healthy while an existing database without WAL is he
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('reaping never removes staging while a separate child still owns it or an unknown directory', async () => {
+test('orphan detection defers while a separate child owns staging and never deletes unknown directories', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fleet-live-staging-'));
   const source = join(dir, 'source.sqlite');
   const script = join(dir, 'owner.mjs');
@@ -154,11 +160,15 @@ release();`);
     owner = fork(script, [dir], { execArgv: [] });
     const closed = once(owner, 'close');
     const [staging] = await Promise.race([once(owner, 'message'), closed.then(() => { throw new Error('Staging owner exited early'); })]) as [string];
-    await run(process.execPath, [cli, 'backup', source, join(dir, 'copy1.sqlite')]);
+    const live = await run(process.execPath, [cli, 'backup', source, join(dir, 'copy1.sqlite')]);
+    assert.doesNotMatch(live.stderr, /Orphaned backup staging:/);
+    assert.match(live.stderr, /scan deferred/);
     assert.equal(await readFile(join(staging, 'snapshot.sqlite'), 'utf8'), 'active staging');
     owner.kill('SIGKILL'); await closed;
-    await run(process.execPath, [cli, 'backup', source, join(dir, 'copy2.sqlite')]);
-    assert.equal(await exists(staging), false);
+    const dead = await run(process.execPath, [cli, 'backup', source, join(dir, 'copy2.sqlite')]);
+    assert.ok(dead.stderr.includes(realpathSync.native(staging)));
+    assert.match(dead.stderr, /Orphaned backup staging:.*bytes/);
+    assert.equal(await readFile(join(staging, 'snapshot.sqlite'), 'utf8'), 'active staging');
     assert.equal(await exists(legacy), true);
     assert.equal(await exists(unknown), true);
   } finally {

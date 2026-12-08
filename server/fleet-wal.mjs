@@ -6,7 +6,8 @@ export const walReaderBudgetBytes = 512 * 1024 ** 2;
 export const fleetReaderTimeoutMs = 20 * 60_000;
 
 export function fleetWalBytes(file) {
-  try { return statSync(realpathSync(file) + '-wal').size; }
+  const source = realpathSync(file);
+  try { return statSync(source + '-wal').size; }
   catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
 }
 

@@ -1,7 +1,8 @@
 import { fork } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { link, mkdtemp, rm } from 'node:fs/promises';
+import { link, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { createBackupStaging } from './fleet-backup-staging.mjs';
 import { fleetReaderTimeoutMs, watchFleetReader } from '../server/fleet-wal.mjs';
 
 const [action, input, output] = process.argv.slice(2);
@@ -13,19 +14,24 @@ if (!existsSync(file)) throw new Error('Source database does not exist');
 const destination = output && resolve(output);
 if (destination && existsSync(destination)) throw new Error('Destination exists; refusing to overwrite it');
 // Only a completed, validated backup becomes visible at the requested path.
-const staging = action === 'backup' ? await mkdtemp(join(dirname(destination), '.fleet-backup-')) : undefined;
-const snapshot = staging && join(staging, 'snapshot.sqlite');
+const staging = action === 'backup' ? createBackupStaging(dirname(destination)) : undefined;
+const snapshot = staging && join(staging.path, 'snapshot.sqlite');
 try {
   await new Promise((resolve, reject) => {
     const child = fork(new URL('./fleet-db-worker.mjs', import.meta.url), [action, file, ...(snapshot ? [snapshot] : [])]);
     let failure;
     const abort = error => { failure ??= error; child.kill('SIGKILL'); };
+    // Stay in the caller's process group. A graceful signal aborts the child
+    // and waits for its close before releasing staging ownership.
+    const interrupt = () => abort(new Error('Fleet database operation interrupted'));
+    process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
     const stopWatch = watchFleetReader(file, {}, abort);
     const timeout = setTimeout(() => abort(new Error('Fleet database operation timed out')), fleetReaderTimeoutMs);
     child.on('message', message => { if (message === 'readerReleased') stopWatch(); });
     child.once('error', error => { failure = error; });
     child.once('close', code => {
       clearTimeout(timeout); stopWatch();
+      process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);
       if (failure || code !== 0) reject(failure || new Error(`Fleet database operation failed (${code})`));
       else resolve();
     });
@@ -34,4 +40,9 @@ try {
     await link(snapshot, destination); // Atomic and refuses overwrite even if another command won the race.
     console.log(`Consistent snapshot created: ${destination}`);
   } else console.log('Database integrity: ok');
-} finally { if (staging) await rm(staging, { recursive: true, force: true }); }
+} finally {
+  if (staging) {
+    try { await rm(staging.path, { recursive: true, force: true }); }
+    finally { staging.release(); }
+  }
+}

@@ -75,11 +75,22 @@ npm run fleet:db -- check /absolute/path/fleet-snapshot.sqlite
 ```
 
 The destination must not exist and must have room for a full database copy plus
-2 GiB of free-space reserve. The CLI stages `VACUUM INTO` on the destination
-filesystem, validates the copy and publishes it without overwriting anything.
-It includes committed WAL content; copying only a live `.sqlite` file does not.
-Run large backups off the state volume. Prefer integrity checks on the backup
-rather than the live database.
+2 GiB of free-space reserve. On Node.js 22.16 or newer the CLI validates
+the source and performs SQLite's backup API within the same read snapshot.
+It validates the standalone staged copy before publishing it without
+overwriting anything. The copy includes committed WAL content and may include
+free pages; copying only a live `.sqlite` file does not include committed WAL.
+Run large backups off the state volume. Prefer discretionary integrity checks
+on the backup rather than the live database.
+
+Run backups under a supervised process group (or service cgroup), stopping
+the entire group if interrupted. SIGINT/SIGTERM also abort the active reader
+and wait for it to close. A supervisor-only SIGKILL can leave a native reader
+until it yields. On a later backup in the same destination directory, orphan
+staging with the versioned ownership marker is reclaimed only when neither
+a supervisor nor a child holds the staging coordination lock. Never unlink
+`.fleet-backup-jobs.sqlite` or blindly remove hidden staging directories.
+Unmarked/legacy staging requires operator confirmation that no job owns it.
 
 ### WAL maintenance
 

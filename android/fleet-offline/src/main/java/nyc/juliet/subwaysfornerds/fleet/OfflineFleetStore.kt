@@ -333,7 +333,10 @@ class OfflineFleetStore internal constructor(
 		val arguments = cars.map { it.id } + (if (members.isEmpty()) emptyList() else listOf(id)) + listOf(limit.coerceIn(1, 200).toString(), offset.coerceAtLeast(0).toString())
 		val restriction = if (members.isEmpty()) "" else " AND json_extract(e.data,'$.consistId')=?"
 		val history = db.rows("SELECT e.data FROM events e WHERE e.id IN (SELECT ec.event_id FROM event_cars ec WHERE ec.car_id IN (${cars.joinToString(",") { "?" }}))$restriction ORDER BY e.timestamp DESC,e.id DESC LIMIT ? OFFSET ?", arguments).map { TransitJson.decodeFromString<FleetObservation>(it[0]) }
-		val complete = !betaAvailability || kind in listOf("car", "cars") ||
+		// V2 pack construction includes every documented fixed-set member whenever
+		// one is selected. The separate consists table describes observed formations.
+		val documentedSet = manifest.pack != null && members.isEmpty() && id.startsWith("set:") && cars.all { it.fixedSet == id }
+		val complete = !betaAvailability || kind in listOf("car", "cars") || documentedSet ||
 			(members.isNotEmpty() && cars.map { it.id }.toSet() == members.toSet())
 		val detail = FleetDetail(cars, history, manifest.generatedAt, completeMembership = complete)
 		if (betaAvailability) BetaAvailability.fleet(detail, excludedMembers(db, history.flatMap { it.cars } + cars.flatMap { it.last?.cars.orEmpty() })) else detail

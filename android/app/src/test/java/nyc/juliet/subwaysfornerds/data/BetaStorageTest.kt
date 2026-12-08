@@ -11,6 +11,64 @@ class BetaStorageTest {
 	private val path = Station("path-hoboken", "Hoboken", "NJ", listOf("PATH"), 0.0, 0.0)
 	private val excluded = path.copy(id = hidden, routes = listOf("NJT-HBLR"))
 	private fun trip(key: String, feed: String = "a") = TripDetail(Train(key, feed, key, "A", "Station", "NORTH", 100.0))
+	private fun recordedUnionSquare(): Board = TransitJson.decodeFromString(nyc.juliet.subwaysfornerds.ui.fixture("board.json"))
+
+	private suspend fun savedProjection(input: Board): Board {
+		val root = Files.createTempDirectory("beta-board-projection").toFile()
+		try {
+			val url = "https://example.test/"
+			AndroidTransitCache(root, url, betaAvailability = false, clock = { input.generatedAt }).saveBoard(input)
+			val projected = AndroidTransitCache(root, url, betaAvailability = true, clock = { input.generatedAt }).loadBoard(input.station.id)!!
+			assertEquals(projected, AndroidTransitCache(root, url, betaAvailability = false, clock = { input.generatedAt }).loadBoard(input.station.id))
+			return projected
+		} finally { root.deleteRecursively() }
+	}
+
+	@Test fun survivingAlertIdentityPreservesPermittedDepartureWarningAndChangeOnDisk() = runTest {
+		val recorded = recordedUnionSquare()
+		val l = recorded.departures.first { it.stopId == "L03N" }
+		val q = recorded.departures.first { it.stopId == "R20N" }
+		val station = recorded.station.copy(parts = recorded.station.parts.map { if (it.id == l.partId) it.copy(line = "NJ Transit") else it })
+		val advisory = ServiceAlert("a", "Station advisory", "Use alternate platform", selectors = listOf(
+			AlertSelector(route = "L", stop = l.stopId), AlertSelector(route = "Q", stop = q.stopId)))
+		val change = TripChange("alert:a", "stop", "planned", "planned change", affectedStops = listOf(q.stopId), alertIds = listOf(advisory.id))
+		val permitted = q.copy(alerts = listOf(advisory.title), changes = listOf(change))
+		val input = recorded.copy(station = station, departures = listOf(l, permitted), alerts = listOf(advisory))
+		val live = BetaAvailability.board(input)!!
+		val saved = savedProjection(input)
+		for (board in listOf(live, saved)) {
+			assertEquals(listOf(q.stopId), board.alerts.single().selectors.map { it.stop })
+			assertEquals(listOf(advisory.title), board.departures.single().alerts)
+			assertEquals(listOf(change), board.departures.single().changes)
+		}
+	}
+
+	@Test fun textRejectedDepartureDoesNotExcludePermittedBoardingPlatform() = runTest {
+		val recorded = recordedUnionSquare()
+		val l = recorded.departures.first { it.stopId == "L03N" }
+		val q = recorded.departures.first { it.stopId == "R20N" }
+		val warning = ServiceAlert("public", "Platform work", "Use alternate stairs", selectors = listOf(AlertSelector(route = "L", stop = l.stopId)))
+		val position = VehiclePosition("public-pos", "gtfs", "1", "L", lat = 40.0, lon = -73.0, stopId = l.stopId, timestamp = 1.0, fetchedAt = 1.0)
+		val input = recorded.copy(departures = listOf(q, l.copy(location = "Near NJ Transit connection")), alerts = listOf(warning), vehiclePositions = listOf(position))
+		for (board in listOf(BetaAvailability.board(input)!!, savedProjection(input))) {
+			assertEquals(listOf(q.key), board.departures.map { it.key })
+			assertEquals(listOf(warning), board.alerts)
+			assertEquals(listOf(position), board.vehiclePositions)
+		}
+	}
+
+	@Test fun permittedOnwardCallProtectsSharedExcludedBoardingAliasOnDisk() = runTest {
+		val recorded = recordedUnionSquare()
+		val l = recorded.departures.first { it.stopId == "L03N" }
+		val q = recorded.departures.first { it.stopId == "R20N" }
+		val onward = OnwardStop(recorded.station.id, l.stopId, recorded.station.name, 1788656412.0)
+		val input = recorded.copy(departures = listOf(q.copy(onward = listOf(onward)), l.copy(feed = "njt")), alerts = emptyList())
+		for (board in listOf(BetaAvailability.board(input)!!, savedProjection(input))) {
+			assertEquals(listOf(q.key), board.departures.map { it.key })
+			assertEquals(listOf(onward), board.departures.single().onward)
+		}
+	}
+
 	@Test fun oldCachedAllowedTrainDropsUnsafePatternAndLegacyStopReferences() = runTest {
 		val root = Files.createTempDirectory("beta-pattern-cache").toFile()
 		try {

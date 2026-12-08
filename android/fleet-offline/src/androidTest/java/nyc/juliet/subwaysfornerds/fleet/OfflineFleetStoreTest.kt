@@ -41,6 +41,35 @@ class OfflineFleetStoreTest {
 			archiveByteLength = archive.length(), archiveSha256 = hash, uncompressedByteLength = bytes.size.toLong(), estimatedSavedByteLength = 1_048_576, downloadURL = "/pack.gz"), lines)
 	}
 
+	@Test fun documentedFixedSetInV2PackDoesNotRequireObservedConsistRow() = runBlocking {
+		val root = root()
+		try {
+			val id = "set:R211T:4040-4044"
+			val cars = (4040..4044).map { FleetCar("nyct:R211T:$it", "$it", "R211T", "passenger", lifecycle = "Active", fixedSet = id) }
+			val selection = FleetPackSelection()
+			val counts = FleetPackCounts(cars.size, 0, 0, 0, 0, cars.size, 0)
+			val lines = buildList {
+				add(JsonArray(listOf(JsonPrimitive("header"), JsonPrimitive(2), JsonPrimitive(10_000), JsonPrimitive(0), JsonPrimitive(10_000), TransitJson.encodeToJsonElement(selection))))
+				cars.forEach { add(JsonArray(listOf(JsonPrimitive("car"), JsonPrimitive(it.id), JsonPrimitive(TransitJson.encodeToString(it))))) }
+				add(JsonArray(listOf(JsonPrimitive("end"), TransitJson.encodeToJsonElement(counts))))
+			}
+			val bytes = lines.joinToString("\n", postfix = "\n").toByteArray()
+			val archive = File(root, "fixed.gz")
+			archive.outputStream().use { GZIPOutputStream(it).use { gzip -> gzip.write(bytes) } }
+			val hash = FleetArchive.digest(archive)
+			val manifest = FleetPackManifest(id = hash, generatedAt = 10_000.0, historyStart = 0.0, historyEnd = 10_000.0,
+				selection = selection, counts = counts, archiveByteLength = archive.length(), archiveSha256 = hash,
+				uncompressedByteLength = bytes.size.toLong(), estimatedSavedByteLength = 1_048_576, downloadURL = "/pack.gz")
+			val saved = File(root, "saved")
+			OfflineFleetStore(saved).install(archive, manifest)
+			FleetDatabase(saved.listFiles()!!.single { it.name.endsWith(".sqlite") }).use { assertEquals(0L, it.count("consists")) }
+			val detail = OfflineFleetStore(saved, betaAvailability = true).fleetDetail("consist", id)
+			assertEquals(cars.map { it.id }, detail.cars.map { it.id })
+			assertTrue(detail.cars.all { TrainFavorites.validCarID(it.id) })
+			assertTrue("Complete documented fixed set must remain eligible for Favorite consist", detail.completeMembership)
+		} finally { root.deleteRecursively() }
+	}
+
 	@Test fun betaReadFiltersKnownExcludedCarsAcrossPagesWithoutRewritingPack() = runBlocking {
 		val root = root()
 		try {
@@ -72,6 +101,7 @@ class OfflineFleetStoreTest {
 			val mixed = beta.fleetDetail("consist", "observed:pair", offset = 0, limit = 1)
 			assertEquals(listOf("car:1"), mixed.cars.map { it.id })
 			assertFalse(mixed.completeMembership)
+			assertFalse(beta.fleetDetail("consist", "set:pair").completeMembership)
 			assertEquals(listOf("car:1", "context:not-selected"), mixed.history.single().cars)
 
 			assertEquals(manifest, beta.manifest())
@@ -177,6 +207,7 @@ class OfflineFleetStoreTest {
 			val detail = store.fleetDetail("consist", "observed:pair")
 			assertEquals(listOf("car:2", "car:1"), detail.cars.map { it.id })
 			assertEquals(listOf("car:2", "car:1", "context:not-selected"), detail.history.single().cars)
+			assertFalse(OfflineFleetStore(saved, betaAvailability = true).fleetDetail("consist", "observed:pair").completeMembership)
 		} finally { root.deleteRecursively() }
 	}
 

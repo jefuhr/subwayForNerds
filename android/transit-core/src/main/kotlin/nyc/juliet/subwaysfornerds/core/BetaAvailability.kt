@@ -126,9 +126,18 @@ object BetaAvailability {
 		listOf(value.key, value.tripKey, value.feed, value.route, value.stopId, value.partId, value.location, value.area, value.destination, value.direction).all(::labelAllowed) &&
 			value.stopId !in knownRemoved && value.partId !in knownRemoved
 
-	private fun removedBoardingPlatforms(rows: List<Departure>, removed: Set<String>): Set<String> {
-		val permitted = rows.filter { departureAllowed(it, removed) }.map { it.stopId }.toSet()
-		return removed + rows.filterNot { departureAllowed(it, removed) }.map { it.stopId }.filterNot { it in permitted }
+	private fun removedBoardingPlatforms(rows: List<Departure>, removed: Set<String>, station: Station?): Set<String> {
+		val permittedRows = rows.filter { departureAllowed(it, removed) }
+		val permittedParts = station?.parts.orEmpty().map { it.id }.toSet()
+		val permitted = permittedRows.map { it.stopId }.toSet() +
+			rows.filter { it.partId in permittedParts }.map { it.stopId } +
+			permittedRows.flatMap { row -> row.onward.filter(::onwardAllowed).map { it.stopId } }
+		// Rejecting a row for prose or trip identity is not evidence about the platform.
+		// An excluded boarding part or service can identify an opaque alias only in
+		// the absence of independent positive boarding/part/onward evidence.
+		val excluded = rows.filter { it.partId in removed || !labelAllowed(it.partId) ||
+			!labelAllowed(it.stopId) || !labelAllowed(it.feed) || !labelAllowed(it.route) }
+		return removed + excluded.map { it.stopId }.filterNot { it in permitted }
 	}
 	private fun departure(value: Departure, knownRemoved: Set<String>, inventoryExcluded: Set<String> = emptySet()): Departure? {
 		if (!departureAllowed(value, knownRemoved)) return null
@@ -157,11 +166,12 @@ object BetaAvailability {
 	fun board(value: Board): Board? = board(value, emptySet())
 	fun board(value: Board, inventoryExcluded: Set<String>): Board? {
 		val station = station(value.station) ?: return null
-		val removed = removedBoardingPlatforms(value.departures, removedOnward(value.departures, value.station, station))
+		val removed = removedBoardingPlatforms(value.departures, removedOnward(value.departures, value.station, station), station)
 		val alerts = value.alerts.mapNotNull { alert(it, removed) }
-		val suppressed = (value.alerts - alerts.toSet()).flatMap { listOf(it.id, it.title) }.toSet()
+		val suppressedIDs = value.alerts.map { it.id }.toSet() - alerts.map { it.id }.toSet()
+		val suppressedTitles = value.alerts.filter { it.id in suppressedIDs }.map { it.title }.toSet() - alerts.map { it.title }.toSet()
 		return value.copy(station = station, alerts = alerts, departures = value.departures.mapNotNull { departure(it, removed, inventoryExcluded) }.map { row ->
-			row.copy(alerts = row.alerts.filter { it !in suppressed }, changes = row.changes?.filter { change -> change.alertIds.none { it in suppressed } })
+			row.copy(alerts = row.alerts.filter { it !in suppressedTitles && it !in suppressedIDs }, changes = row.changes?.filter { change -> change.alertIds.none { it in suppressedIDs } })
 		}, sources = value.sources.mapNotNull(::source), njt = null, vehiclePositions = value.vehiclePositions?.filter { position(it, removed) })
 	}
 	/** One index map for every snapshot-relative annotation. GTFS stop sequences are wire
@@ -218,7 +228,7 @@ object BetaAvailability {
 	fun transfers(value: TransferResult, inventoryExcluded: Set<String>): TransferResult {
 		val station = value.station?.let(::station)
 		val hidden = value.station != null && station == null
-		val removed = removedBoardingPlatforms(value.connections, removedOnward(value.connections, value.station, station))
+		val removed = removedBoardingPlatforms(value.connections, removedOnward(value.connections, value.station, station), station)
 		return value.copy(station = station, connections = if (hidden) emptyList() else value.connections.mapNotNull { departure(it, removed, inventoryExcluded) },
 			sources = value.sources.mapNotNull(::source), message = value.message?.takeIf { !hidden && labelAllowed(it) })
 	}

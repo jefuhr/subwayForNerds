@@ -176,21 +176,49 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	val hiddenRoutes: List<String> by derivedStateOf(structuralEqualityPolicy()) { settings.hiddenRoutes }
 	val combinedStations: Map<String, CombinedStation> by derivedStateOf(structuralEqualityPolicy()) { settings.combinedStations }
 	private var unavailableFleetFavoriteIDs by mutableStateOf(emptySet<String>())
-	val trainFavorites: TrainFavorites get() = BetaAvailability.trainFavorites(settings.trainFavorites, unavailableFleetFavoriteIDs)
+	val excludedFleetIDs: Set<String> get() = unavailableFleetFavoriteIDs + service.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty()
+	val trainFavorites: TrainFavorites get() = BetaAvailability.trainFavorites(settings.trainFavorites, excludedFleetIDs)
+	val nativeSettingsForDisplay: Settings get() = settings.copy(trainFavorites = trainFavorites)
+
+	fun visibleBoard(value: Board?): Board? {
+		val excluded = excludedFleetIDs
+		return if (excluded.isEmpty()) value else value?.let { BetaAvailability.board(it, excluded) }
+	}
+	fun visibleTrip(value: TripDetail?): TripDetail? = value?.let { BetaAvailability.detail(it, excludedFleetIDs) }
+	fun visibleTransfers(value: TransferResult?): TransferResult? = value?.let { BetaAvailability.transfers(it, excludedFleetIDs) }
+	fun visibleCachedTrip(value: CachedTrip?): CachedTrip? = value?.let {
+		it.copy(detail = visibleTrip(it.detail), departure = it.departure?.let { row -> BetaAvailability.projectDeparture(row, excludedFleetIDs) })
+	}
+	fun fleetIdentityAllowed(id: String): Boolean = BetaAvailability.labelAllowed(id) && id !in excludedFleetIDs
 
 	/** Only positive classification hides an otherwise ordinary-looking saved ID, never a network
 	 * fetch or a guessed roster membership. Stored and account preferences remain unchanged. */
 	suspend fun refreshFleetFavoriteAvailability() {
 		val source = service
-		val ids = (settings.trainFavorites.cars + settings.trainFavorites.consists.flatten()).distinct()
+		val incoming = pendingImportOriginal?.settings?.trainFavorites
+		val ids = (settings.trainFavorites.cars + settings.trainFavorites.consists.flatten() +
+			incoming?.cars.orEmpty() + incoming?.consists.orEmpty().flatten()).distinct()
 		val saved = try { fleet.store?.excludedCarIDs(ids).orEmpty() }
 		catch (failure: CancellationException) { throw failure } catch (_: Exception) { emptySet() }
-		if (source === service) unavailableFleetFavoriteIDs = unavailableFleetFavoriteIDs + source.knownExcludedFleetIDs() + saved
+		if (source === service) applyFleetInventory(source.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty() + saved)
 	}
-	fun observeFleetInventory() { unavailableFleetFavoriteIDs = unavailableFleetFavoriteIDs + service.knownExcludedFleetIDs() }
-	fun markUnavailableFleetFavorite(id: String) {
-		observeFleetInventory()
-		unavailableFleetFavoriteIDs = unavailableFleetFavoriteIDs + id
+	fun observeFleetInventory() { applyFleetInventory(service.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty()) }
+	fun markUnavailableFleetFavorite(id: String) { applyFleetInventory(service.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty() + id) }
+	private fun applyFleetInventory(ids: Set<String>) {
+		val next = unavailableFleetFavoriteIDs + ids
+		if (next == unavailableFleetFavoriteIDs) return
+		unavailableFleetFavoriteIDs = next
+		deps.widgets.fleetInventoryChanged(endpoint, next)
+		scope.launch { deps.widgets.settingsChanged() }
+		board = visibleBoard(board)
+		memberBoards = memberBoards.mapValues { (_, member) -> member.copy(board = visibleBoard(member.board)) }
+		rebuildCombinedBoard()
+		surroundingBoards = surroundingBoards.mapValues { (_, value) -> visibleBoard(value) ?: value }
+		liveTrips = liveTrips.mapValues { (_, value) -> value.copy(detail = visibleTrip(value.detail)) }
+		activeRideTrip = visibleCachedTrip(activeRideTrip)
+		savedTrips = savedTrips.mapNotNull(::visibleCachedTrip)
+		transferResults = transferResults.mapValues { (_, value) -> BetaAvailability.transfers(value, excludedFleetIDs) }
+		refreshImportPreview()
 	}
 	val departureRows: DepartureRowSettings get() = settings.departureRows
 
@@ -320,7 +348,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		}
 	}
 	val station: Station? get() = board?.station ?: allStations.firstOrNull { it.id == stationID }
-	val displayBoard: Board? by derivedStateOf(structuralEqualityPolicy()) { board?.let { CoreBridge.visibleBoard(it, hiddenRoutes) } }
+	val displayBoard: Board? by derivedStateOf(structuralEqualityPolicy()) { visibleBoard(board)?.let { CoreBridge.visibleBoard(it, hiddenRoutes) } }
 	val cachedDepartureKeys: Set<String>? by derivedStateOf(structuralEqualityPolicy()) {
 		combinedBoard?.let { combined ->
 			if (!connected) combined.board.departures.map { it.key }.toSet() else combined.cachedDepartureKeys
@@ -484,10 +512,10 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 
 	/** Latest connections per open transfer screen, so returning shows rows at once while refreshing. */
 	private var transferResults = mapOf<Route.Transfers, TransferResult>()
-	fun rememberedTransfers(route: Route.Transfers): TransferResult? = transferResults[route]
+	fun rememberedTransfers(route: Route.Transfers): TransferResult? = visibleTransfers(transferResults[route])
 	fun rememberTransfers(route: Route.Transfers, value: TransferResult) {
 		pruneNavigationState()
-		transferResults = transferResults + (route to BetaAvailability.transfers(value))
+		transferResults = transferResults + (route to BetaAvailability.transfers(value, excludedFleetIDs))
 	}
 
 	/** Captured origins and connections are kept only while a screen that uses them can be returned to. */
@@ -509,12 +537,12 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		planOffline()
 	}
 	fun toggleFavoriteCar(id: String) {
-		if (!TrainFavorites.validCarID(id) || !BetaAvailability.labelAllowed(id) || id in unavailableFleetFavoriteIDs) return
+		if (!TrainFavorites.validCarID(id) || !fleetIdentityAllowed(id)) return
 		updateSettings { value -> val cars = value.trainFavorites.cars; value.copy(trainFavorites = value.trainFavorites.copy(cars = if (id in cars) cars - id else cars + id)) }
 	}
 	fun toggleFavoriteConsist(ids: List<String>) {
 		if (ids.size !in 1..20 || ids.distinct().size != ids.size || !ids.all(TrainFavorites::validCarID) ||
-			ids.any { !BetaAvailability.labelAllowed(it) || it in unavailableFleetFavoriteIDs }) return
+			ids.any { !fleetIdentityAllowed(it) }) return
 		updateSettings { value ->
 			val favorites = value.trainFavorites
 			val key = TrainFavorites.consistKey(ids)
@@ -785,24 +813,36 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		if (text == null) { settingsError = error ?: "Choose a .nerds settings file."; return }
 		try {
 			val file = NerdsCodec.decode(text)
-			val visible = BetaAvailability.settings(file.settings)
 			pendingImportOriginal = file
-			pendingImport = file.copy(settings = visible, lastStation = BetaAvailability.selectedStation(file.lastStation, file.settings, visible, stations))
+			refreshImportPreview()
 			settingsError = null
 			navigator.push(Route.ImportPreview)
 		} catch (failure: Exception) {
 			settingsError = (failure as? SettingsException)?.message ?: "This settings file could not be read. Choose a valid .nerds file."
 		}
 	}
+	private fun refreshImportPreview() {
+		val original = pendingImportOriginal ?: return
+		val visible = BetaAvailability.settings(original.settings)
+		val projected = visible.copy(trainFavorites = BetaAvailability.trainFavorites(visible.trainFavorites, excludedFleetIDs))
+		pendingImport = original.copy(settings = projected, lastStation = BetaAvailability.selectedStation(original.lastStation, original.settings, projected, stations))
+	}
+
 	/** Replaces this device's settings with a previewed file. Throws, keeping the preview, if saving fails. */
 	suspend fun importSettings(file: NerdsFile) {
-		val original = pendingImportOriginal?.takeIf { pendingImport == file } ?: file
+		val original = pendingImportOriginal?.takeIf { pendingImport == file || (it.exportedAt == file.exportedAt &&
+			it.format == file.format && it.version == file.version &&
+			BetaAvailability.settings(it.settings).copy(trainFavorites = file.settings.trainFavorites) == file.settings) } ?: file
 		val visible = BetaAvailability.settings(original.settings)
 		acceptSettings(lastStation = BetaAvailability.selectedStation(original.lastStation, original.settings, visible, stations), sync = syncBaseline, notify = true, replacingUnreadable = true) { original.settings }
 		pendingImport = null; pendingImportOriginal = null
 	}
 	fun cancelImport() { pendingImport = null; pendingImportOriginal = null }
-	fun exportSettings(): String = NerdsCodec.encode(settings, stationID)
+	suspend fun exportSettings(): String = settingsWrites.withLock {
+		val current = settings
+		val selected = stationID
+		NerdsCodec.encode(deps.settingsStore.portableSettings(current), selected)
+	}
 
 	// MARK: Endpoint (debug)
 
@@ -1011,7 +1051,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 				val cached = runCatching { cache.boardSnapshot(member) }.getOrNull()
 				if (id != stationID || generation != boardGeneration || requested != endpoint || combinedStations[id] != definition) return
 				if (memberBoards[member]?.board == null && cached != null) {
-					memberBoards = memberBoards + (member to MemberBoard(cached.board.station, cached.board, cached = true, savedAt = cached.savedAt))
+					memberBoards = memberBoards + (member to MemberBoard(cached.board.station, visibleBoard(cached.board), cached = true, savedAt = cached.savedAt))
 				}
 			}
 			rebuildCombinedBoard()
@@ -1020,7 +1060,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		val cached = runCatching { cache.boardSnapshot(id) }.getOrNull() ?: return
 		if (id != stationID || requested != endpoint) return
 		if (board != null && !(boardIsCached && board?.station?.id != id)) return
-		board = cached.board
+		board = visibleBoard(cached.board)
 		boardSavedAt = cached.savedAt
 		boardIsCached = true
 	}
@@ -1098,7 +1138,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		planOffline()
 	}
 
-	suspend fun cachedTrip(key: String): CachedTrip? = runCatching { cache.tripSnapshot(key) }.getOrNull()
+	suspend fun cachedTrip(key: String): CachedTrip? = visibleCachedTrip(runCatching { cache.tripSnapshot(key) }.getOrNull())
 
 	/** "Save trip offline": kept until removed. Without details, the board's onward stops are saved as a labeled partial trip. */
 	suspend fun saveTripOffline(key: String, detail: TripDetail?, origin: BoardOrigin? = null) {
@@ -1142,7 +1182,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 			val trip = cache.tripSnapshot(key)
 			if (requested != endpoint) return
 			activeRide = ride
-			activeRideTrip = trip
+			activeRideTrip = visibleCachedTrip(trip)
 			offlineActionError = null
 		} catch (error: CancellationException) { throw error }
 		catch (error: Exception) { offlineActionError = "Could not start this ride. " + (error.message ?: "") }
@@ -1194,7 +1234,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		val rideTrip = ride?.let { runCatching { cache.tripSnapshot(it.key) }.getOrNull() }
 		if (requested != endpoint) return
 		activeRide = ride
-		activeRideTrip = rideTrip
+		activeRideTrip = visibleCachedTrip(rideTrip)
 		reloadOfflineStatus()
 	}
 
@@ -1257,10 +1297,10 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		val usage = runCatching { cache.usage() }.getOrNull()
 		if (showSteps && storageCheckToken == token) { storageCheck = null; storageCheckToken = null }
 		if (requested != endpoint) return
-		savedTrips = saved.sortedByDescending { it.savedAt }
+		savedTrips = saved.mapNotNull(::visibleCachedTrip).sortedByDescending { it.savedAt }
 		if (ride?.key != activeRide?.key) {
 			activeRide = ride
-			activeRideTrip = ride?.let { runCatching { cache.tripSnapshot(it.key) }.getOrNull() }
+			activeRideTrip = ride?.let { cachedTrip(it.key) }
 		}
 		offlineUsage = usage
 	}
@@ -1317,7 +1357,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		val subject = (stations.firstOrNull { it.id == id } ?: station?.takeIf { it.id == id })?.let { "departures for ${it.name}" } ?: "departures"
 		val token = if (board == null && id == stationID) trackFetch(target) else null
 		try {
-			val value = BetaAvailability.board(timed { client.board(id, token?.let { sink(target, it, subject) }) }) ?: throw TransitException.NotFound()
+			val value = BetaAvailability.board(timed { client.board(id, token?.let { sink(target, it, subject) }) }, excludedFleetIDs) ?: throw TransitException.NotFound()
 			if (requested != endpoint) return
 			val member = combinedStations[stationID] != null && id in selectedMemberIDs && generation == boardGeneration
 			val selected = id == stationID && generation == boardGeneration
@@ -1327,7 +1367,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 			// source group keeps its last rows instead of blanking. Only the disk copy has quotas.
 			val merged = try { cache.saveBoardMerged(value, if (member || selected) null else viewed?.id, distance) }
 				catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-			val shown = merged ?: value
+			val shown = visibleBoard(merged ?: value) ?: value
 			val savedAt = if (merged != null) runCatching { cache.boardSnapshot(id)?.savedAt }.getOrNull() else null
 			if (requested != endpoint) return
 			if (member) {
@@ -1362,7 +1402,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 				val member = stations.firstOrNull { it.id == id }
 				if (member != null) {
 					val previous = memberBoards[id]
-					memberBoards = memberBoards + (id to MemberBoard(member, cached?.board ?: previous?.board, cached = true, savedAt = cached?.savedAt ?: previous?.savedAt, error = "Feed unavailable"))
+					memberBoards = memberBoards + (id to MemberBoard(member, visibleBoard(cached?.board) ?: previous?.board, cached = true, savedAt = cached?.savedAt ?: previous?.savedAt, error = "Feed unavailable"))
 				}
 				rebuildCombinedBoard()
 				return
@@ -1381,7 +1421,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		val target = OfflineFetchTarget.Trip(key)
 		val token = if (openTrips[key] != null && liveTrips[key]?.detail == null) trackFetch(target) else null
 		try {
-			val value = BetaAvailability.detail(timed { client.trip(key, token?.let { sink(target, it, "train details") }) }) ?: throw TransitException.NotFound()
+			val value = BetaAvailability.detail(timed { client.trip(key, token?.let { sink(target, it, "train details") }) }, excludedFleetIDs) ?: throw TransitException.NotFound()
 			if (requested != endpoint) return
 			val open = openTrips[key] != null
 			if (open) liveTrips = liveTrips + (key to LiveTrip(detail = value))
@@ -1389,7 +1429,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 				runCatching { cache.saveTrip(value) }
 				if (activeRide?.key == key) {
 					val trip = runCatching { cache.tripSnapshot(key) }.getOrNull()
-					if (requested == endpoint && activeRide?.key == key) { activeRideTrip = trip; deps.widgets.settingsChanged() }
+					if (requested == endpoint && activeRide?.key == key) { activeRideTrip = visibleCachedTrip(trip); deps.widgets.settingsChanged() }
 				}
 			}
 		} catch (error: CancellationException) { throw error }

@@ -34,14 +34,20 @@ object TrainFavoriteRules {
 		return id.takeIf { TrainFavorites.validCarID(it) }
 	}
 	fun consistIDs(consist: Consist?, feed: String): List<String>? {
-		if (consist == null || consist.cars.size !in 1..20) return null
+		if (consist == null || !consist.completeMembership) return null
+		return identifiableIDs(consist, feed)
+	}
+	private fun identifiableIDs(consist: Consist, feed: String): List<String>? {
+		if (consist.cars.size !in 1..20) return null
 		val ids = consist.cars.mapNotNull { carID(it.number, it.type, feed) }
 		return if (ids.size == consist.cars.size && ids.distinct().size == ids.size) ids.sorted() else null
 	}
 	fun consistKey(ids: List<String>): String = ids.sorted().joinToString("\u001f")
 	fun match(consist: Consist?, feed: String, favorites: TrainFavorites, now: Double, cached: Boolean = false): TrainFavoriteMatch? {
 		if (cached || !Display.currentConsist(consist, now)) return null
-		val ids = consistIDs(consist, feed) ?: return null; val exact = favorites.containsConsist(ids)
+		val formation = consist ?: return null
+		val ids = formation.cars.mapNotNull { carID(it.number, it.type, feed) }.distinct().sorted()
+		val exact = consistIDs(formation, feed)?.let(favorites::containsConsist) == true
 		val saved = favorites.cars + if (favorites.match == "anyCar") favorites.consists.flatten() else emptyList()
 		val matches = if (exact) ids else ids.filter { it in saved }; return if (matches.isEmpty()) null else TrainFavoriteMatch(matches, exact)
 	}

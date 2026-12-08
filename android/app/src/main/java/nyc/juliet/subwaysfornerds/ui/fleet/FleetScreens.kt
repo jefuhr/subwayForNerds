@@ -413,6 +413,10 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 	val loadKey = "$id|${fleet.useSavedFleet}|${fleet.offlineManifest?.id ?: "none"}|${model.endpoint}|${model.connected}"
 
 	suspend fun refresh(force: Boolean = false) {
+		if (!model.fleetIdentityAllowed(id)) {
+			data = null; hasMore = false; usingSaved = false; error = "Car history unavailable."
+			return
+		}
 		val store = fleet.store
 		if (usingSaved && (route.preferSaved || fleet.useSavedFleet || !model.connected) && data != null && !force) return
 		val identity = loadKey
@@ -455,7 +459,7 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 			if (identity != loadKey || current != generation) return
 			if (saved != null) {
 				val previous = data
-				if (!force && usingSaved && previous != null && previous.generatedAt == saved.generatedAt) data = FleetDetail(saved.cars, previous.history, saved.generatedAt, previous.rawHistoryCount)
+				if (!force && usingSaved && previous != null && previous.generatedAt == saved.generatedAt) data = saved.copy(history = previous.history, rawHistoryCount = previous.rawHistoryCount, completeMembership = saved.completeMembership && previous.completeMembership)
 				else { data = saved; hasMore = saved.rawHistoryCount == 200 }
 				usingSaved = true
 				error = "Live fleet unavailable. Showing saved historical reports."
@@ -473,7 +477,7 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 		try {
 			val next = store.detail(kind, id, previous.rawHistoryCount, 200)
 			if (identity != loadKey || current != generation || data?.rawHistoryCount != previous.rawHistoryCount) return
-			data = FleetDetail(previous.cars, previous.history + next.history, previous.generatedAt, previous.rawHistoryCount + next.rawHistoryCount)
+			data = previous.copy(history = previous.history + next.history, rawHistoryCount = previous.rawHistoryCount + next.rawHistoryCount, completeMembership = previous.completeMembership && next.completeMembership)
 			hasMore = next.rawHistoryCount == 200
 		} catch (failure: CancellationException) { throw failure }
 		catch (_: TransitException.Excluded) {
@@ -495,9 +499,11 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 		error?.let { message -> section("error") { row { RowContainer { Notice(message) } } } }
 		val manifest = fleet.offlineManifest
 		if (usingSaved && manifest != null) section("scope") { row { RowContainer { Notice(FleetRules.savedScope(manifest, model.timeFormat)) } } }
-		val current = data
+		val current = data?.takeIf { BetaAvailability.fleetSubjectAllowed(kind, id, it.cars, model.excludedFleetIDs) }
+			?.let { BetaAvailability.fleet(it, model.excludedFleetIDs) }
 		if (current == null) {
-			if (error == null) section("loading") {
+			if (data != null) section("unavailable") { row { RowContainer { Notice("Car history unavailable.") } } }
+			else if (error == null) section("loading") {
 				row {
 					val load = progress ?: LoadProgress(null, "Waiting to request this car's history…")
 					RowContainer { LoadingBar("Loading car history", load.fraction?.toFloat(), load.percentLabel, load.spokenPercent, load.detail, Modifier.testTag("fleetDetailLoading")) }
@@ -508,7 +514,7 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 		val now = model.now
 		val live = if (model.connected && !usingSaved && error == null) current.cars.firstOrNull { FleetRules.observedNow(it, now) && (!id.startsWith("observed:") || it.last?.consistId == id) }?.last else null
 		section("now") {
-			if (kind != "cars" && current.cars.isNotEmpty() && current.cars.size <= 20 && current.cars.all { TrainFavorites.validCarID(it.id) }) {
+			if (kind != "cars" && current.completeMembership && current.cars.isNotEmpty() && current.cars.size <= 20 && current.cars.all { TrainFavorites.validCarID(it.id) }) {
 				row("favoriteConsist") { FavoriteConsistRow(model, current.cars.map { it.id }) }
 			}
 			if (live != null) {

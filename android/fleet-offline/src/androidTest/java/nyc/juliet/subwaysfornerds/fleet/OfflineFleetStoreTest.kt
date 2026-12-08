@@ -60,6 +60,7 @@ class OfflineFleetStoreTest {
 			val beta = OfflineFleetStore(saved, betaAvailability = true)
 			assertEquals(listOf("car:1"), beta.fleet().rows.flatMap { it.cars }.map { it.id })
 			assertFalse(beta.fleet().facets.equipment.any { it.contains("NJT") })
+			assertEquals(setOf("car:2"), beta.knownExcludedCarIDs())
 			assertEquals(setOf("car:2"), beta.excludedCarIDs(listOf("car:1", "car:2", "unknown-context")))
 			val pages = (0..2).map { beta.fleetDetail("car", "car:1", offset = it, limit = 1) }
 			assertEquals(listOf(1, 0, 1), pages.map { it.history.size })
@@ -70,6 +71,7 @@ class OfflineFleetStoreTest {
 			assertThrows(TransitException.NotFound::class.java) { runBlocking { beta.fleetDetail("car", "car:2", offset = 2, limit = 1) } }
 			val mixed = beta.fleetDetail("consist", "observed:pair", offset = 0, limit = 1)
 			assertEquals(listOf("car:1"), mixed.cars.map { it.id })
+			assertFalse(mixed.completeMembership)
 			assertEquals(listOf("car:1", "context:not-selected"), mixed.history.single().cars)
 
 			assertEquals(manifest, beta.manifest())

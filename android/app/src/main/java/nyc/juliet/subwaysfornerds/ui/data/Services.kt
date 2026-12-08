@@ -111,6 +111,7 @@ interface FleetStorage {
 	/** Clears a failed or expired outcome once it is shown. An active download is never cleared. */
 	suspend fun acknowledgeOutcome()
 	suspend fun delete()
+	fun knownExcludedCarIDs(): Set<String> = emptySet()
 	suspend fun excludedCarIDs(ids: List<String>): Set<String> = emptySet()
 	suspend fun page(query: Map<String, String>): FleetPage
 	/** Saved history pages beyond the online endpoint's 200-event limit. */
@@ -151,6 +152,8 @@ interface AccountService {
 
 /** Widget refresh and rendering, after settings or rides change. */
 interface WidgetHooks {
+	/** Newly learned fleet identities affect the app and its same-process widget readers. */
+	fun fleetInventoryChanged(endpoint: String, ids: Set<String>) {}
 	/** Settings or rides changed: reload widgets now from saved data. */
 	suspend fun settingsChanged()
 	/** A fetched board was saved; widgets keep its merged, untrimmed rows without another request. */
@@ -162,6 +165,7 @@ interface SettingsStorage {
 	/** One consistent read of everything saved; throws when the saved record cannot be read. */
 	suspend fun snapshot(): LocalSettingsSnapshot
 	suspend fun save(settings: Settings)
+	suspend fun portableSettings(native: Settings): Settings
 	suspend fun saveLastStation(id: String)
 	suspend fun saveApiBase(base: String)
 	/** Saves settings, station and baseline in one activation. Only an explicit import may replace an unreadable record. */

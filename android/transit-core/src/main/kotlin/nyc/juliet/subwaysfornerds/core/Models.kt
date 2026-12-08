@@ -76,7 +76,7 @@ val TransitJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explic
 )
 
 @Serializable data class ConsistCar(val number: String, @EncodeDefault(NEVER) val type: String? = null)
-@Serializable data class Consist(val cars: List<ConsistCar>, val updatedAt: Double, val fetchedAt: Double, val source: String = "helium")
+@Serializable data class Consist(val cars: List<ConsistCar>, val updatedAt: Double, val fetchedAt: Double, val source: String = "helium", @EncodeDefault(NEVER) val completeMembership: Boolean = true)
 @Serializable data class TrainPosition(
 	val name: String,
 	@EncodeDefault(NEVER) val stopId: String? = null,

@@ -66,7 +66,7 @@ fun widgetTrainDetails(row: Departure, options: WidgetDisplay, now: Double, cach
 	if (!cached && Display.currentConsist(row.consist, now)) row.consist?.let { consist ->
 		val before = values.size
 		if ("carType" in options.fields) consist.cars.mapNotNull { it.type }.distinct().sorted().joinToString("/").takeIf { it.isNotEmpty() }?.let { values += it }
-		if ("carCount" in options.fields && consist.cars.isNotEmpty()) values += "${consist.cars.size} cars"
+		if ("carCount" in options.fields && consist.completeMembership && consist.cars.isNotEmpty()) values += "${consist.cars.size} cars"
 		if ("carNumbers" in options.fields && consist.cars.isNotEmpty()) values += Display.consistSummary(consist.cars)
 		if (values.size > before && Display.freshness(consist.updatedAt, now) != Freshness.LIVE) values += "last reported"
 	}

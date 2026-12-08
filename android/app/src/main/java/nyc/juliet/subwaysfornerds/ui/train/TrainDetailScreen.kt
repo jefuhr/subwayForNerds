@@ -155,7 +155,7 @@ fun TrainDetailScreen(model: AppModel, route: Route.Train, exit: ScreenExit, clo
 	LaunchedEffect(live?.detail?.train?.timestamp) { if (live?.detail != null) saved = model.cachedTrip(key) }
 	LaunchedEffect(model.activeRideTrip) { model.activeRideTrip?.takeIf { it.key == key }?.let { saved = it } }
 
-	val shown = TrainPresentation.of(live?.detail, live?.failure, saved, savedLoaded, snapshotOnly, model.connected, now)
+	val shown = TrainPresentation.of(model.visibleTrip(live?.detail), live?.failure, model.visibleCachedTrip(saved), savedLoaded, snapshotOnly, model.connected, now)
 	val train = shown.train
 
 	ListScreen(
@@ -386,12 +386,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.consistSection(model:
 
 @Composable
 fun FavoriteCarStar(model: AppModel, id: String) {
+	if (!model.fleetIdentityAllowed(id)) return
 	val saved = id in model.trainFavorites.cars
 	FavoriteStar(saved, "Favorite car ${TrainFavoriteRules.label(id)}", { model.toggleFavoriteCar(id) }, Modifier.testTag("favoriteCar_$id"))
 }
 
 @Composable
 fun FavoriteConsistRow(model: AppModel, ids: List<String>) {
+	if (!ids.all(model::fleetIdentityAllowed)) return
 	val saved = model.trainFavorites.containsConsist(ids)
 	Row(
 		Modifier.fillMaxWidth().heightIn(min = 48.dp)

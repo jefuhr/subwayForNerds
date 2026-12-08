@@ -45,12 +45,15 @@ internal data class WidgetSchedulePlan(val cancelOwnWork: Boolean, val refreshAl
 
 /** Pure projection, evaluated at completion/read time; fetch success never creates freshness. */
 object WidgetSnapshotFactory {
-	fun board(board: Board, settings: Settings, now: Double, cached: Boolean, notice: String? = null, combined: CombinedBoardSnapshot? = null, message: String? = null): WidgetSnapshot {
+	@JvmOverloads
+	fun board(board: Board, settings: Settings, now: Double, cached: Boolean, notice: String? = null, combined: CombinedBoardSnapshot? = null, message: String? = null, inventoryExcluded: Set<String> = emptySet()): WidgetSnapshot {
 		val preference = (if (settings.widgets.matchAppFilters) settings.stations[board.station.id] else settings.widgets.stations[board.station.id]) ?: StationSettings(view = "direction")
 		val homeLimit = settings.widgets.display.trainsPerDirection.let { if (it == 0) 14 else it.coerceIn(1, 14) }
 		val lockLimit = settings.widgets.lockScreen.display.trainsPerDirection.let { if (it == 0) 6 else it.coerceIn(1, 14) }
 		val limit = maxOf(homeLimit, lockLimit)
-		val groups = widgetDepartures(board, preference.copy(direction = "ALL"), limit, now, cached, settings.hiddenRoutes, combined?.cachedDepartureKeys)
+		val safeBoard = if (inventoryExcluded.isEmpty()) board else BetaAvailability.board(board, inventoryExcluded)
+			?: return WidgetSnapshot(themeID = settings.theme, message = "Departures unavailable.", generatedAt = now)
+		val groups = widgetDepartures(safeBoard, preference.copy(direction = "ALL"), limit, now, cached, settings.hiddenRoutes, combined?.cachedDepartureKeys)
 		val rows = groups.flatMap { group -> group.departures.map { row ->
 			val origin = combined?.origins?.get(row.key)
 			val sourceBoard = origin?.let { value -> combined?.members?.firstOrNull { it.station.id == value.station.id }?.board } ?: board
@@ -75,6 +78,11 @@ object WidgetSnapshotFactory {
 			display = settings.widgets.display, lockScreen = settings.widgets.lockScreen, timeFormat = settings.units.time, groupedBy = preference.view,
 			estimated = estimated, estimateUsable = sourceTime != null && OfflineDisplay.isEstimateUsable(sourceTime, now, settings.offline))
 	}
+	internal fun visibleRide(trip: CachedTrip, inventoryExcluded: Set<String>): CachedTrip = trip.copy(
+		detail = trip.detail?.let { BetaAvailability.detail(it, inventoryExcluded) },
+		departure = trip.departure?.let { BetaAvailability.projectDeparture(it, inventoryExcluded) },
+	)
+
 	fun ride(trip: CachedTrip, settings: Settings, now: Double, cached: Boolean): WidgetSnapshot {
 		val train = trip.train ?: return WidgetSnapshot(themeID = settings.theme, message = "Saved ride unavailable.", generatedAt = now)
 		val nextIndex = OfflineDisplay.estimatedNextStopIndex(train.stops, now)

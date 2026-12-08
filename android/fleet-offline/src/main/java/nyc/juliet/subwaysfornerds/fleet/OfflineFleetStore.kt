@@ -58,6 +58,13 @@ class OfflineFleetStore internal constructor(
 		val pending = MutableStateFlow<PendingFleetDownload?>(null)
 	}
 	private val shared = stores.computeIfAbsent(directory.canonicalPath) { Shared() }
+	// Only observations in this reader's process/session; installed bytes stay untouched.
+	@Volatile private var learnedExcluded = emptySet<String>()
+	fun knownExcludedCarIDs(): Set<String> = learnedExcluded
+	private fun rememberExcluded(ids: Set<String>): Set<String> {
+		learnedExcluded = learnedExcluded + ids
+		return ids
+	}
 	val progress: StateFlow<FleetDownloadProgress?> = shared.progress
 	/** The saved background download. Current after [loadPending] or any other read of this store. */
 	val pendingDownload: StateFlow<PendingFleetDownload?> = shared.pending
@@ -326,7 +333,9 @@ class OfflineFleetStore internal constructor(
 		val arguments = cars.map { it.id } + (if (members.isEmpty()) emptyList() else listOf(id)) + listOf(limit.coerceIn(1, 200).toString(), offset.coerceAtLeast(0).toString())
 		val restriction = if (members.isEmpty()) "" else " AND json_extract(e.data,'$.consistId')=?"
 		val history = db.rows("SELECT e.data FROM events e WHERE e.id IN (SELECT ec.event_id FROM event_cars ec WHERE ec.car_id IN (${cars.joinToString(",") { "?" }}))$restriction ORDER BY e.timestamp DESC,e.id DESC LIMIT ? OFFSET ?", arguments).map { TransitJson.decodeFromString<FleetObservation>(it[0]) }
-		val detail = FleetDetail(cars, history, manifest.generatedAt)
+		val complete = !betaAvailability || kind in listOf("car", "cars") ||
+			(members.isNotEmpty() && cars.map { it.id }.toSet() == members.toSet())
+		val detail = FleetDetail(cars, history, manifest.generatedAt, completeMembership = complete)
 		if (betaAvailability) BetaAvailability.fleet(detail, excludedMembers(db, history.flatMap { it.cars } + cars.flatMap { it.last?.cars.orEmpty() })) else detail
 	}
 	suspend fun fleet(query: Map<String, String> = emptyMap()): FleetPage = query { db, manifest ->
@@ -348,7 +357,8 @@ class OfflineFleetStore internal constructor(
 			db.rows("SELECT data FROM meta WHERE key='supplement'").firstOrNull()?.firstOrNull()?.let { raw -> addAll(TransitJson.decodeFromString<List<Evidence>>(raw)) }
 		}
 		val result = FleetPage(rows, ordered.size, page, pages, manifest.generatedAt, coverage, FleetFacets(facet("$.equipment"), facet("$.last.route"), facet("$.estimatedYard.name")), sources)
-		if (betaAvailability) BetaAvailability.fleet(result, excludedMembers(db, rows.flatMap { it.cars }.flatMap { it.last?.cars.orEmpty() })) else result
+		if (betaAvailability) BetaAvailability.fleet(result, rememberExcluded(BetaAvailability.excludedCarIDs(rows.flatMap { it.cars }) +
+			excludedMembers(db, rows.flatMap { it.cars }.flatMap { it.last?.cars.orEmpty() }))) else result
 	}
 	/** Classify saved favorite identities without fetching pages or altering the installed pack. */
 	suspend fun excludedCarIDs(ids: List<String>): Set<String> =
@@ -358,7 +368,7 @@ class OfflineFleetStore internal constructor(
 	private fun excludedMembers(db: FleetDatabase, ids: List<String>): Set<String> =
 		ids.distinct().chunked(400).flatMap { batch ->
 			db.rows("SELECT data FROM cars WHERE id IN (${batch.joinToString(",") { "?" }})", batch).map { car(it[0]) }
-		}.let(BetaAvailability::excludedCarIDs)
+		}.let(BetaAvailability::excludedCarIDs).let(::rememberExcluded)
 
 	private suspend fun <T> query(block: (FleetDatabase, FleetOfflineManifest) -> T): T = withContext(Dispatchers.IO) {
 		val job = currentCoroutineContext()[Job]

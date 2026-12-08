@@ -413,6 +413,57 @@ class AppModelTest {
 		assertEquals(favorites.trainFavorites, runBlocking { harness.storage.store.load() }.trainFavorites)
 	}
 
+	@Test fun ownExportRoundTripsHiddenWholeMembershipAndPendingWidgetEdit() {
+		start()
+		val hidden = "nyct:NJT:42"; val allowed = "nyct:R160:2"; val removed = "sir:R44:3"
+		val raw = NerdsCodec.validate(Settings(trainFavorites = nyc.juliet.subwaysfornerds.core.TrainFavorites(
+			listOf(hidden, allowed, removed), listOf(listOf(hidden, allowed), listOf(removed)))))
+		onModel { model.previewSettingsFile(NerdsCodec.encode(raw, STATION)); model.importSettings(model.pendingImport!!) }
+		onModel { model.toggleFavoriteCar(removed); model.toggleFavoriteConsist(listOf(removed)); model.setTheme("hello-kitty") }
+		val exported = onModel { model.exportSettings() }
+		val decoded = NerdsCodec.decode(exported)
+		assertEquals(setOf(hidden, allowed), decoded.settings.trainFavorites.cars.toSet())
+		assertEquals(listOf(listOf(hidden, allowed).sorted()), decoded.settings.trainFavorites.consists)
+		assertEquals("hello-kitty", decoded.settings.theme)
+		onModel { model.previewSettingsFile(exported) }
+		assertEquals(listOf(allowed), model.pendingImport!!.settings.trainFavorites.cars)
+		onModel { model.importSettings(model.pendingImport!!) }
+		assertEquals(decoded.settings, runBlocking { harness.storage.store.load() })
+	}
+
+	@Test fun classifiedImportPreviewHidesBothSidesAndPreservesReplacementMembership() {
+		start()
+		val old = "nyct:R160:2"; val later = "nyct:R160:5"; val allowed = "nyct:R160:3"
+		fun file(id: String) = NerdsCodec.encode(Settings(trainFavorites = nyc.juliet.subwaysfornerds.core.TrainFavorites(listOf(id, allowed), listOf(listOf(id, allowed)))), STATION)
+		onModel { model.previewSettingsFile(file(old)); model.importSettings(model.pendingImport!!) }
+		onModel { model.previewSettingsFile(file(later)) }
+		val beforeClassification = model.pendingImport!!
+		transit.excludedFleetIDs = setOf(old, later)
+		onModel { model.refreshFleetFavoriteAvailability() }
+		assertEquals(listOf(allowed), model.pendingImport!!.settings.trainFavorites.cars)
+		assertTrue(model.pendingImport!!.settings.trainFavorites.consists.isEmpty())
+		assertTrue(nyc.juliet.subwaysfornerds.core.SettingsMerge.changes(model.nativeSettingsForDisplay, model.pendingImport!!.settings).none { it.path.contains("trainFavorites") })
+		onModel { model.importSettings(beforeClassification) }
+		assertEquals(listOf(allowed), model.trainFavorites.cars)
+		assertEquals(setOf(later, allowed), runBlocking { harness.storage.store.load() }.trainFavorites.cars.toSet())
+		assertEquals(listOf(listOf(later, allowed).sorted()), runBlocking { harness.storage.store.load() }.trainFavorites.consists)
+	}
+
+	@Test fun learningFleetIdentityReprojectsAlreadyLoadedPermittedTripAndRejectsHiddenFavoriteControl() {
+		start()
+		val raw = TransitJson.decodeFromString<nyc.juliet.subwaysfornerds.core.TripDetail>(fixture("trip.json"))
+		val detail = raw.copy(train = raw.train.copy(consist = nyc.juliet.subwaysfornerds.core.Consist(
+			listOf(nyc.juliet.subwaysfornerds.core.ConsistCar("2", "R160A"), nyc.juliet.subwaysfornerds.core.ConsistCar("3", "R160")), 100.0, 100.0)))
+		assertEquals(listOf("2", "3"), model.visibleTrip(detail)!!.train.consist!!.cars.map { it.number })
+		transit.excludedFleetIDs = setOf("nyct:R160:2")
+		onModel { model.observeFleetInventory() }
+		val shown = model.visibleTrip(detail)!!.train.consist!!
+		assertEquals(listOf("3"), shown.cars.map { it.number })
+		assertFalse(shown.completeMembership)
+		onModel { model.toggleFavoriteCar("nyct:R160:2"); model.toggleFavoriteCar("nyct:R160:3") }
+		assertEquals(listOf("nyct:R160:3"), model.trainFavorites.cars)
+	}
+
 	@Test fun invalidFilesNeverReplaceSettings() {
 		start()
 		onModel { model.previewSettingsFile("{\"format\":\"something-else\"}") }

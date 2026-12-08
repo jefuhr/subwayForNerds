@@ -148,7 +148,7 @@ fun TransferScreen(model: AppModel, route: Route.Transfers, exit: ScreenExit, cl
 		}
 	}
 
-	val current = data
+	val current = model.visibleTransfers(data)
 	val stale = Connections.stale(current, model.connected, now)
 	val stationID = Connections.targetStationID(route, current)
 	val station = current?.station ?: stationID?.let { id -> model.allStations.firstOrNull { it.id == id } }

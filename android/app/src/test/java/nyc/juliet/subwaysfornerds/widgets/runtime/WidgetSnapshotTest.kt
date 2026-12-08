@@ -84,4 +84,25 @@ class WidgetSnapshotTest {
 		assertEquals(2, snapshot.north.size)
 		assertEquals(setOf("Station", "Other station"), snapshot.north.map { it.originLabel }.toSet())
 	}
+	@Test fun learnedInventoryReprojectsPreviouslySavedWidgetRowsAndRideWithoutChangingDirections() {
+		val consist = Consist(listOf(ConsistCar("2", "R160A"), ConsistCar("3", "R160")), 100.0, 100.0)
+		val north = row("n").copy(consist = consist)
+		val south = row("s", "SOUTH").copy(consist = consist)
+		val board = Board(station, 100.0, departures = listOf(north, south))
+		val settings = Settings(widgets = WidgetSettings(display = WidgetDisplay(fields = listOf("carNumbers", "carCount"))))
+		val shown = WidgetSnapshotFactory.board(board, settings, 100.0, false, inventoryExcluded = setOf("nyct:R160:2"))
+		assertEquals(listOf("NORTH", "SOUTH"), shown.columns.map { it.direction })
+		for (column in shown.columns) {
+			val formation = column.rows.single().departure.consist!!
+			assertEquals(listOf("3"), formation.cars.map { it.number })
+			assertFalse(formation.completeMembership)
+			assertFalse(column.rows.single().homeDetail.contains("1 cars"))
+		}
+		val cached = nyc.juliet.subwaysfornerds.data.CachedTrip("n", departure = north, savedAt = 100.0, accessedAt = 100.0)
+		val ride = WidgetSnapshotFactory.visibleRide(cached, setOf("nyct:R160:2"))
+		assertEquals(listOf("3"), ride.train!!.consist!!.cars.map { it.number })
+		assertFalse(ride.train!!.consist!!.completeMembership)
+		assertEquals(listOf("2", "3"), north.consist!!.cars.map { it.number })
+	}
+
 }

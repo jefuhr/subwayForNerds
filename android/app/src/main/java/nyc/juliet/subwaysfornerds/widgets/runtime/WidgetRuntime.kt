@@ -21,6 +21,16 @@ import nyc.juliet.subwaysfornerds.widgets.ui.TransitWidgetUi
 
 object WidgetRuntime {
 	private val refreshLock = Mutex()
+	// App and Glance run in the same process. Keep endpoint-scoped positive negative
+	// evidence for the process lifetime; do not invent a permanent roster policy.
+	private val excludedByEndpoint = mutableMapOf<String, Set<String>>()
+	fun observeFleetInventory(endpoint: String, ids: Set<String>) = synchronized(excludedByEndpoint) {
+		val key = AndroidTransitCache.endpointKey(endpoint)
+		excludedByEndpoint[key] = excludedByEndpoint[key].orEmpty() + ids
+	}
+	private fun knownExcluded(endpoint: String): Set<String> = synchronized(excludedByEndpoint) {
+		excludedByEndpoint[AndroidTransitCache.endpointKey(endpoint)].orEmpty()
+	}
 	private const val periodicName = "transit-widget-periodic-v1"
 	private const val manualName = "transit-widget-refresh-v1"
 
@@ -37,6 +47,7 @@ object WidgetRuntime {
 			if (settings.offline.widgetsFollowActiveRide) {
 				val record = cache.activeRideRecord()
 				val trip = record?.takeIf { !it.key.startsWith("path|") }?.let { cachedRideTrip(cache, it.key) }
+					?.let { WidgetSnapshotFactory.visibleRide(it, knownExcluded(base)) }
 				val active = supportedWidgetRide(settings, record, trip)
 				if (active != null && trip != null) return WidgetSnapshotFactory.ride(trip, settings, now,
 					cached = !(content?.rideKey == active.key && content.rideID == active.id && content.rideStartedAt == active.startedAt && !content.cached))
@@ -54,12 +65,12 @@ object WidgetRuntime {
 					else definition.stationIDs.map { id -> val saved = cache.boardSnapshot(id); MemberBoardSnapshot(catalog.firstOrNull { it.id == id } ?: saved?.board?.station ?: missingStation(id), saved?.board, true, saved?.savedAt, if (saved == null) "Departures unavailable" else null) }
 				val combined = CombinedBoards.merge(station, members)
 				return WidgetSnapshotFactory.board(combined.board, settings, now, members.none { it.board != null && !it.cached }, notice, combined,
-					combined.warnings.takeIf { it.isNotEmpty() }?.joinToString("; ", prefix = "Partial board · "))
+					combined.warnings.takeIf { it.isNotEmpty() }?.joinToString("; ", prefix = "Partial board · "), knownExcluded(base))
 			}
 			val current = content?.takeIf { it.stationID == station.id && it.rideKey == null }?.board
 			val board = current ?: cache.loadBoard(station.id)
 			if (board == null) return empty(settings, now, if (station.departureMode == "external") "Open station for departure times." else "Train feed unavailable. Tap to open the app.", notice).copy(stationID = station.id, stationName = station.name)
-			WidgetSnapshotFactory.board(board, settings, now, cached = if (current != null) content.cached else true, notice = notice)
+			WidgetSnapshotFactory.board(board, settings, now, cached = if (current != null) content.cached else true, notice = notice, inventoryExcluded = knownExcluded(base))
 		} catch (error: CancellationException) { throw error }
 		catch (_: Exception) { WidgetSnapshot(message = "Saved widget data could not be read. Open the app.", generatedAt = System.currentTimeMillis() / 1000.0) }
 	}

@@ -34,6 +34,10 @@ class AndroidSettingsStore internal constructor(directory: File, private val bet
 	private val storage = AtomicStorage(directory)
 
 	suspend fun load(): Settings = read { native(it.settings) }
+	/** Backups combine the latest native edits with durable, intentionally hidden memberships. */
+	suspend fun portableSettings(native: Settings): Settings = read { document ->
+		NerdsCodec.validate(native.copy(trainFavorites = BetaAvailability.restoreTrainFavorites(native.trainFavorites, document.settings.trainFavorites)))
+	}
 	suspend fun lastStation(): String = read { it.lastStation }
 	suspend fun recentStations(): List<String> = read { it.recent }
 	suspend fun apiBase(): String = read { it.apiBase }

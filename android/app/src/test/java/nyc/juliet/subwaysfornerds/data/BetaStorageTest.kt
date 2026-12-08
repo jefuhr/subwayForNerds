@@ -161,4 +161,27 @@ class BetaStorageTest {
 		} finally { root.deleteRecursively() }
 	}
 
+	@Test fun portableBackupRestoresHiddenMembershipAfterProjectedWidgetSaveAndReopen() = runTest {
+		val root = Files.createTempDirectory("beta-portable-backup").toFile()
+		try {
+			val hidden = "nyct:NJT:42"; val good = "nyct:R160:1"; val removed = "sir:R44:2"
+			val original = NerdsCodec.validate(Settings(trainFavorites = TrainFavorites(
+				listOf(hidden, good, removed), listOf(listOf(hidden, good), listOf(removed)))))
+			val beta = AndroidSettingsStore(root, betaAvailability = true)
+			beta.replaceFromImport(original, path.id)
+			val changed = beta.load().let { native -> native.copy(
+				trainFavorites = TrainFavorites(listOf(good)), widgets = native.widgets.copy(matchAppFilters = true)) }
+			beta.save(changed)
+			val reopened = AndroidSettingsStore(root, betaAvailability = true)
+			val stored = AndroidSettingsStore(root, betaAvailability = false).load()
+			val exported = NerdsCodec.decode(NerdsCodec.encode(reopened.portableSettings(reopened.load()), path.id))
+			assertEquals(stored, exported.settings)
+			assertEquals(setOf(hidden, good), exported.settings.trainFavorites.cars.toSet())
+			assertEquals(listOf(listOf(hidden, good).sorted()), exported.settings.trainFavorites.consists)
+			reopened.replaceFromImport(exported.settings, exported.lastStation)
+			assertEquals(stored, AndroidSettingsStore(root, betaAvailability = false).load())
+			assertEquals(listOf(good), reopened.load().trainFavorites.cars)
+		} finally { root.deleteRecursively() }
+	}
+
 }

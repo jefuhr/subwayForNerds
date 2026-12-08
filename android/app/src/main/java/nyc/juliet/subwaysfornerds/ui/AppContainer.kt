@@ -130,6 +130,7 @@ class ClientTransitService(private val client: TransitClient) : TransitService {
 class DeviceSettingsStorage(private val store: AndroidSettingsStore) : SettingsStorage {
 	override suspend fun snapshot(): LocalSettingsSnapshot = store.snapshot()
 	override suspend fun save(settings: Settings) = store.save(settings)
+	override suspend fun portableSettings(native: Settings): Settings = store.portableSettings(native)
 	override suspend fun saveLastStation(id: String) = store.saveLastStation(id)
 	override suspend fun saveApiBase(base: String) = store.saveApiBase(base)
 	override suspend fun saveAccepted(settings: Settings, lastStation: String, baseline: SyncBaseline?, replaceUnreadable: Boolean) {
@@ -160,6 +161,7 @@ class OfflineFleetStorage(private val context: Context, private val store: Offli
 		FleetDownloadNotifications.cancelOutcome(context)
 	}
 	override suspend fun delete() { store.clear() }
+	override fun knownExcludedCarIDs(): Set<String> = store.knownExcludedCarIDs()
 	override suspend fun excludedCarIDs(ids: List<String>): Set<String> = store.excludedCarIDs(ids)
 	override suspend fun page(query: Map<String, String>): FleetPage = store.fleet(query)
 	override suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail =
@@ -188,6 +190,7 @@ class DeviceLocationSource(private val controller: LocationController, private v
 }
 
 class AppWidgetHooks(private val context: Context) : WidgetHooks {
+	override fun fleetInventoryChanged(endpoint: String, ids: Set<String>) { WidgetRuntime.observeFleetInventory(endpoint, ids) }
 	override suspend fun settingsChanged() {
 		withContext(Dispatchers.IO) { runCatching { WidgetRuntime.schedule(context) } }
 		runCatching { TransitWidgetUi.updateAll(context) }

@@ -251,7 +251,7 @@ fun BoardPage(model: AppModel, open: (Route) -> Unit, selected: Route?, bottomIn
 
 private fun LazyListScope.boardContent(model: AppModel, open: (Route) -> Unit, selected: Route?, groups: List<DepartureSection>, predecessors: Map<String, List<Departure?>>) {
 	val station = model.station
-	val board = model.board
+	val board = model.visibleBoard(model.board)
 	val displayBoard = model.displayBoard
 	val now = model.now
 	val external = BoardLogic.externalDepartures(board, station)
@@ -370,7 +370,7 @@ private fun AlertCountBadge(count: Int, modifier: Modifier = Modifier) {
 /** Saved boards say they are offline estimates and how old their source is; tapping opens System status. */
 @Composable
 private fun OfflineStatus(model: AppModel) {
-	val board = model.board ?: return
+	val board = model.visibleBoard(model.board) ?: return
 	if (!model.boardIsCached) return
 	RowContainer(Modifier.testTag("boardOfflineCard").clickable(role = Role.Button, onClickLabel = "Open system status") { model.navigator.show(Route.SystemStatus, AppTab.SETTINGS) }, minHeight = 48.dp) {
 		Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

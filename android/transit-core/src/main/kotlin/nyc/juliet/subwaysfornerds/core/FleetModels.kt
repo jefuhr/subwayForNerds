@@ -33,7 +33,7 @@ import kotlinx.serialization.Serializable
 	val coverage: List<FleetCoverage> = emptyList(), val facets: FleetFacets = FleetFacets(), val sources: List<Evidence> = emptyList(),
 	@EncodeDefault(NEVER) val error: String? = null,
 )
-@Serializable data class FleetDetail(val cars: List<FleetCar> = emptyList(), val history: List<FleetObservation> = emptyList(), val generatedAt: Double, @kotlinx.serialization.Transient val rawHistoryCount: Int = history.size)
+@Serializable data class FleetDetail(val cars: List<FleetCar> = emptyList(), val history: List<FleetObservation> = emptyList(), val generatedAt: Double, @kotlinx.serialization.Transient val rawHistoryCount: Int = history.size, @kotlinx.serialization.Transient val completeMembership: Boolean = true)
 @Serializable data class FleetSnapshotObservation(
 	val timestamp: Double, val location: String, val route: String, val tripKey: String,
 	@EncodeDefault(NEVER) val locationTimestamp: Double? = null,

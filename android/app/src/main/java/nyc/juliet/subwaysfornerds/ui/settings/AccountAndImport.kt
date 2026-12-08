@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,7 +88,9 @@ object SettingsText {
 
 private fun LazyListScope.changeRows(model: AppModel, from: Settings, to: Settings) {
 	section("changes", header = "Changes") {
-		val changes = runCatching { SettingsMerge.changes(from, to) }.getOrDefault(emptyList())
+		val changes = runCatching { SettingsMerge.changes(
+			from.copy(trainFavorites = BetaAvailability.trainFavorites(from.trainFavorites, model.excludedFleetIDs)),
+			to.copy(trainFavorites = BetaAvailability.trainFavorites(to.trainFavorites, model.excludedFleetIDs))) }.getOrDefault(emptyList())
 		changes.forEach { change ->
 			row(change.path) {
 				RowContainer {
@@ -107,6 +110,7 @@ private fun LazyListScope.changeRows(model: AppModel, from: Settings, to: Settin
 @Composable
 fun ImportPreviewScreen(model: AppModel, account: AccountModel, close: () -> Unit) {
 	val file = model.pendingImport
+	LaunchedEffect(file?.exportedAt, model.endpoint, model.fleet.offlineManifest?.id) { model.refreshFleetFavoriteAvailability() }
 	var error by rememberSaveable { mutableStateOf<String?>(null) }
 	var saving by remember { mutableStateOf(false) }
 	ListScreen("Import settings", exit = ScreenExit.CLOSE, onExit = { model.cancelImport(); close() }, tag = "importPreview") {
@@ -122,7 +126,7 @@ fun ImportPreviewScreen(model: AppModel, account: AccountModel, close: () -> Uni
 			row { RowContainer { Text("Last station: " + (settings.combinedStations[file.lastStation]?.name ?: model.stations.firstOrNull { it.id == file.lastStation }?.name ?: file.lastStation), style = TextRoles.subheadline) } }
 			row { RowContainer { Text(if (account.account == null) "This replaces settings on this device." else "This replaces settings on this device and will sync to your account.", style = TextRoles.subheadline) } }
 		}
-		changeRows(model, model.settings, settings)
+		changeRows(model, model.nativeSettingsForDisplay, settings)
 		section("confirm") {
 			row {
 				ActionButton(if (saving) "Saving settings…" else "Replace settings", {

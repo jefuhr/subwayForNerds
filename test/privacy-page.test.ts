@@ -106,8 +106,8 @@ test('the policy attributes the data sources and keeps the footer unversioned', 
 	const sources = section('sources');
 	assert.match(sources, /MTA data is obtained from the MTA/);
 	assert.match(sources, /PATH and NJ TRANSIT are the sources/);
-	assert.match(sources, /not affiliated with or endorsed by/);
-	assert.doesNotMatch(text, /\blicen[cs]ed by\b/i);
+	assert.ok(sources.includes('Subway Nerds is officially licensed by the Metropolitan Transportation Authority. It is an independent app: the MTA does not operate it, and the license is not an endorsement. Subway Nerds is not affiliated with or endorsed by PATH, the Port Authority of New York and New Jersey, or NJ TRANSIT.'));
+	assert.doesNotMatch(sources, /not affiliated with or endorsed by the MTA/);
 	assert.doesNotMatch(page, /__APP_VERSION__/);
 });
 

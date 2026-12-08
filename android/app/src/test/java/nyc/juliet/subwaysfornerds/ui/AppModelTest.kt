@@ -648,7 +648,7 @@ class AppModelTest {
 
 	@Test fun deniedNotificationsStillDownloadAndAreAskedForOnlyOnce() {
 		val storage = startFleet()
-		prepared()
+		val pack = prepared()
 		onModel { model.fleet.startDownload() }
 		val check = onModel { model.fleet.notificationCheck }
 		assertNotNull("The first download checks notification permission", check)
@@ -657,9 +657,13 @@ class AppModelTest {
 		waitFor("the download to be scheduled anyway") { storage.enqueued.size == 1 }
 		assertTrue(onModel { model.fleet.notificationsDenied })
 		assertNull(onModel { model.fleet.notificationCheck })
+		// Enqueue is not observation: the fake can finish instantly, before the model sees
+		// QUEUED. Its conflated flow would then skip the active state and its completion.
+		waitFor("the model to observe the download") { model.fleet.background?.pack == pack && model.fleet.background?.active == true }
 		assertTrue(onModel { model.fleet.isDownloading })
-		storage.finish()
-		waitFor("the saved fleet") { !model.fleet.isDownloading && model.fleet.offlineManifest != null }
+		onModel { storage.finish() }
+		assertEquals(pack.saved(), onModel { storage.saved })
+		waitFor("the saved fleet") { !model.fleet.isDownloading && model.fleet.offlineManifest == pack.saved() }
 		prepared(fixturePack('b'))
 		onModel { model.fleet.startDownload() }
 		assertFalse("The system dialog is offered once", onModel { model.fleet.notificationCheck!!.mayAsk })

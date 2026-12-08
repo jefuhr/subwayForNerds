@@ -60,7 +60,8 @@ internal class FakeTransit : TransitService {
 	override fun knownExcludedFleetIDs(): Set<String> = excludedFleetIDs
 	/** Replaces the recorded board for one fetch, for merge and failure scenarios. */
 	var boardOverride: ((String) -> Board?)? = null
-	val requests = mutableListOf<String>()
+	// Read from the assertion thread while the model thread records refreshes.
+	val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
 	override val baseUrl = "https://fixture.invalid/api/v1/"
 	override val host = "fixture.invalid"
 	private fun call(name: String) { requests += name; if (!online) throw IOException("offline") }

@@ -12,18 +12,18 @@
     "historyDays": 30
   },
   "counts": {
-    "cars": 5,
+    "cars": 8442,
     "consists": 1,
     "events": 1,
-    "assertions": 5,
+    "assertions": 9814,
     "eventCars": 5,
-    "matchedCars": 5,
+    "matchedCars": 8442,
     "linkedCars": 0
   },
-  "archiveByteLength": 846,
-  "archiveSha256": "ada291bc8d68fe1092aed999bdd3006bfe8b3974bf53a994f958a39a1f2076f3",
-  "uncompressedByteLength": 5394,
-  "estimatedSavedByteLength": 4207789,
-  "id": "ada291bc8d68fe1092aed999bdd3006bfe8b3974bf53a994f958a39a1f2076f3",
-  "downloadURL": "/subwaysForNerds/api/v1/fleet/offline/v2/artifacts/ada291bc8d68fe1092aed999bdd3006bfe8b3974bf53a994f958a39a1f2076f3.jsonl.gz"
+  "archiveByteLength": 540523,
+  "archiveSha256": "f3c5dbc3f7c08b0651ad21e2b04db698e2d723d782eb13a7f1e9ffbacbfe011c",
+  "uncompressedByteLength": 8156902,
+  "estimatedSavedByteLength": 24586559,
+  "id": "f3c5dbc3f7c08b0651ad21e2b04db698e2d723d782eb13a7f1e9ffbacbfe011c",
+  "downloadURL": "/subwaysForNerds/api/v1/fleet/offline/v2/artifacts/f3c5dbc3f7c08b0651ad21e2b04db698e2d723d782eb13a7f1e9ffbacbfe011c.jsonl.gz"
 }

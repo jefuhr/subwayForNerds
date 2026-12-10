@@ -221,8 +221,22 @@ test('native-only compatibility fixture supplies static valid archives and stage
       const cars = records.filter(record => record[0] === 'car').map(record => JSON.parse(record[2]));
       assert.equal(cars.length, manifest.counts.cars);
       assert.ok(cars.some(car => car.id === 'nyct:R211A:4149'));
-      assert.ok(cars.every(car => car.equipment === 'R211A' && car.reporting === false));
+      assert.ok(cars.every(car => car.reporting === false));
       assert.ok(records.some(record => record[0] === 'event' && record[4].includes('nyct:R211A:4149')));
+      if (historyDays === 30) {
+        // Preserve the recorded-fleet size/summary and archive scale the original
+        // LoadingBarUITests exercised, rather than a tiny five-car import.
+        assert.equal(manifest.counts.cars, 8442);
+        assert.equal(manifest.counts.matchedCars, 8442);
+        assert.equal(manifest.counts.linkedCars, 0);
+        assert.equal(manifest.counts.events, 1);
+        assert.equal(manifest.counts.assertions, 9814);
+        assert.equal(manifest.archiveByteLength, 540523);
+        assert.equal(manifest.estimatedSavedByteLength, 24586559);
+        assert.ok(new Set(cars.map(car => car.equipment)).size > 1);
+      } else {
+        assert.ok(cars.every(car => car.equipment === 'R211A'));
+      }
     }
     const snapshotResponse = await app.inject(offline + 'manifest');
     assert.equal(snapshotResponse.statusCode, 200);

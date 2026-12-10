@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
 // Temporary compatibility fixture for unchanged native UI and HTTP import tests.
-// Never imported by the production server. Static archives contain five synthetic
-// cars and one observation; no database or export work occurs during requests.
+// Never imported by the production server. The static 30-day full pack comes from the recorded
+// fixture roster; the small import fixtures contain five synthetic cars; no database or export work occurs during requests.
 export async function installLegacyFleetFixtures(app: FastifyInstance) {
   const prefix = (process.env.APP_BASE || '/subwaysForNerds/') + 'api/v1/fleet/offline/';
   const packPrefix = prefix + 'v2/';

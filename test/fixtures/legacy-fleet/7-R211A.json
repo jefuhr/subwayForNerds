@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "format": "fleet-jsonl-v2",
+  "compression": "gzip",
+  "generatedAt": 1788656380,
+  "historyStart": 1788051580,
+  "historyEnd": 1788656380,
+  "observedAt": 1788656380,
+  "selection": {
+    "equipment": [
+      "R211A"
+    ],
+    "yards": [],
+    "historyDays": 7
+  },
+  "counts": {
+    "cars": 5,
+    "consists": 1,
+    "events": 1,
+    "assertions": 5,
+    "eventCars": 5,
+    "matchedCars": 5,
+    "linkedCars": 0
+  },
+  "archiveByteLength": 850,
+  "archiveSha256": "bc3bf35877602e2f18e8aa548f8e897842aca499969528c4404f4a94d2dda9bc",
+  "uncompressedByteLength": 5400,
+  "estimatedSavedByteLength": 4207804,
+  "id": "bc3bf35877602e2f18e8aa548f8e897842aca499969528c4404f4a94d2dda9bc",
+  "downloadURL": "/subwaysForNerds/api/v1/fleet/offline/v2/artifacts/bc3bf35877602e2f18e8aa548f8e897842aca499969528c4404f4a94d2dda9bc.jsonl.gz"
+}

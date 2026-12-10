@@ -11,6 +11,7 @@ import { FleetStore } from '../server/fleet-store.mjs';
 import { decode } from '../server/decode';
 import { installLegacyFleetFixtures } from './legacy-fleet-fixtures';
 import { gunzipSync } from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 import type { FleetSnapshot } from '../shared/fleet';
 
 const id = 'a'.repeat(64);
@@ -176,12 +177,27 @@ test('native-only compatibility fixture supplies static valid archives and stage
   const originalState = process.env.STATE_DIR;
   process.env.STATE_DIR = dir;
   t.after(async () => { if (originalState === undefined) delete process.env.STATE_DIR; else process.env.STATE_DIR = originalState; await rm(dir, { recursive: true, force: true }); });
-  const app = await createServer(new TransitService({ cacheDir: dir, trackMapTopology: null }));
-  await installLegacyFleetFixtures(app);
+  const offline = (process.env.APP_BASE || '/subwaysForNerds/') + 'api/v1/fleet/offline/';
+  const prefix = offline + 'v2/';
+  const defaultApp = await createServer(new TransitService({ cacheDir: dir, trackMapTopology: null }));
   try {
-    const prefix = '/subwaysForNerds/api/v1/fleet/offline/v2/';
-    for (const historyDays of [7, 30]) {
-      let response = await app.inject({ method: 'POST', url: prefix + 'packs', payload: { equipment: [], yards: [], historyDays } });
+    assert.equal((await defaultApp.inject({ method: 'POST', url: prefix + 'packs', payload: { equipment: ['R211A'], yards: [], historyDays: 7 } })).statusCode, 410);
+    assert.equal((await defaultApp.inject(offline + 'manifest')).statusCode, 410);
+    const pack = JSON.parse(await readFile(new URL('fixtures/legacy-fleet/7-R211A.json', import.meta.url), 'utf8'));
+    const snapshot = JSON.parse(await readFile(new URL('fixtures/legacy-fleet/snapshot/manifest.json', import.meta.url), 'utf8'));
+    assert.equal((await defaultApp.inject(prefix + 'artifacts/' + pack.id + '.jsonl.gz')).statusCode, 409);
+    assert.equal((await defaultApp.inject(offline + 'snapshots/' + snapshot.id + '.sqlite.gz')).statusCode, 409);
+  } finally { await defaultApp.close(); }
+  const app = await createServer(new TransitService({ cacheDir: dir, trackMapTopology: null }));
+  try {
+    await installLegacyFleetFixtures(app);
+    for (const selection of [
+      { equipment: [], yards: [], historyDays: 7 },
+      { equipment: [], yards: [], historyDays: 30 },
+      { equipment: ['R211A'], yards: [], historyDays: 7 },
+    ]) {
+      const { historyDays } = selection;
+      let response = await app.inject({ method: 'POST', url: prefix + 'packs', payload: selection });
       assert.equal(response.statusCode, historyDays === 7 ? 200 : 202);
       const jobId = response.json().jobId;
       if (historyDays === 30) {
@@ -192,7 +208,7 @@ test('native-only compatibility fixture supplies static valid archives and stage
       }
       assert.equal(response.statusCode, 200);
       const manifest = response.json().manifest;
-      assert.equal(manifest.selection.historyDays, historyDays);
+      assert.deepEqual(manifest.selection, selection);
       const archive = await app.inject(manifest.downloadURL);
       assert.equal(archive.statusCode, 200);
       assert.equal(archive.rawPayload.length, manifest.archiveByteLength);
@@ -202,8 +218,47 @@ test('native-only compatibility fixture supplies static valid archives and stage
       const records = decoded.toString().trimEnd().split('\n').map(line => JSON.parse(line));
       assert.deepEqual(records[0], ['header', 2, manifest.generatedAt, manifest.historyStart, manifest.historyEnd, manifest.selection]);
       assert.deepEqual(records.at(-1), ['end', manifest.counts]);
+      const cars = records.filter(record => record[0] === 'car').map(record => JSON.parse(record[2]));
+      assert.equal(cars.length, manifest.counts.cars);
+      assert.ok(cars.some(car => car.id === 'nyct:R211A:4149'));
+      assert.ok(cars.every(car => car.equipment === 'R211A' && car.reporting === false));
+      assert.ok(records.some(record => record[0] === 'event' && record[4].includes('nyct:R211A:4149')));
     }
-    assert.equal((await app.inject('/subwaysForNerds/api/v1/fleet/offline/manifest')).statusCode, 410);
+    const snapshotResponse = await app.inject(offline + 'manifest');
+    assert.equal(snapshotResponse.statusCode, 200);
+    const manifest = snapshotResponse.json();
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.compression, 'gzip');
+    assert.equal(manifest.id, manifest.sha256);
+    const archive = await app.inject(manifest.downloadURL);
+    assert.equal(archive.statusCode, 200);
+    assert.equal(archive.headers['content-type'], 'application/gzip');
+    assert.equal(archive.headers['content-encoding'], undefined);
+    assert.equal(archive.rawPayload.length, manifest.compressedByteLength);
+    assert.equal(createHash('sha256').update(archive.rawPayload).digest('hex'), manifest.compressedSha256);
+    const bytes = gunzipSync(archive.rawPayload);
+    assert.equal(bytes.length, manifest.byteLength);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), manifest.sha256);
+    const saved = join(dir, 'legacy-test.sqlite');
+    await writeFile(saved, bytes);
+    const db = new DatabaseSync(saved, { readOnly: true });
+    try {
+      assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 1);
+      assert.equal(db.prepare('PRAGMA quick_check').get()!.quick_check, 'ok');
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+      const metadata = JSON.parse(String(db.prepare("SELECT data FROM meta WHERE key='snapshot'").get()!.data));
+      for (const key of ['schemaVersion', 'generatedAt', 'historyStart', 'historyEnd', 'observedAt', 'counts']) {
+        assert.deepEqual(metadata[key], manifest[key]);
+      }
+      for (const table of ['cars', 'consists', 'events', 'assertions']) {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get()!.n, manifest.counts[table]);
+      }
+      assert.ok(db.prepare("SELECT id FROM cars WHERE id='nyct:R211A:4149'").get());
+      assert.ok(db.prepare("SELECT event_id FROM event_cars WHERE car_id='nyct:R211A:4149'").get());
+      assert.equal(db.prepare("SELECT count(*) AS n FROM cars WHERE json_extract(data, '$.reporting') != 0").get()!.n, 0);
+    } finally { db.close(); }
+    const unsupported = await app.inject({ method: 'POST', url: prefix + 'packs', payload: { equipment: ['R46'], yards: [], historyDays: 7 } });
+    assert.equal(unsupported.statusCode, 400);
     assert.ok(!(await readdir(dir)).some(name => name.startsWith('fleet-offline')));
   } finally { await app.close(); }
 });

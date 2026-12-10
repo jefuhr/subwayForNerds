@@ -126,9 +126,9 @@ decision. Never delete the live SQLite database or its WAL files.
 Older apps may still display download controls and browse previously installed
 fleet data. The new server rejects new preparations, updates and downloads.
 The native UI and local-storage migration are separate changes. During that
-transition, the iOS UI harness uses static, synthetic legacy pack fixtures
-on its loopback fixture server only; production routes always return the
-retirement responses.
+transition, the iOS UI and HTTP import harnesses use static, synthetic legacy
+pack and snapshot fixtures in their explicitly opted-in loopback fixture mode;
+production routes always return the retirement responses.
 
 ## Local validation
 

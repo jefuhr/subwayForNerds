@@ -116,3 +116,11 @@ test('publication requires the effective date and every privacy disclosure to be
 	assert.doesNotMatch(page, /\[[^\]\n]+\]/, 'Replace every bracketed editorial placeholder before publication');
 	assert.match(page, /href="mailto:compliance@juliet\.nyc"/);
 });
+
+test('fleet retirement preserves automatic saving and discloses retained legacy files', () => {
+	const files = section('files');
+	assert.match(files, /Fleet downloads are retired/);
+	assert.match(files, /Automatic board and trip saving continues/);
+	assert.match(files, /previously generated descriptions and archives may remain/);
+	assert.match(files, /Before retirement, the server saved equipment, yard and history choices/);
+});

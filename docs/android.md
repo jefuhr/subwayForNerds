@@ -38,7 +38,7 @@ Open `android/` in Android Studio if desired. Android Studio is optional for com
 ## Architecture and Data
 
 - `transit-core` owns Kotlin HTTP contracts, ETags, transit/display rules, portable settings, and account logic.
-- `fleet-offline` owns verified downloads, SQLite import/activation, and local fleet queries. Its pinned AndroidX bundled SQLite engine provides consistent JSON query support on Android 12 and newer.
+- The legacy `fleet-offline` module remains in older app builds and native tests until the separate app migration.
 - `app` owns Compose navigation, local storage adapters, location, lifecycle, settings, and Glance widgets.
 
 The production API is `https://subwaysfornerds.juliet.nyc/api/v1/`. The known legacy `https://juliet.nyc/subwaysForNerds/api/v1/` alias is normalized to this origin; unrelated development endpoints remain separate. Source timestamps, arrival times, fetch success, and vehicle positions remain distinct. Times display in `America/New_York`. Cached predictions and car reports retain their provenance; offline history never establishes a current assignment.
@@ -47,7 +47,7 @@ The native app covers stations and favorite paging, MTA/SIR/PATH/NJT boards, tra
 
 Settings transfer through the same validated `.nerds` v4 format as web and iOS, including v1–v3 migrations. Imports show a replacement preview before changing saved preferences. Location, credentials, cached transit data, active rides, and downloaded fleet files remain device-local.
 
-Offline cache quotas and retention protect manually saved trips and the active ride. Downloaded fleet browsing supports the full snapshot and v2 equipment/yard selections with 7- or 30-day history, including history beyond the online detail limit. Downloads verify origin, lengths, hashes, schema, counts, and integrity before replacing a usable download.
+Offline cache quotas and retention protect manually saved trips and the active ride. Fleet downloads are retired on the server. Older builds may still have the download controls and can browse previously installed fleet data, but preparations and new downloads fail. The native removal and local cleanup are separate from the server change.
 
 ## Local Track Map Resources
 
@@ -121,4 +121,4 @@ bash scripts/install-android.sh
 
 With multiple connected devices, set `SFN_ANDROID_SERIAL` explicitly. The installer checks the package and OS, updates in place, launches the app, and saves a receipt. A receipt establishes installation and launch, not completed acceptance.
 
-Physical acceptance includes location allowance/denial, keyboard/search, background/resume, favorite/theme/filter persistence, fleet download/update/cancel, airplane-mode relaunch, saved rides, widget placement/resizing/manual refresh, and station/ride links. Record the handset model, Android version, actual results, and unresolved limits in `docs/android-validation.md`.
+Physical acceptance includes location allowance/denial, keyboard/search, background/resume, favorite/theme/filter persistence, live fleet queries, airplane-mode relaunch, saved rides, widget placement/resizing/manual refresh, and station/ride links. Record the handset model, Android version, actual results, and unresolved limits in `docs/android-validation.md`.

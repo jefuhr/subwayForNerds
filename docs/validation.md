@@ -1,5 +1,7 @@
 # Validation
 
+**Fleet retirement (December 2026):** The download-related results below describe earlier revisions. Server-side fleet download generation and serving are retired; native migration and its validation are tracked separately. The historical evidence is retained.
+
 ## October 10, 2026 — favorites, widget movement, and native regression audit
 
 ### Fixes and failure coverage

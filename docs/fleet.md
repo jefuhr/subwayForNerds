@@ -74,8 +74,76 @@ npm run fleet:db -- backup state/fleet.sqlite /absolute/path/fleet-snapshot.sqli
 npm run fleet:db -- check /absolute/path/fleet-snapshot.sqlite
 ```
 
-The destination must not exist. `VACUUM INTO` includes committed WAL content;
-copying only a live `.sqlite` file does not. To restore, stop the subway service
+The destination must not exist and must have room for a full database copy plus
+2 GiB of free-space reserve. On Node.js 22.16 or newer the CLI validates
+the source and performs SQLite's backup API within the same read snapshot.
+Both check and backup require a nonempty, initialized fleet schema with
+maximum migration version 1, not a generic SQLite file. Historical ledger rows
+and SQLite's case-insensitive identifiers are supported. The CLI validates the
+standalone staged copy before publishing it without
+overwriting anything. The copy includes committed WAL content and may include
+free pages; copying only a live `.sqlite` file does not include committed WAL.
+Run large backups off the state volume. Prefer discretionary integrity checks
+on the backup rather than the live database.
+
+Run backups under a supervised process group (or service cgroup), stopping
+the entire group if interrupted. SIGINT/SIGTERM also abort the active reader
+and wait for it to close. A supervisor-only SIGKILL can leave a native reader
+until it yields. On a later backup in the same destination directory, the CLI
+reports marked abandoned staging paths and their logical regular-file bytes
+on stderr and stdout. If another backup owner holds the coordination lock,
+the scan defers rather than guessing which jobs are alive. **No orphan staging
+is automatically deleted or modified.** Only the current invocation's private
+stage is cleaned in its finally block. Never use a managed `.fleet-backup-*`
+tree as an input or output, even through case/Unicode or symlink aliases.
+An operator must stop admission and confirm all relevant supervisors and
+descendants have exited, preserve any needed recovery files outside staging,
+inspect each reported or legacy/unmarked tree, and obtain approval before
+removing it manually. Never unlink `.fleet-backup-jobs.sqlite` or blindly
+remove hidden staging directories.
+
+### WAL maintenance
+
+The live writer explicitly uses SQLite's passive auto-checkpoint (1,000 pages)
+and a 64 MiB `journal_size_limit`. Once all frames are checkpointed and the
+writer can reuse the WAL from its beginning, SQLite releases a previously large
+allocation. This is **not** a hard size cap while a snapshot is pinned. No
+blocking RESTART/TRUNCATE checkpoint runs in the application.
+
+V1 and V2 exporters and the backup/check CLI share a separate SQLite reader
+gate (`fleet.sqlite.reader-lock.sqlite`); retention batches defer while the
+gate is held. Do not unlink the gate database: the OS/SQLite release its lock
+when the holder exits. A competing export fails with a retryable error; the
+hourly V1 scheduler retries gate contention after one minute. During V2
+low-space admission, protect the newest digest-verified unexpired generation
+globally, not one per selection. Expire unleased files at the normal 24-hour
+file-mtime boundary even if the replacement fails; an open download retains
+its lease until closed. A last-good fresh pack may prevent a replacement from
+fitting, while an expired pack is deliberately not kept indefinitely. Each export uses one consistent source transaction and closes
+it before final artifact integrity/compression where possible. No additional
+full-sized copy is needed for exports. Readers abort rather than publish an
+incomplete snapshot if the WAL exceeds 512 MiB or the job reaches 20 minutes.
+Export and CLI readers run in separate processes, so their parent can stop
+even a synchronous SQLite query without killing the writer. The parent polls
+the WAL once per second in addition to exporter row-level checks. These are
+guardrails, not guaranteed physical caps: noncooperating readers, in-flight
+writes or a stalled OS/filesystem can overshoot them.
+
+Retention still deletes only events older than 30 days (with membership
+cascade); 5,000-event batches yield to observations. It retries gate contention
+each minute and runs daily once caught up. No VACUUM or data rewrite is scheduled.
+
+`GET fleet/health` exposes `wal.bytes`, `retainedLimitBytes`,
+`readerBudgetBytes` and `status` (ok/elevated/critical/unknown). The service
+also warns on transitions into non-ok status. Elevated means the allocated
+file exceeds the retained target; critical means readers are over budget, not
+that writes have failed. Alert on critical or sustained elevated and correlate
+with filesystem space and checkpoint frame counts; file bytes alone cannot
+distinguish a pinned reader from a recycled high-water WAL.
+
+### Recovery
+
+To restore, stop the subway service
 when deployment is explicitly authorized, preserve the existing state directory,
 and use the backup command with the snapshot as input and a fresh database path
 in a new state directory. Point `STATE_DIR` there and restart. Do not overwrite or

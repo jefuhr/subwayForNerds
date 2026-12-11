@@ -15,7 +15,7 @@ try {
   parentPort.postMessage({ id: 0, value: true });
   parentPort.on('message', ({ id, action, args }) => {
     try {
-      if (!['list', 'detail', 'observe', 'importRoster', 'cleanup', 'backup', 'close'].includes(action)) throw new Error('Unknown fleet operation');
+      if (!['list', 'detail', 'observe', 'importRoster', 'cleanupBatch', 'close'].includes(action)) throw new Error('Unknown fleet operation');
       const value = store[action](...args);
       parentPort.postMessage({ id, value });
       if (action === 'close') parentPort.close();

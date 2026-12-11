@@ -10,7 +10,7 @@ export class FleetStore {
   list(query: Record<string, string>, now: number): FleetPage;
   detail(id: string, now: number): FleetDetail | undefined;
   all(now: number): FleetCar[];
+  cleanupBatch(now: number): 'deferred' | 'more' | 'done';
   cleanup(now: number): void;
-  backup(destination: string): void;
   close(): void;
 }

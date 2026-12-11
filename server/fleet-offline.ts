@@ -1,7 +1,8 @@
-import { Worker } from 'node:worker_threads';
+import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fleetReaderTimeoutMs, watchFleetReader } from './fleet-wal.mjs';
 import type { FleetOfflineManifest } from '../shared/offline';
 
 const hour = 3600000;
@@ -11,6 +12,8 @@ type SnapshotResult = Omit<FleetOfflineManifest, 'id' | 'downloadURL'>;
 interface ExportOptions {
   /** Bytes that must remain free, excluding bounded SQLite/stream buffers. */
   reserveBytes?: number;
+  maximumWalBytes?: number;
+  readerTimeoutMs?: number;
   /** Deterministic worker-space readings for failure-path tests only. */
   availableBytesForTests?: number[];
 }
@@ -21,7 +24,7 @@ export class FleetOfflineService {
   manifest?: FleetOfflineManifest;
   error = '';
   private pending?: Promise<FleetOfflineManifest>;
-  private worker?: Worker;
+  private worker?: ChildProcess;
   private timer?: ReturnType<typeof setTimeout>;
   private stopped = false;
   constructor(readonly source: string, readonly directory: string, private options: ExportOptions = {}) {}
@@ -30,8 +33,12 @@ export class FleetOfflineService {
     await this.restore();
     const run = async () => {
       if (this.stopped) return;
-      try { await this.rebuild(); } catch (error) { this.error = String(error); }
-      if (!this.stopped) { this.timer = setTimeout(() => { void run(); }, hour); this.timer.unref(); }
+      let delay = hour;
+      try { await this.rebuild(); } catch (error) {
+        this.error = String(error);
+        if ((error as NodeJS.ErrnoException).code === 'FLEET_READER_BUSY') delay = 60_000;
+      }
+      if (!this.stopped) { this.timer = setTimeout(() => { void run(); }, delay); this.timer.unref(); }
     };
     await run();
   }
@@ -63,14 +70,21 @@ export class FleetOfflineService {
     const temporaryManifest = join(this.directory, `.manifest-${token}.json`);
     const removeStaging = () => Promise.all([temporary, `${temporary}-journal`, `${temporary}.gz`, temporaryManifest].map(file => rm(file, { force: true }).catch(() => {})));
     const runWorker = () => new Promise<SnapshotResult>((resolve, reject) => {
-      const worker = this.worker = new Worker(new URL('./fleet-offline-worker.mjs', import.meta.url), {
-        workerData: { source: this.source, destination: temporary, generatedAt, ...this.options },
-      });
+      const worker = this.worker = fork(new URL('./fleet-offline-worker.mjs', import.meta.url), [JSON.stringify({
+        source: this.source, destination: temporary, generatedAt, reportReaderRelease: true, ...this.options,
+      })], { execArgv: [] });
       let result: SnapshotResult | undefined, failure: Error | undefined;
+      const timeout = setTimeout(() => {
+        failure = new Error('Fleet snapshot preparation timed out'); worker.kill('SIGKILL');
+      }, this.options.readerTimeoutMs ?? fleetReaderTimeoutMs);
+      timeout.unref();
+      const stopWatch = watchFleetReader(this.source, this.options, error => {
+        failure ??= error; worker.kill('SIGKILL');
+      });
       // Wait for exit before removing staging, including on a low-space error.
-      worker.once('message', message => { if (message.error) failure = Object.assign(new Error(message.error), { code: message.code }); else result = message; });
+      worker.on('message', (message: any) => { if (message.readerReleased) { stopWatch(); return; } if (message.error) failure = Object.assign(new Error(message.error), { code: message.code }); else result = message; });
       worker.once('error', error => { failure = error; });
-      worker.once('exit', code => { failure ? reject(failure) : result ? resolve(result) : reject(new Error(`Fleet export worker exited before completion (${code})`)); });
+      worker.once('close', code => { clearTimeout(timeout); stopWatch(); failure ? reject(failure) : result && code === 0 ? resolve(result) : reject(new Error(`Fleet export worker exited before completion (${code})`)); });
     });
     try {
       if (this.stopped) throw new Error('Fleet snapshot service stopped');
@@ -141,7 +155,7 @@ export class FleetOfflineService {
   async stop() {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
-    await this.worker?.terminate();
+    this.worker?.kill('SIGKILL');
     await this.pending?.catch(() => {});
   }
 }

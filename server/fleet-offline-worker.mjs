@@ -1,4 +1,4 @@
-import { parentPort, workerData } from 'node:worker_threads';
+import { parentPort, workerData as threadData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { createReadStream, createWriteStream, statfsSync } from 'node:fs';
 import { stat, rm } from 'node:fs/promises';
@@ -7,12 +7,23 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { dirname } from 'node:path';
+import { acquireFleetReader, fleetReaderGuard } from './fleet-wal.mjs';
 import { readFleetCars } from './fleet-store.mjs';
 
-let source, output;
+// A service-owned child process can be killed even during synchronous SQLite
+// work; the worker-thread interface remains available to focused tests.
+const workerData = threadData ?? JSON.parse(process.argv[2]);
+const port = parentPort ?? {
+  postMessage: message => { if (process.connected) process.send(message); },
+  close: () => { process.removeListener('disconnect', parentGone); if (process.connected) process.disconnect(); },
+};
+function parentGone() { process.exit(1); }
+if (!parentPort) process.once('disconnect', parentGone);
+let source, output, releaseReader, guard;
 const reserve = workerData.reserveBytes ?? 2 * 1024 ** 3;
 let checks = 0, rows = 0;
 function space(required = 16 * 1024 ** 2) {
+  guard?.();
   const disk = statfsSync(dirname(workerData.destination));
   const sequence = workerData.availableBytesForTests;
   const available = sequence ? sequence[Math.min(checks++, sequence.length - 1)] : disk.bavail * disk.bsize;
@@ -23,6 +34,8 @@ function space(required = 16 * 1024 ** 2) {
 }
 function progress() { if (++rows % 256 === 0) space(); }
 try {
+  releaseReader = acquireFleetReader(workerData.source);
+  guard = fleetReaderGuard(workerData.source, workerData); guard();
   source = new DatabaseSync(workerData.source, { readOnly: true });
   source.exec('PRAGMA busy_timeout=3000; BEGIN');
   // The first read fixes one WAL snapshot for every table in this export.
@@ -79,8 +92,11 @@ try {
   const metadata = { schemaVersion: 1, generatedAt, historyStart, historyEnd, counts,
     ...(typeof observedAt === 'number' && Number.isFinite(observedAt) ? { observedAt } : {}) };
   insertMeta.run('snapshot', JSON.stringify(metadata));
-  space(); output.exec('COMMIT');
+  space();
   source.exec('COMMIT'); source.close(); source = undefined;
+  releaseReader(); releaseReader = undefined; guard = undefined;
+  if (workerData.reportReaderRelease) port.postMessage({ readerReleased: true });
+  output.exec('COMMIT');
   if (output.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' || output.prepare('PRAGMA foreign_key_check').all().length) throw new Error('Export integrity check failed');
   output.close(); output = undefined;
   const byteLength = (await stat(workerData.destination)).size;
@@ -93,9 +109,9 @@ try {
   await pipeline(createReadStream(workerData.destination), hashInput, createGzip(), hashOutput, createWriteStream(`${workerData.destination}.gz`, { flags: 'wx' }));
   const compressedByteLength = (await stat(`${workerData.destination}.gz`)).size;
   await rm(workerData.destination);
-  parentPort.postMessage({ ...metadata, byteLength, sha256: digest.digest('hex'), compression: 'gzip', compressedByteLength, compressedSha256: compressedDigest.digest('hex') });
+  port.postMessage({ ...metadata, byteLength, sha256: digest.digest('hex'), compression: 'gzip', compressedByteLength, compressedSha256: compressedDigest.digest('hex') });
 } catch (error) {
-  parentPort.postMessage({ error: String(error), code: error.code });
+  port.postMessage({ error: String(error), code: error.code });
 } finally {
-  output?.close(); source?.close(); parentPort.close();
+  source?.close(); releaseReader?.(); output?.close(); port.close();
 }

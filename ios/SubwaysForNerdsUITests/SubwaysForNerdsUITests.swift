@@ -746,7 +746,7 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		car.tap()
 		XCTAssertTrue(app.descendants(matching: .any)["fleetDetails"].firstMatch.waitForExistence(timeout: 10))
 		screenshot("native-fleet-details", app: app)
-		let history = app.staticTexts["Observed changes · last 7 days"]
+		let history = app.staticTexts["Observed changes"]
 		scrollTo(history, in: app)
 		XCTAssertTrue(history.exists)
 		screenshot("native-fleet-history", app: app)

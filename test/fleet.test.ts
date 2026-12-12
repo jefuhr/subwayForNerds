@@ -14,6 +14,22 @@ const now = 1800000000;
 const raw = (number: string, equipment = 'R160') => ({ car_number: number, car_class: equipment, retirement_date: 'In-Service' });
 const snapshot = (numbers = ['1', '2'], timestamp = now, location = 'At Test'): FleetSnapshot => ({ namespace: 'nyct', cars: numbers.map(number => ({ number, type: 'R160A' })), observation: { timestamp, location, locationTimestamp: timestamp, route: 'E', tripKey: 'trip', next: { name: 'Next', time: timestamp + 90 } } });
 
+test('an automatically rolled-back fleet write preserves the original SQLITE_FULL error', () => {
+  const store = new FleetStore(':memory:');
+  try {
+    store.db.exec(`CREATE TABLE write_budget (id INTEGER PRIMARY KEY AUTOINCREMENT);
+      INSERT INTO write_budget VALUES (9223372036854775807);
+      CREATE TRIGGER full_write BEFORE INSERT ON events WHEN new.timestamp=${now}
+      BEGIN INSERT INTO write_budget VALUES (NULL); END;`);
+    assert.throws(() => store.observe([snapshot()], now), { errcode: 13, message: /database or disk is full/ });
+    for (const table of ['cars', 'consists', 'events', 'event_cars']) {
+      assert.equal(store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n, 0);
+    }
+    store.observe([snapshot(['1', '2'], now + 1)], now + 1);
+    assert.equal(store.detail('nyct:R160:1', now + 1)!.history[0].timestamp, now + 1);
+  } finally { store.close(); }
+});
+
 test('inventory deduplicates identical records and isolates reused numbers and conflicting status', () => {
   const db = new FleetStore(':memory:');
   try {

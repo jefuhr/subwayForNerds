@@ -50,7 +50,11 @@ export class FleetStore {
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
-    catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    catch (error) {
+      try { this.db.exec('ROLLBACK'); }
+      catch { /* SQLite may already have rolled back the transaction. Preserve the original failure. */ }
+      throw error;
+    }
   }
   meta(key, data) { this.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key, JSON.stringify(data)); }
   importRoster(rows, date, minimum = 4000) {

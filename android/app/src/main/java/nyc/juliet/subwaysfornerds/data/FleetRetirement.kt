@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.nio.file.FileVisitResult
@@ -27,6 +28,7 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 
 private const val LEGACY_FLEET_WORK = "fleet-pack-download"
+private const val WORK_CANCELLATION_WINDOW_MILLIS = 60_000L
 
 /** Rechecks legacy state on process start, waiting for credential-protected storage when needed. */
 internal suspend fun retireFleetDownloads(context: Context) = withContext(Dispatchers.IO) {
@@ -58,7 +60,7 @@ internal suspend fun retireFleetDownloads(context: Context) = withContext(Dispat
 		},
 		promptFlagExists = { flags.contains("fleetNotificationsRequested") },
 		removePromptFlag = { flags.edit().remove("fleetNotificationsRequested").commit() },
-		onFailure = { step, failure -> Log.w("FleetRetirement", "Will retry $step.", failure) },
+		onFailure = { message, failure -> Log.w("FleetRetirement", message, failure) },
 	)
 }
 
@@ -80,9 +82,18 @@ internal suspend fun finishFleetRetirement(
 	onFailure: (String, Exception) -> Unit,
 ) {
 	coroutineScope {
-		retryFleetCleanup("cancelling legacy fleet work", onFailure, cancelWork)
-		// Once the old work has settled, each cleanup can proceed and retry independently.
+		// A full package update stops the old beta process, which owned every fleet writer.
+		// Restored requests in this process run the no-op worker, so deletion can proceed
+		// while WorkManager is unable to update its database.
 		launch { retryFleetCleanup("reclaiming legacy fleet files", onFailure) { removeFiles() } }
+		launch {
+			val finished = withTimeoutOrNull(WORK_CANCELLATION_WINDOW_MILLIS) {
+				retryFleetCleanup("cancelling legacy fleet work", onFailure, cancelWork)
+			}
+			if (finished == null) {
+				onFailure("Legacy fleet work cancellation will retry on the next process start.", IOException("Cancellation timed out."))
+			}
+		}
 		launch { retryFleetCleanup("clearing legacy fleet notifications", onFailure) { clearNotifications() } }
 		launch {
 			var removalPending = false
@@ -110,15 +121,33 @@ private suspend fun retryFleetCleanup(
 		} catch (cancelled: CancellationException) {
 			throw cancelled
 		} catch (failure: Exception) {
-			onFailure(step, failure)
+			onFailure("Will retry $step.", failure)
 			delay(backoffMillis)
 			backoffMillis = (backoffMillis * 2).coerceAtMost(60_000L)
 		}
 	}
 }
 
+private fun legacyFleetPath(noBackupDir: File): Path = File(noBackupDir, "fleet-v1").toPath()
+
+/** Counts remaining fleet files without crossing links, including during a partial cleanup. */
+internal fun legacyFleetBytes(noBackupDir: File): Long {
+	var bytes = 0L
+	Files.walkFileTree(legacyFleetPath(noBackupDir), object : SimpleFileVisitor<Path>() {
+		override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+			if (attrs.isRegularFile) bytes += attrs.size()
+			return FileVisitResult.CONTINUE
+		}
+
+		// Cleanup can delete an entry between directory enumeration and reading its attributes.
+		override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+		override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult = FileVisitResult.CONTINUE
+	})
+	return bytes
+}
+
 internal fun removeLegacyFleetFiles(noBackupDir: File, delete: (Path) -> Unit = Files::delete) {
-	val root = File(noBackupDir, "fleet-v1").toPath()
+	val root = legacyFleetPath(noBackupDir)
 	// The default walk never follows links. The old manifest and pending records are never read.
 	Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
 		override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {

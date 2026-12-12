@@ -471,7 +471,7 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 		}
 		section(
 			"history",
-			header = "Observed changes · last 30 days",
+			header = "Observed changes · last 7 days",
 			footer = "Latest 200 changes",
 		) {
 			current.history.forEachIndexed { index, observation ->

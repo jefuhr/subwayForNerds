@@ -181,14 +181,18 @@ class HttpOfflineFlowTest {
 			await("the live fleet search request") {
 				network.gate.passed.drop(preflight).any { it.contains("/fleet?") && it.contains("q=$query") && it.contains("view=cars") }
 			}
+			await("the fleet results to render") { !exists("fleetLoading") }
+			assertTrue("The matching car is visible", scrollIn("fleetBrowser", hasTestTag("fleet_${car.id}")))
 			network.screenshot("fleet-live-search")
-			tapInScreen("fleetBrowser", "fleet_${car.id}")
+			node("fleet_${car.id}").performClick()
 			await("the live car detail request") { network.gate.passed.drop(preflight).any { it.contains("/fleet/cars/") } }
 			tapInScreen("fleetDetails", "favoriteCar_${car.id}")
 			await("the car favorite to persist") {
 				network.io { AndroidSettingsStore(network.context).load() }.trainFavorites.cars == listOf(car.id)
 			}
 			network.screenshot("fleet-live-car-details")
+			assertTrue("The fleet history heading should show the seven-day window", scrollIn("fleetDetails", hasText("Observed changes · last 7 days")))
+			network.screenshot("fleet-live-history")
 			assertNoRetiredFleetRequests()
 		}
 	}

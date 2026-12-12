@@ -1,6 +1,5 @@
 import SwiftUI
 import TransitCore
-import FleetOffline
 
 private struct FleetFilters {
 	var q = ""
@@ -37,7 +36,7 @@ struct FleetSplitView: View {
 		} detail: {
 			NavigationStack {
 				if let selection {
-					FleetDetailView(id: selection.id, kind: selection.kind, preferSaved: app.useSavedFleet)
+					FleetDetailView(id: selection.id, kind: selection.kind)
 				} else {
 					ContentUnavailableView("Choose a car or consist", systemImage: "train.side.front.car")
 						.themedList()
@@ -57,7 +56,6 @@ struct FleetView: View {
 	@State private var data: FleetPage?
 	@State private var error: String?
 	@State private var progress: LoadProgress?
-	@State private var usingSaved = false
 	@State private var requestGeneration = 0
 	private let selection: Binding<FleetPick?>?
 	private let sideBySide: Bool
@@ -67,7 +65,7 @@ struct FleetView: View {
 		self.selection = selection
 		self.sideBySide = sideBySide
 	}
-	private var loadKey: String { "\(filters.filterKey)|\(filters.page)|\(app.useSavedFleet)|\(app.offlineManifest?.id ?? "none")|\(phase)|\(app.endpoint)|\(app.connected)" }
+	private var loadKey: String { "\(filters.filterKey)|\(filters.page)|\(phase)|\(app.endpoint)|\(app.connected)" }
 
 	var body: some View {
 		Group {
@@ -90,12 +88,6 @@ struct FleetView: View {
 	}
 
 	@ViewBuilder private var sections: some View {
-		@Bindable var app = app
-		if app.offlineManifest != nil {
-			Section {
-				Toggle("Browse saved fleet", isOn: $app.useSavedFleet).accessibilityIdentifier("browseSavedFleet")
-			}
-		}
 		Section {
 			Picker("Grouping", selection: $filters.view) {
 				Text("Grouped consists").tag("groups")
@@ -119,18 +111,15 @@ struct FleetView: View {
 		}
 		.listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
 		if let error { Section { Notice(text: error) } }
-		if usingSaved, let saved = app.offlineManifest {
-			Section { Notice(text: savedFleetScope(saved, timeFormat: app.units.time)) }
-		}
 		if let data {
 			Section {
 				if let message = data.error { Notice(text: message) }
 				ForEach(data.rows) { row in
 					let pick = FleetPick(id: row.id, kind: row.kind == "car" ? "cars" : "consists")
-					let label = FleetRowView(row: row, now: app.now, historical: !app.connected || usingSaved || error != nil || data.error != nil)
+					let label = FleetRowView(row: row, now: app.now, historical: !app.connected || error != nil || data.error != nil)
 					Group {
 						if selection == nil {
-							NavigationLink { FleetDetailView(id: pick.id, kind: pick.kind, preferSaved: app.useSavedFleet) } label: { label }
+							NavigationLink { FleetDetailView(id: pick.id, kind: pick.kind) } label: { label }
 						} else {
 							NavigationLink(value: pick) { label }
 						}
@@ -200,30 +189,15 @@ struct FleetView: View {
 		let waiting = data == nil
 		if waiting { progress = nil }
 		do {
-			let value: FleetPage
-			let savedMode = (app.useSavedFleet || !app.connected) && app.offlineManifest != nil
-			if savedMode, let store = app.offlineStore {
-				// A local query reports nothing measurable while it runs, so no percent is shown.
-				if waiting { progress = LoadProgress(fraction: nil, detail: "Searching the saved fleet database on this device…") }
-				value = try await store.page(query: query)
-				try Task.checkCancellation()
-			} else {
-				let report = waiting ? onMain { value in if generation == requestGeneration { progress = value.load("the fleet inventory") } } : nil
-				value = try await app.api.fleet(query: query, progress: report)
-				try Task.checkCancellation()
-			}
+			let report = waiting ? onMain { value in if generation == requestGeneration { progress = value.load("the fleet inventory") } } : nil
+			let value = try await app.api.fleet(query: query, progress: report)
+			try Task.checkCancellation()
 			guard identity == loadKey, generation == requestGeneration else { return }
-			usingSaved = savedMode
 			data = value
 			error = nil
 		} catch {
 			guard !Task.isCancelled, identity == loadKey, generation == requestGeneration else { return }
-			if let store = app.offlineStore, app.offlineManifest != nil, let saved = try? await store.page(query: query) {
-				guard !Task.isCancelled, identity == loadKey, generation == requestGeneration else { return }
-				data = saved
-				usingSaved = true
-				self.error = "Live fleet unavailable. Showing the saved fleet download."
-			} else { self.error = "Fleet data unavailable. Previous reports are not current; departures are unaffected." }
+			self.error = "Fleet data unavailable. Previous reports are not current; departures are unaffected."
 		}
 	}
 }
@@ -231,29 +205,22 @@ struct FleetView: View {
 struct FleetDetailView: View {
 	let id: String
 	let kind: String
-	var preferSaved = false
 	@Environment(AppModel.self) private var app
 	@Environment(\.scenePhase) private var phase
 	@State private var data: FleetDetail?
 	@State private var error: String?
 	@State private var progress: LoadProgress?
-	@State private var usingSaved = false
-	@State private var loadingMore = false
-	@State private var hasMore = false
 	@State private var requestGeneration = 0
 	@State private var liveTrip: String?
 	private var current: FleetObservation? {
-		guard app.connected, !usingSaved, error == nil else { return nil }
+		guard app.connected, error == nil else { return nil }
 		return data?.cars.first { observedNow($0, now: app.now) && (!id.hasPrefix("observed:") || $0.last?.consistId == id) }?.last
 	}
-	private var loadKey: String { "\(phase)|\(id)|\(app.useSavedFleet)|\(app.offlineManifest?.id ?? "none")|\(app.endpoint)|\(app.connected)" }
+	private var loadKey: String { "\(phase)|\(id)|\(app.endpoint)|\(app.connected)" }
 
 	var body: some View {
 		List {
 			if let error { Section { Notice(text: error) } }
-			if usingSaved, let manifest = app.offlineManifest {
-				Section { Notice(text: savedFleetScope(manifest, timeFormat: app.units.time)) }
-			}
 			if let data {
 				Section {
 					if kind != "cars", !data.cars.isEmpty, data.cars.count <= 20, data.cars.allSatisfy({ TrainFavorites.validCarID($0.id) }) {
@@ -296,23 +263,15 @@ struct FleetDetailView: View {
 							Text(easternDate(observation.timestamp, timeFormat: app.units.time)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
 							Text("Cars " + observation.cars.map { $0.split(separator: ":").last.map(String.init) ?? $0 }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
 							if !observation.consistId.isEmpty && observation.consistId != id {
-								NavigationLink("Observed consist") { FleetDetailView(id: observation.consistId, kind: "consists", preferSaved: usingSaved) }
+								NavigationLink("Observed consist") { FleetDetailView(id: observation.consistId, kind: "consists") }
 									.font(.caption)
 							}
 						}
 						.listRowInsets(.vertical, 6)
 					}
 					if data.history.isEmpty { Text("No movement history collected for this period.").font(.subheadline).foregroundStyle(.secondary) }
-					if usingSaved && hasMore {
-						if loadingMore {
-							LoadingBar(title: "Loading more history", progress: LoadProgress(fraction: nil, detail: "Reading more saved movements on this device…"))
-								.accessibilityIdentifier("loadMoreFleetHistory")
-						} else {
-							Button("Load more history") { Task { await loadMore() } }.actionStyle().accessibilityIdentifier("loadMoreFleetHistory")
-						}
-					}
-				} header: { ListHeader(usingSaved ? "Downloaded movement history" : "Observed changes · last 30 days") } footer: {
-					if !usingSaved { Text("Latest 200 changes") }
+				} header: { ListHeader("Observed changes · last 30 days") } footer: {
+					Text("Latest 200 changes")
 				}
 				Section { RawJSONView(value: data, title: "Fleet identifiers & reports") }
 			} else if error == nil {
@@ -327,16 +286,16 @@ struct FleetDetailView: View {
 				progress = nil
 				await poll(every: 10) { await refresh() }
 			}
-			.refreshable { await refresh(force: true) }
+			.refreshable { await refresh() }
 			.accessibilityIdentifier("fleetDetails")
 	}
 
 	private func carSection(_ car: FleetCar) -> some View {
-		let historical = !app.connected || usingSaved || error != nil
+		let historical = !app.connected || error != nil
 		return Section {
 			HStack {
 				if kind != "cars" {
-					NavigationLink { FleetDetailView(id: car.id, kind: "cars", preferSaved: usingSaved) } label: {
+					NavigationLink { FleetDetailView(id: car.id, kind: "cars") } label: {
 						CarReportView(car: car, now: app.now, historical: historical)
 					}
 					.accessibilityLabel("\(car.number) · \(car.equipment) car details")
@@ -347,8 +306,8 @@ struct FleetDetailView: View {
 			}
 			FactGrid(facts: carFacts(car)).listRowInsets(.vertical, 8)
 			if let last = car.last, kind == "cars", !last.consistId.isEmpty {
-				NavigationLink(!usingSaved && error == nil && observedNow(car, now: app.now) ? "Current consist" : "Last observed consist") {
-					FleetDetailView(id: last.consistId, kind: "consists", preferSaved: usingSaved)
+				NavigationLink(error == nil && observedNow(car, now: app.now) ? "Current consist" : "Last observed consist") {
+					FleetDetailView(id: last.consistId, kind: "consists")
 				}
 				.font(.subheadline)
 			}
@@ -382,66 +341,25 @@ struct FleetDetailView: View {
 		return facts
 	}
 
-	private func refresh(force: Bool = false) async {
-		if usingSaved && (preferSaved || app.useSavedFleet || !app.connected) && data != nil && !force { return }
+	private func refresh() async {
 		let identity = loadKey
 		requestGeneration += 1
 		let generation = requestGeneration
 		let waiting = data == nil
 		if waiting { progress = nil }
 		do {
-			let value: FleetDetail
-			let savedMode = (preferSaved || app.useSavedFleet || !app.connected) && app.offlineManifest != nil
-			if savedMode, let store = app.offlineStore {
-				if waiting { progress = LoadProgress(fraction: nil, detail: "Reading this car's saved history on this device…") }
-				value = try await store.detail(id: id, offset: 0, limit: 200)
-				try Task.checkCancellation()
-			} else {
-				let report = waiting ? onMain { value in if generation == requestGeneration { progress = value.load("this car's history") } } : nil
-				value = try await app.api.fleetDetail(kind: kind, id: id, progress: report)
-				try Task.checkCancellation()
-			}
+			let report = waiting ? onMain { value in if generation == requestGeneration { progress = value.load("this car's history") } } : nil
+			let value = try await app.api.fleetDetail(kind: kind, id: id, progress: report)
+			try Task.checkCancellation()
 			guard identity == loadKey, generation == requestGeneration else { return }
-			usingSaved = savedMode
 			data = value
-			hasMore = usingSaved && value.history.count == 200
 			error = nil
 		} catch {
 			guard !Task.isCancelled, identity == loadKey, generation == requestGeneration else { return }
-			if let store = app.offlineStore, app.offlineManifest != nil, let saved = try? await store.detail(id: id, offset: 0, limit: 200) {
-				guard !Task.isCancelled, identity == loadKey, generation == requestGeneration else { return }
-				if !force, usingSaved, let previous = data, previous.generatedAt == saved.generatedAt {
-					data = FleetDetail(cars: saved.cars, history: previous.history, generatedAt: saved.generatedAt)
-				} else {
-					data = saved
-					hasMore = saved.history.count == 200
-				}
-				usingSaved = true
-				self.error = "Live fleet unavailable. Showing saved historical reports."
-			} else { self.error = "Car history unavailable. Previous reports are not current." }
+			self.error = "Car history unavailable. Previous reports are not current."
 		}
 	}
 
-	private func loadMore() async {
-		guard !loadingMore, let store = app.offlineStore, let previous = data else { return }
-		let identity = loadKey
-		let generation = requestGeneration
-		loadingMore = true
-		defer { loadingMore = false }
-		do {
-			let next = try await store.detail(id: id, offset: previous.history.count, limit: 200)
-			try Task.checkCancellation()
-			guard identity == loadKey, generation == requestGeneration, data?.history.count == previous.history.count else { return }
-			data = FleetDetail(cars: previous.cars, history: previous.history + next.history, generatedAt: previous.generatedAt)
-			hasMore = next.history.count == 200
-		} catch { if !Task.isCancelled { self.error = "Could not load more saved history. Try again." } }
-	}
-}
-
-private func savedFleetScope(_ manifest: FleetOfflineManifest, timeFormat: TimeFormat) -> String {
-	let scope = manifest.pack?.selection.scopeDescription ?? "All cars · Previously saved retained history"
-	let linked = manifest.pack.map { " \($0.counts.linkedCars.formatted()) linked cars are included for fixed sets and recent formations." } ?? ""
-	return "Saved fleet · \(easternDate(manifest.generatedAt, timeFormat: timeFormat)). Saved scope: \(scope).\(linked) Every report is historical."
 }
 
 private func observedNow(_ car: FleetCar, now: TimeInterval) -> Bool {

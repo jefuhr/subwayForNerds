@@ -23,7 +23,7 @@ for port in 8092 8093; do
 		exit 1
 	fi
 done
-FIXTURE_LEGACY_FLEET=1 FIXTURE_SLOW_PORT=8093 node_modules/.bin/tsx test/fixture-server.ts > artifacts/native-fixture-server.log 2>&1 &
+FIXTURE_SLOW_PORT=8093 node_modules/.bin/tsx test/fixture-server.ts > artifacts/native-fixture-server.log 2>&1 &
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
 ready=false

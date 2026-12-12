@@ -14,6 +14,4 @@ testing_macro="$toolchain_usr/lib/swift/host/plugins/testing/libTestingMacros.dy
 if [[ -f "$testing_macro" ]]; then
 	native_args+=(-Xswiftc -load-plugin-library -Xswiftc "$testing_macro")
 fi
-for package in TransitCore FleetOffline; do
-	swift test --jobs "${SFN_BUILD_JOBS:-2}" --package-path "ios/$package" "${native_args[@]}" 2>&1 | tee "artifacts/$package-tests.log"
-done
+swift test --jobs "${SFN_BUILD_JOBS:-2}" --package-path ios/TransitCore "${native_args[@]}" "$@" 2>&1 | tee artifacts/TransitCore-tests.log

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main @MainActor
 struct SubwaysForNerdsApp: App {
+	@UIApplicationDelegateAdaptor(LegacyFleetSession.self) private var legacyFleetSession
 	@State private var app = AppModel()
 	@State private var account = AccountModel()
 	@State private var trackMap = TrackMapStore()

@@ -45,10 +45,9 @@ test('portable settings fixtures are identical in web, Swift, and Kotlin tests',
   }
 });
 
-test('legacy manifest fixture stays mirrored for native decoding tests until mobile removal', async () => {
+test('legacy manifest fixture stays mirrored for Android decoding tests', async () => {
   const name = 'offline-manifest.json';
   const source = await readFile(new URL(`fixtures/native/${name}`, import.meta.url));
-  for (const path of ['../ios/TransitCore/Tests/TransitCoreTests/Fixtures/', '../android/transit-core/src/test/resources/fixtures/']) {
-    assert.deepEqual(await readFile(new URL(path + name, import.meta.url)), source);
-  }
+  const kotlin = await readFile(new URL(`../android/transit-core/src/test/resources/fixtures/${name}`, import.meta.url));
+  assert.deepEqual(kotlin, source);
 });

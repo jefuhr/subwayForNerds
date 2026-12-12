@@ -740,44 +740,21 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		app.tab("Fleet").tap()
 		let car = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'fleet_'")).firstMatch
 		XCTAssertTrue(car.waitForExistence(timeout: 20))
+		XCTAssertFalse(app.switches["browseSavedFleet"].exists)
+		screenshot("native-live-fleet", app: app)
 		scrollTo(car, in: app)
 		car.tap()
 		XCTAssertTrue(app.descendants(matching: .any)["fleetDetails"].firstMatch.waitForExistence(timeout: 10))
 		screenshot("native-fleet-details", app: app)
 		// The live history keeps its data window; the explanatory prose around it is gone.
 		scrollTo(app.staticTexts["Latest 200 changes"], in: app)
-		XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Prepare a fleet pack'")).count, 0)
+		XCTAssertTrue(app.staticTexts["Latest 200 changes"].exists)
 		app.tab("Board").tap()
 		// iPad keeps the board beside train details; iPhone pushes details over it.
 		if !app.buttons["findStation"].isHittable { app.navigationBars.buttons.firstMatch.tap() }
 		app.buttons["nearbyFromBoard"].tap()
 		XCTAssertTrue(app.staticTexts["Location is disabled. You can still search for any station."].waitForExistence(timeout: 5))
 		XCTAssertTrue(app.searchFields.firstMatch.exists, "Search remains available when location is disabled")
-	}
-
-	func testDownloadedFleetSurvivesOfflineRelaunch() {
-		var app = launch()
-		app.tab("Settings").tap()
-		scrollTo(app.buttons["checkFleetDownload"], in: app)
-		app.buttons["checkFleetDownload"].tap()
-		XCTAssertTrue(app.descendants(matching: .any)["fleetPackArchiveSize"].firstMatch.waitForExistence(timeout: 30))
-		scrollTo(app.buttons["downloadFleet"], in: app)
-		XCTAssertTrue(app.buttons["downloadFleet"].exists)
-		app.buttons["downloadFleet"].tap()
-		let saved = app.buttons["openSavedFleet"]
-		XCTAssertTrue(saved.waitForExistence(timeout: 60))
-		screenshot("native-download-complete", app: app)
-		app.terminate()
-		app = launch(reset: false, offline: true)
-		app.tab("Settings").tap()
-		scrollTo(app.buttons["openSavedFleet"], in: app)
-		app.buttons["openSavedFleet"].tap()
-		let car = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'fleet_'")).firstMatch
-		scrollTo(car, in: app)
-		car.tap()
-		XCTAssertTrue(app.descendants(matching: .any)["fleetDetails"].firstMatch.waitForExistence(timeout: 10))
-		XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'currently reporting'")).firstMatch.exists)
-		screenshot("native-offline-fleet", app: app)
 	}
 
 	func testSettingsImportPreviewCancelAndRestore() {

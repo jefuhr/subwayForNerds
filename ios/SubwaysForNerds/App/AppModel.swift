@@ -6,7 +6,6 @@ import Foundation
 import Network
 import Observation
 import TransitCore
-import FleetOffline
 import WidgetKit
 
 private struct SavedPreferences: Codable {
@@ -66,20 +65,8 @@ final class AppModel {
 	/// Prefetcher fetches running now, and every board and trip it keeps current.
 	private(set) var fetchesInFlight = 0
 	private(set) var trackedFetches: [OfflineFetchTarget] = []
-	var offlineManifest: FleetOfflineManifest?
-	var availablePack: FleetPackManifest?
-	var fleetPackSelection = FleetPackSelection()
-	var fleetPackFacets = FleetFacets()
-	var fleetPackFacetsError: String?
-	var isPreparingFleetPack = false
-	/// The pack job while the server prepares it; nil until the request is accepted.
-	var fleetPackJob: FleetPackJob?
-	var fleetDownload: FleetDownloadProgress?
-	var downloadError: String?
-	var useSavedFleet = false
 	var endpoint: String
 	var api: TransitAPI
-	let offlineStore: OfflineFleetStore?
 	var offlinePreferences: OfflinePreferences
 	/// When the displayed board came from the offline cache, the time it was saved.
 	var boardSavedAt: TimeInterval?
@@ -138,20 +125,23 @@ final class AppModel {
 	@ObservationIgnored private var locationTask: Task<CLLocation, Error>?
 	@ObservationIgnored private var locationGeneration = 0
 	@ObservationIgnored private let locationRequest: (@MainActor @Sendable () async throws -> CLLocation)?
-	/// Observed, so screens showing `isDownloading` redraw the moment a fleet download starts or ends.
-	private var downloadTask: Task<Void, Never>?
-	@ObservationIgnored private var downloadGeneration: UUID?
 	@ObservationIgnored private var lastCatalogAttempt: TimeInterval = 0
 	@ObservationIgnored private let fixedNow: TimeInterval?
 	@ObservationIgnored private let locationDisabled: Bool
+	@ObservationIgnored private let legacyFleetTemporaryDirectory: URL
 	#if DEBUG
 	@ObservationIgnored private let testLocation: CLLocation?
 	#endif
 
+	static var defaultStateDirectory: URL {
+		FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+			.appendingPathComponent("SubwaysForNerds", isDirectory: true)
+	}
+
 	init(stateDirectory: URL? = nil, locationRequest: (@MainActor @Sendable () async throws -> CLLocation)? = nil) {
 		self.locationRequest = locationRequest
-		directory = stateDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-			.appendingPathComponent("SubwaysForNerds", isDirectory: true)
+		directory = stateDirectory ?? Self.defaultStateDirectory
+		legacyFleetTemporaryDirectory = stateDirectory ?? FileManager.default.temporaryDirectory
 		widgetStore = stateDirectory.map { WidgetSharedStore(directory: $0.appendingPathComponent("Widgets")) } ?? WidgetSharedStore.configured()
 		widgetReloadEnabled = stateDirectory == nil
 		#if DEBUG
@@ -170,6 +160,7 @@ final class AppModel {
 		#endif
 		now = fixedNow ?? Date().timeIntervalSince1970
 		try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		try? LegacyFleetCleanup.remove(from: directory, temporaryDirectory: legacyFleetTemporaryDirectory)
 		let preferencesURL = directory.appendingPathComponent("preferences.json")
 		let saved = (try? Data(contentsOf: preferencesURL)).flatMap { try? JSONDecoder().decode(SavedPreferences.self, from: $0) } ?? SavedPreferences()
 		let portable = try? DeviceSettingsStore(fileURL: directory.appendingPathComponent("settings.json")).load()
@@ -195,7 +186,6 @@ final class AppModel {
 		#endif
 		endpoint = base.absoluteString
 		api = TransitAPI(baseURL: base)
-		offlineStore = try? OfflineFleetStore(directory: directory.appendingPathComponent("FleetDownload", isDirectory: true))
 		transitStore = OfflineTransitStore(directory: directory.appendingPathComponent("OfflineTransit", isDirectory: true))
 		stations = Self.read([Station].self, at: directory.appendingPathComponent("stations.json")) ?? []
 		#if DEBUG
@@ -257,7 +247,6 @@ final class AppModel {
 	var theme: AppTheme { AppTheme.all.first { $0.id == themeID } ?? AppTheme.all[0] }
 	var preference: StationPreference { stationPreferences[stationID] ?? StationPreference(view: combinedStations[stationID] == nil ? .track : .direction) }
 	var favoriteStations: [Station] { favorites.compactMap { id in visibleStations.first { $0.id == id } } }
-	var isDownloading: Bool { downloadTask != nil }
 	var baseURL: URL { URL(string: endpoint) ?? TransitAPI.productionBaseURL }
 
 	/// Opening a station board from a transfer keeps the current tab, so its navigation
@@ -420,9 +409,6 @@ final class AppModel {
 		apiBeforeOutage = nil
 		if outageSimulated { beginSimulatedOutage() }
 		boardIsCached = true
-		cancelDownload()
-		availablePack = nil
-		fleetPackFacets = FleetFacets()
 		lastCatalogAttempt = 0
 		persist()
 		// Cached content belongs to one endpoint; restore this endpoint's ride and boards.
@@ -475,7 +461,7 @@ final class AppModel {
 			}
 			network.start(queue: DispatchQueue(label: "nyc.juliet.subways.network"))
 		}
-		offlineManifest = await offlineStore?.manifest()
+		try? LegacyFleetCleanup.remove(from: directory, temporaryDirectory: legacyFleetTemporaryDirectory)
 		await restoreTask?.value
 		await expireOfflineEntries()
 		await prefetcher?.setConnected(connected)
@@ -734,7 +720,6 @@ final class AppModel {
 				catalogBytes: StorageMeasure.bytes(at: directory.appendingPathComponent("stations.json")),
 				widgetCacheBytes: widgetDirectory.map(StorageMeasure.bytes(at:)) ?? 0,
 				urlCacheBytes: Int64(URLCache.shared.currentDiskUsage),
-				fleetBytes: StorageMeasure.bytes(at: directory.appendingPathComponent("FleetDownload", isDirectory: true)),
 				deviceFreeBytes: volume.free, deviceTotalBytes: volume.total)
 		}.value
 		appBundleBytes = storage.appBundleBytes
@@ -1183,142 +1168,6 @@ final class AppModel {
 			selectStation(closest.id)
 			await refreshBoard()
 		}
-	}
-
-	func loadFleetPackFacets() async {
-		let requestedEndpoint = endpoint
-		guard connected else { return }
-		fleetPackFacetsError = nil
-		do {
-			let page = try await api.fleet(query: ["view": "cars", "retired": "true"])
-			guard requestedEndpoint == endpoint, !Task.isCancelled else { return }
-			fleetPackFacets = page.facets
-		} catch {
-			if requestedEndpoint == endpoint, !Task.isCancelled { fleetPackFacetsError = "Car type and yard choices are unavailable. You can still prepare all cars or retry loading the choices." }
-		}
-	}
-
-	func setFleetPackSelection(_ selection: FleetPackSelection) {
-		guard downloadTask == nil else { return }
-		fleetPackSelection = selection
-		availablePack = nil
-		downloadError = nil
-	}
-
-	func checkDownload() async {
-		guard downloadTask == nil else { return }
-		let generation = UUID(), url = baseURL, selection = fleetPackSelection
-		downloadGeneration = generation
-		downloadError = nil
-		availablePack = nil
-		isPreparingFleetPack = true
-		fleetPackJob = nil
-		downloadTask = Task { [weak self] in
-			defer { self?.finishFleetDownload(generation: generation) }
-			do {
-				let pack = try await Self.prepareFleetPack(api: FleetPackAPI(baseURL: url), selection: selection) { [weak self] job in
-					if self?.downloadGeneration == generation { self?.fleetPackJob = job }
-				}
-				guard let self, self.downloadGeneration == generation, self.baseURL == url else { return }
-				self.availablePack = pack
-			} catch {
-				if !Task.isCancelled, self?.downloadGeneration == generation { self?.downloadError = error.localizedDescription }
-			}
-		}
-		await downloadTask?.value
-	}
-
-	private static func prepareFleetPack(api: FleetPackAPI, selection: FleetPackSelection, update: (FleetPackJob) -> Void) async throws -> FleetPackManifest {
-		var job = try await api.prepare(selection: selection)
-		update(job)
-		var restarted = false
-		// The server may need to scan several million recent events on its first build.
-		// Wait through its 20-minute worker limit so a slow, valid pack can finish.
-		let deadline = Date().addingTimeInterval(21 * 60)
-		while job.state == .preparing {
-			try Task.checkCancellation()
-			guard Date() < deadline else { throw AppError.message("This fleet pack is taking longer than expected. Try preparing it again. Your saved fleet is still available.") }
-			try await Task.sleep(for: .seconds(1))
-			do { job = try await api.status(jobID: job.jobId) }
-			catch FleetPackAPIError.expired where !restarted {
-				restarted = true
-				job = try await api.prepare(selection: selection)
-			}
-			update(job)
-		}
-		try Task.checkCancellation()
-		guard let pack = job.manifest,
-			pack.selection.historyDays == selection.historyDays,
-			Set(pack.selection.equipment) == Set(selection.equipment), Set(pack.selection.yards) == Set(selection.yards) else { throw FleetPackAPIError.invalidResponse }
-		return pack
-	}
-
-	private func finishFleetDownload(generation: UUID) {
-		guard downloadGeneration == generation else { return }
-		fleetDownload = nil
-		fleetPackJob = nil
-		isPreparingFleetPack = false
-		downloadGeneration = nil
-		downloadTask = nil
-	}
-
-	func startDownload() {
-		guard downloadTask == nil, let pack = availablePack, let store = offlineStore else { return }
-		downloadError = nil
-		fleetDownload = FleetDownloadProgress(stage: .downloading, completedBytes: 0, totalBytes: pack.archiveByteLength)
-		let generation = UUID()
-		downloadGeneration = generation
-		let url = baseURL
-		downloadTask = Task { [weak self] in
-			defer { self?.finishFleetDownload(generation: generation) }
-			do {
-				try await store.download(pack: pack, apiBaseURL: url) { [weak self] progress in
-					Task { @MainActor [weak self] in
-						guard let self, self.downloadGeneration == generation, !self.isPreparingFleetPack else { return }
-						// Updates hop here independently, so an older one can arrive late; the bar only moves forward.
-						if progress.fraction >= self.fleetDownload?.fraction ?? 0 { self.fleetDownload = progress }
-					}
-				}
-				let saved = await store.manifest()
-				guard self?.downloadGeneration == generation else { return }
-				self?.offlineManifest = saved
-			} catch OfflineFleetError.expired {
-				guard !Task.isCancelled, let self, self.downloadGeneration == generation, self.baseURL == url else { return }
-				self.availablePack = nil
-				self.isPreparingFleetPack = true
-				self.fleetDownload = nil
-				self.fleetPackJob = nil
-				do {
-					let fresh = try await Self.prepareFleetPack(api: FleetPackAPI(baseURL: url), selection: pack.selection) { [weak self] job in
-						if self?.downloadGeneration == generation { self?.fleetPackJob = job }
-					}
-					guard self.downloadGeneration == generation, self.baseURL == url else { return }
-					self.availablePack = fresh
-					self.downloadError = "The previous archive expired. A fresh pack is ready; review its size and choose Download again."
-				} catch {
-					if !Task.isCancelled { self.downloadError = error.localizedDescription }
-				}
-			} catch {
-				if !Task.isCancelled, self?.downloadGeneration == generation { self?.downloadError = error.localizedDescription }
-			}
-		}
-	}
-
-	func cancelDownload() { downloadTask?.cancel() }
-
-	/// The bar while the server builds a pack: its own build progress once the job reports it.
-	var fleetPackLoad: LoadProgress {
-		guard let job = fleetPackJob else { return LoadProgress(fraction: nil, detail: "Sending your fleet selection to \(baseURL.host ?? "the server")…") }
-		return job.progress?.load ?? LoadProgress(fraction: nil, detail: "The server is preparing your fleet pack…")
-	}
-	var fleetDownloadLoad: LoadProgress { (fleetDownload ?? FleetDownloadProgress(stage: .downloading, completedBytes: 0, totalBytes: 0)).load }
-	func deleteDownload() async {
-		guard downloadTask == nil else { return }
-		do {
-			try await offlineStore?.delete()
-			offlineManifest = nil
-			useSavedFleet = false
-		} catch { downloadError = error.localizedDescription }
 	}
 
 	private func rebuildCombinedBoard() {

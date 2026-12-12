@@ -36,6 +36,6 @@ try {
       }
       parentPort.postMessage({ id, value });
       if (action === 'close') parentPort.close();
-    } catch (error) { parentPort.postMessage({ id, error: String(error) }); }
+    } catch (error) { parentPort.postMessage({ id, error: String(error), errcode: error?.errcode }); }
   });
 } catch (error) { parentPort.postMessage({ id: 0, error: String(error) }); parentPort.close(); }

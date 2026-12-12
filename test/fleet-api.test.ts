@@ -187,6 +187,44 @@ function writtenPositions(file: string) {
   } finally { reader.close(); }
 }
 
+for (const { failure, sql, resultCode, attempts } of [
+  { failure: 'permanent row error', sql: `CREATE TRIGGER reject_position BEFORE INSERT ON events WHEN new.timestamp=${cleanupNow}
+    BEGIN SELECT RAISE(ABORT, 'permanent observation error'); END;`, resultCode: 19, attempts: 1 },
+  { failure: 'persistent SQLITE_FULL', sql: `CREATE TABLE write_budget (id INTEGER PRIMARY KEY AUTOINCREMENT);
+    INSERT INTO write_budget VALUES (9223372036854775807);
+    CREATE TRIGGER reject_position BEFORE INSERT ON events WHEN new.timestamp=${cleanupNow}
+    BEGIN INSERT INTO write_budget VALUES (NULL); END;`, resultCode: 13, attempts: 3 },
+]) {
+  test(`fleet drops one observation after a ${failure} and writes the next one`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-retry-limit-'));
+    const file = join(dir, 'fleet.sqlite');
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const seed = new FleetStore(file);
+    try { seed.db.exec(sql); } finally { seed.close(); }
+    const service = new TransitService({ cacheDir: dir, trackMapTopology: null });
+    const app = await createServer(service);
+    const fleet = service.fleet = new FleetService(file);
+    const failures: { error: string; errcode?: number }[] = [];
+    fleet.worker.on('message', message => { if (message.error) failures.push(message); });
+    try {
+      await fleet.ready;
+      const startedAt = Date.now();
+      queuePositions(fleet, 2);
+      const deadline = performance.now() + 2500;
+      while (!writtenPositions(file).length && performance.now() < deadline) await delay(15);
+      assert.deepEqual(writtenPositions(file), ['Position 1']);
+      await fleet.detail('nyct:R160:1', cleanupNow + 1);
+      assert.deepEqual(failures.map(failure => Number(failure.errcode) & 0xff), Array(attempts).fill(resultCode));
+      if (resultCode === 13) assert.ok(failures.every(failure => /database or disk is full/.test(failure.error)));
+      const health = (await app.inject('/subwaysForNerds/api/v1/fleet/health')).json();
+      assert.equal(health.available, true);
+      assert.equal(health.observationError, null);
+      assert.equal(health.droppedSnapshots, 1);
+      assert.ok(Date.parse(health.lastDropAt) >= startedAt);
+    } finally { await app.close(); }
+  });
+}
+
 test('a busy timeout retries the oldest observation in order when there is queue room', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-retry-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

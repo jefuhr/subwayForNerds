@@ -8,6 +8,8 @@ import { locationFor } from './transit';
 
 const pendingObservationLimit = 8;
 const observationRetryDelayMs = 250;
+const observationAttemptLimit = 3;
+const retryableSqliteCodes = new Set([5, 6, 13]); // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_FULL
 
 export function fleetSnapshot(train: Train, now: number): FleetSnapshot | undefined {
   if (!currentConsist(train.consist, now) || now - train.timestamp > 300 || train.assigned === false || ['CANCELED', 'DELETED'].includes(train.relationship || '')) return;
@@ -33,7 +35,7 @@ export class FleetService {
   databaseHealth: FleetDatabaseHealth | null = null;
   private serial = 0;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (reason: Error) => void }>();
-  private queued: { snapshots: FleetSnapshot[]; now: number }[] = [];
+  private queued: { snapshots: FleetSnapshot[]; now: number; attempts: number }[] = [];
   private writing = false;
   private writeDone: Promise<void> = Promise.resolve();
   private closing = false;
@@ -43,13 +45,13 @@ export class FleetService {
       file, stopBuffer: this.stop.buffer, deferCleanup: process.env.SFN_FLEET_DEFER_CLEANUP === '1',
     } });
     this.ready = new Promise((resolve, reject) => this.pending.set(0, { resolve, reject }));
-    this.worker.on('message', ({ id, value, error, health }) => {
+    this.worker.on('message', ({ id, value, error, errcode, health }) => {
       if (health) this.databaseHealth = health;
       const pending = this.pending.get(id); if (!pending) return;
       this.pending.delete(id);
       if (error) {
         if (id === 0) this.error = error;
-        pending.reject(new Error(error));
+        pending.reject(Object.assign(new Error(error), { errcode }));
       }
       else pending.resolve(value);
     });
@@ -84,27 +86,35 @@ export class FleetService {
   observe(snapshots: FleetSnapshot[], now: number) {
     if (this.closing) return;
     if (this.error) { this.recordDrops(1); return; }
-    this.queued.push({ snapshots, now });
+    this.queued.push({ snapshots, now, attempts: 0 });
     this.trimObservationQueue();
     if (this.writing) return;
     this.writing = true;
     this.writeDone = (async () => {
       for (let batch = this.queued.shift(); batch; batch = this.queued.shift()) {
+        batch.attempts++;
         try {
           await this.call('observe', batch.snapshots, batch.now);
           this.observationError = null;
         } catch (error) {
           this.observationError = String(error);
+          const code = error instanceof Error && 'errcode' in error && typeof error.errcode === 'number'
+            ? error.errcode & 0xff : 0;
+          const retry = retryableSqliteCodes.has(code) && batch.attempts < observationAttemptLimit;
           // A permanent worker failure or shutdown cannot drain an unwritable queue.
-          if (this.error || this.closing) {
+          if (this.error || (this.closing && retry)) {
             this.recordDrops(this.queued.length + 1);
             this.queued.length = 0;
             break;
           }
+          if (!retry) {
+            this.recordDrops(1);
+            continue;
+          }
           // Retry in arrival order when there is room. Overflow favors the newest pending state.
           this.queued.unshift(batch);
           this.trimObservationQueue();
-          await setTimeout(observationRetryDelayMs);
+          await setTimeout(observationRetryDelayMs * batch.attempts);
         }
       }
       this.writing = false;

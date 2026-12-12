@@ -64,10 +64,12 @@ At startup and daily, cleanup deletes older events and their car links in
 independent batches of up to 1,000 events. If a batch takes more than 250 ms,
 the next batch uses half as many events, down to one event. The worker yields
 between commits and processes queued observations in order. Fleet history is
-best effort while the database is unavailable. The service retries failed
-writes and holds at most eight pending snapshots in addition to one in-flight
-write. At capacity it drops the oldest pending snapshot to keep the newest
-state. Feed and board processing continue without waiting for fleet writes.
+best effort while the database is unavailable. The service retries SQLite busy,
+locked and full errors up to three total attempts. Other write errors and
+exhausted retries discard the affected snapshot. The service holds at most
+eight pending snapshots in addition to one in-flight write. At capacity it
+drops the oldest pending snapshot to keep the newest state. Feed and board
+processing continue without waiting for fleet writes.
 Batch sizing limits the amount of work per commit. Synchronous storage
 operations can still take longer than the target.
 
@@ -131,8 +133,9 @@ oldest remaining expired Unix timestamp as `oldestExpiredAt`. A failed cleanup
 sets `cleanup.error` and a subsequent successful run clears it. A failed queued
 observation sets `observationError` until a subsequent observation succeeds.
 `droppedSnapshots` counts submitted snapshots discarded in this process.
-`lastDropAt` gives the latest drop time in UTC. Drops can occur on queue
-overflow or when a worker failure or shutdown leaves the queue unwritable.
+`lastDropAt` gives the latest drop time in UTC. Drops can occur on failed
+writes, queue overflow, or when a worker failure or shutdown leaves the queue
+unwritable.
 API failures are isolated to fleet requests. Migration and backup tests use
 temporary databases, never the production state directory.
 

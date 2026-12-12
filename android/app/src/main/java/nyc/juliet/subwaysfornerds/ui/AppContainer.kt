@@ -18,10 +18,6 @@ import nyc.juliet.subwaysfornerds.core.AccountSession
 import nyc.juliet.subwaysfornerds.core.AndroidAuthPending
 import nyc.juliet.subwaysfornerds.core.AuthConfig
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetOfflineManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
-import nyc.juliet.subwaysfornerds.core.FleetPackManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.PRODUCTION_API_BASE
 import nyc.juliet.subwaysfornerds.core.Settings
@@ -41,15 +37,10 @@ import nyc.juliet.subwaysfornerds.data.LocalSettingsSnapshot
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
 import nyc.juliet.subwaysfornerds.ui.data.SettingsStorage
 import nyc.juliet.subwaysfornerds.data.AndroidTransitCache
-import nyc.juliet.subwaysfornerds.fleet.FleetPackExpiredException
-import nyc.juliet.subwaysfornerds.fleet.OfflineFleetStore
 import nyc.juliet.subwaysfornerds.location.LocationController
 import nyc.juliet.subwaysfornerds.location.LocationFailure
 import nyc.juliet.subwaysfornerds.ui.account.SessionVault
 import nyc.juliet.subwaysfornerds.ui.data.AccountService
-import nyc.juliet.subwaysfornerds.ui.data.FleetDownloadExpiredException
-import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
-import nyc.juliet.subwaysfornerds.ui.data.FleetTransfer
 import nyc.juliet.subwaysfornerds.ui.data.LocationException
 import nyc.juliet.subwaysfornerds.ui.data.LocationPermission
 import nyc.juliet.subwaysfornerds.ui.data.LocationSource
@@ -66,7 +57,6 @@ class AppContainer(private val context: Context) {
 	val settingsStore by lazy { AndroidSettingsStore(context) }
 	val sessionStore by lazy { AndroidSessionStore(context) }
 	val location by lazy { LocationController(context) }
-	val fleetStore by lazy { OfflineFleetStore(context) }
 	val flags: UiFlags by lazy { PreferenceFlags(context) }
 
 	fun dependencies(): AppDependencies {
@@ -78,7 +68,6 @@ class AppContainer(private val context: Context) {
 			settingsStore = DeviceSettingsStorage(settingsStore),
 			cache = { endpoint -> AndroidTransitCache(context, endpoint) },
 			transit = { endpoint -> ClientTransitService(TransitClient(endpoint)) },
-			fleet = OfflineFleetStorage(fleetStore),
 			location = if (options?.location != null) FixedLocationSource(options.location) else DeviceLocationSource(location, flags),
 			widgets = AppWidgetHooks(context),
 			clock = if (now != null) ({ now }) else ({ System.currentTimeMillis() / 1000.0 }),
@@ -114,8 +103,6 @@ class ClientTransitService(private val client: TransitClient) : TransitService {
 	override suspend fun context(stationID: String, progress: TransferSink?): StationContext = client.context(stationID, progress)
 	override suspend fun fleet(query: Map<String, String>, progress: TransferSink?): FleetPage = client.fleet(query.filterValues { it.isNotEmpty() }, progress)
 	override suspend fun fleetDetail(kind: String, id: String, progress: TransferSink?): FleetDetail = client.fleetDetail(kind, id, progress)
-	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob = client.prepareFleetPack(selection)
-	override suspend fun fleetPackStatus(jobID: String): FleetPackJob = client.fleetPackStatus(jobID)
 	override suspend fun trackMapSnapshot(mapVersion: String, progress: TransferSink?): TrackMapSnapshot = client.trackMapSnapshot(mapVersion, progress)
 }
 
@@ -127,23 +114,6 @@ class DeviceSettingsStorage(private val store: AndroidSettingsStore) : SettingsS
 	override suspend fun saveAccepted(settings: Settings, lastStation: String, baseline: SyncBaseline?, replaceUnreadable: Boolean) {
 		store.saveAccepted(settings, lastStation, baseline, replaceUnreadable)
 	}
-}
-
-class OfflineFleetStorage(private val store: OfflineFleetStore) : FleetStorage {
-	override suspend fun manifest(): FleetOfflineManifest? = store.manifest()
-	override suspend fun download(pack: FleetPackManifest, apiBase: String, progress: (FleetTransfer) -> Unit) {
-		try {
-			store.download(pack, apiBase) { value ->
-				val records = value.totalBytes == null && value.totalRecords != null
-				progress(FleetTransfer(value.stage.label, if (records) value.completedRecords ?: 0 else value.completedBytes, if (records) value.totalRecords else value.totalBytes, value.detail, records))
-			}
-		} catch (_: FleetPackExpiredException) { throw FleetDownloadExpiredException() }
-	}
-	override fun setForeground(value: Boolean) { store.setForeground(value) }
-	override suspend fun delete() { store.clear() }
-	override suspend fun page(query: Map<String, String>): FleetPage = store.fleet(query)
-	override suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail =
-		store.fleetDetail(if (kind == "cars") "car" else kind, id, offset, limit)
 }
 
 class DeviceLocationSource(private val controller: LocationController, private val flags: UiFlags) : LocationSource {
@@ -221,7 +191,6 @@ class DeviceSystemStatus(context: Context) {
 			transitCacheBytes = DiskUsage.bytes(File(noBackup, "transit-v1")),
 			widgetCacheBytes = DiskUsage.bytes(File(noBackup, "widget-v1")),
 			httpCacheBytes = DiskUsage.bytes(context.cacheDir),
-			fleetBytes = DiskUsage.bytes(File(noBackup, "fleet-v1")),
 			deviceFreeBytes = disk?.availableBytes,
 			deviceTotalBytes = disk?.totalBytes,
 		)

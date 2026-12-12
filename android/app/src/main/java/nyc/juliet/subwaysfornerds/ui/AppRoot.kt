@@ -70,7 +70,6 @@ import nyc.juliet.subwaysfornerds.ui.navigation.Route
 import nyc.juliet.subwaysfornerds.ui.settings.CombinedEditorScreen
 import nyc.juliet.subwaysfornerds.ui.settings.CombinedStationsScreen
 import nyc.juliet.subwaysfornerds.ui.settings.FavoriteTrainsScreen
-import nyc.juliet.subwaysfornerds.ui.settings.FleetPackScopeScreen
 import nyc.juliet.subwaysfornerds.ui.settings.ImportPreviewScreen
 import nyc.juliet.subwaysfornerds.ui.settings.OfflineSettingsScreen
 import nyc.juliet.subwaysfornerds.ui.settings.SettingsActions
@@ -251,7 +250,6 @@ fun RouteScreen(model: AppModel, account: AccountModel, route: Route, exit: Scre
 		is Route.WidgetDisplay -> WidgetDisplayScreen(model, route.lockScreen, exit, close)
 		is Route.WidgetFilters -> WidgetFiltersScreen(model, route.stationID, exit, close)
 		Route.OfflineSettings -> OfflineSettingsScreen(model, exit, close, open)
-		Route.FleetPackScope -> FleetPackScopeScreen(model, exit, close)
 		Route.WidgetPreviews -> WidgetPreviewScreen(model, exit, close)
 		Route.SystemStatus -> SystemStatusScreen(model, exit, close)
 		Route.Lines -> LinesScreen(model, exit, close)

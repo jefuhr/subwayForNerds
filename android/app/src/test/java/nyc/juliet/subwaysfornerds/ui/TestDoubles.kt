@@ -12,8 +12,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.Station
@@ -71,10 +69,6 @@ internal class FakeTransit : TransitService {
 	override suspend fun fleet(query: Map<String, String>, progress: TransferSink?): FleetPage = throw IOException("not recorded")
 	override suspend fun fleetDetail(kind: String, id: String, progress: TransferSink?): FleetDetail = throw IOException("not recorded")
 	/** A pack the server keeps preparing; null when packs are unavailable. */
-	var preparingJob: FleetPackJob? = null
-	@Volatile var fleetStatusChecks = 0
-	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob = preparingJob ?: throw IOException("not recorded")
-	override suspend fun fleetPackStatus(jobID: String): FleetPackJob { fleetStatusChecks += 1; return preparingJob ?: throw IOException("not recorded") }
 }
 
 /** Tags each request with the endpoint whose service made it, to prove which endpoint startup used. */
@@ -177,7 +171,6 @@ internal class ModelHarness : AutoCloseable {
 				settingsStore = storage,
 				cache = { endpoint -> AndroidTransitCache(File(directory, "cache"), endpoint) { NOW } },
 				transit = { endpoint -> EndpointTransit(endpoint, transit, requestEndpoints) },
-				fleet = null,
 				location = location,
 				widgets = widgets,
 				clock = { NOW },

@@ -33,6 +33,7 @@ import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.OfflineIdentity
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.TripDetail
+import nyc.juliet.subwaysfornerds.data.AndroidSettingsStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -174,16 +175,18 @@ class HttpOfflineFlowTest {
 			await("the board") { exists("boardScreen") }
 			node("tab_fleet").performClick()
 			await("the fleet browser") { exists("fleetSearch") }
+			assertTrue(scrollIn("fleetBrowser", hasText("Individual cars")))
+			compose.onNode(hasText("Individual cars")).performClick()
 			node("fleetSearch").performTextReplacement(query)
 			await("the live fleet search request") {
-				network.gate.passed.drop(preflight).any { it.contains("/fleet?") && it.contains("q=$query") }
+				network.gate.passed.drop(preflight).any { it.contains("/fleet?") && it.contains("q=$query") && it.contains("view=cars") }
 			}
 			network.screenshot("fleet-live-search")
 			tapInScreen("fleetBrowser", "fleet_${car.id}")
 			await("the live car detail request") { network.gate.passed.drop(preflight).any { it.contains("/fleet/cars/") } }
 			tapInScreen("fleetDetails", "favoriteCar_${car.id}")
 			await("the car favorite to persist") {
-				network.io { nyc.juliet.subwaysfornerds.data.AndroidSettingsStore(network.context).load() }.trainFavorites.cars == listOf(car.id)
+				network.io { AndroidSettingsStore(network.context).load() }.trainFavorites.cars == listOf(car.id)
 			}
 			network.screenshot("fleet-live-car-details")
 			assertNoRetiredFleetRequests()

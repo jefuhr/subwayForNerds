@@ -26,4 +26,3 @@ data class TransferProgress(val phase: TransferPhase, val receivedBytes: Long = 
 	companion object { fun bytes(count: Long): String = if (count < 1000) "$count B" else if (count < 1_000_000) String.format(Locale.US, "%.1f KB", count / 1000.0) else String.format(Locale.US, "%.1f MB", count / 1_000_000.0) }
 }
 typealias TransferProgressHandler = suspend (TransferProgress) -> Unit
-val FleetPackProgress.load: LoadProgress get() = LoadProgress(fraction, "Step $step of $steps · $label" + if (total > 0) " · ${minOf(done, total)} of $total" else "", true)

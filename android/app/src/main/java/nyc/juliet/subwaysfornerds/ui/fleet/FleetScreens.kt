@@ -37,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,13 +58,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import nyc.juliet.subwaysfornerds.core.BetaAvailability
 import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.Evidence
 import nyc.juliet.subwaysfornerds.core.FleetCar
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetOfflineManifest
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.FleetRow
 import nyc.juliet.subwaysfornerds.core.LoadProgress
@@ -120,12 +117,6 @@ object FleetRules {
 	/** Reporting now means a report within the 90-second live limit. */
 	fun observedNow(car: FleetCar, now: Double): Boolean = car.reporting == true && car.last?.let { now - it.timestamp <= 90 } == true
 
-	fun savedScope(manifest: FleetOfflineManifest, timeFormat: String): String {
-		val scope = manifest.pack?.selection?.let(BetaAvailability::packScopeDescription) ?: "All cars · Previously saved retained history"
-		val linked = manifest.pack?.let { " ${counted(it.counts.linkedCars)} linked cars are included for fixed sets and recent formations." } ?: ""
-		return "Saved fleet · ${easternDate(manifest.generatedAt, timeFormat)}. Saved scope: $scope.$linked Every report is historical."
-	}
-
 	/** Roster facts arrive as raw strings; trim midnight timestamps and whole-number decimals. */
 	fun carFacts(car: FleetCar): List<Pair<String, String>> {
 		val facts = mutableListOf("Roster" to car.lifecycle)
@@ -158,12 +149,10 @@ fun FleetScreen(model: AppModel, initialSearch: String, exit: ScreenExit, close:
 	var data by remember { mutableStateOf<FleetPage?>(null) }
 	var error by remember { mutableStateOf<String?>(null) }
 	var progress by remember { mutableStateOf<LoadProgress?>(null) }
-	var usingSaved by remember { mutableStateOf(false) }
 	var generation by remember { mutableIntStateOf(0) }
 	var moreFilters by rememberSaveable { mutableStateOf(false) }
-	val fleet = model.fleet
 	val lifecycle = LocalLifecycleOwner.current.lifecycle
-	val loadKey = "${filters.filterKey}|${filters.page}|${fleet.useSavedFleet}|${fleet.offlineManifest?.id ?: "none"}|${model.endpoint}|${model.connected}"
+	val loadKey = "${filters.filterKey}|${filters.page}|${model.endpoint}|${model.connected}"
 
 	suspend fun refresh() {
 		val identity = loadKey
@@ -172,27 +161,16 @@ fun FleetScreen(model: AppModel, initialSearch: String, exit: ScreenExit, close:
 		val current = generation
 		val waiting = data == null
 		if (waiting) progress = null
-		val store = fleet.store
 		try {
-			val savedMode = (fleet.useSavedFleet || !model.connected) && fleet.offlineManifest != null && store != null
-			val value = if (savedMode) {
-				// A local query reports nothing measurable while it runs, so no percent is shown.
-				if (waiting) progress = LoadProgress(null, "Searching the saved fleet database on this device…")
-				store.page(query)
-			} else model.service.fleet(query, if (waiting) { update -> if (current == generation) progress = update.load("the fleet inventory") } else null)
+			val value = model.service.fleet(query, if (waiting) { update -> if (current == generation) progress = update.load("the fleet inventory") } else null)
 			if (identity != loadKey || current != generation) return
 			model.observeFleetInventory()
-			usingSaved = savedMode
 			data = value
 			error = null
 		} catch (failure: CancellationException) { throw failure }
 		catch (_: Exception) {
 			if (identity != loadKey || current != generation) return
-			val saved = if (store != null && fleet.offlineManifest != null) runCatching { store.page(query) }.getOrNull() else null
-			if (saved != null) {
-				data = saved; usingSaved = true
-				error = "Live fleet unavailable. Showing the saved fleet download."
-			} else error = "Fleet data unavailable. Previous reports are not current; departures are unaffected."
+			error = "Fleet data unavailable. Previous reports are not current; departures are unaffected."
 		}
 	}
 
@@ -216,9 +194,6 @@ fun FleetScreen(model: AppModel, initialSearch: String, exit: ScreenExit, close:
 				colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = palette.accent, unfocusedBorderColor = palette.line, cursorColor = palette.action),
 				modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("fleetSearch"),
 			)
-		}
-		if (fleet.offlineManifest != null) section("savedToggle") {
-			row { SwitchRow("Browse saved fleet", fleet.useSavedFleet, { fleet.useSavedFleet = it }, Modifier.testTag("browseSavedFleet")) }
 		}
 		section("filters") {
 			row { GroupingButtons(filters.view) { update(filters.copy(view = it)) } }
@@ -255,8 +230,6 @@ fun FleetScreen(model: AppModel, initialSearch: String, exit: ScreenExit, close:
 			}
 		}
 		error?.let { message -> section("error") { row { RowContainer { Notice(message) } } } }
-		val manifest = fleet.offlineManifest
-		if (usingSaved && manifest != null) section("scope") { row { RowContainer { Notice(FleetRules.savedScope(manifest, model.timeFormat)) } } }
 		val current = data
 		if (current == null) {
 			if (error == null) section("loading") {
@@ -267,7 +240,7 @@ fun FleetScreen(model: AppModel, initialSearch: String, exit: ScreenExit, close:
 			}
 			return@ListScreen
 		}
-		val historical = !model.connected || usingSaved || error != null || current.error != null
+		val historical = !model.connected || error != null || current.error != null
 		section(
 			"rows",
 			header = "${counted(current.total)} matching ${if (filters.view == "cars") "cars" else "groups"}",
@@ -275,7 +248,7 @@ fun FleetScreen(model: AppModel, initialSearch: String, exit: ScreenExit, close:
 			current.error?.let { message -> row { RowContainer { Notice(message) } } }
 			current.rows.forEach { row ->
 				row(row.id) {
-					val route = Route.FleetDetail(row.id, if (row.kind == "car") "cars" else "consists", fleet.useSavedFleet)
+					val route = Route.FleetDetail(row.id, if (row.kind == "car") "cars" else "consists")
 					val isSelected = selected is Route.FleetDetail && selected.id == row.id
 					Column(
 						Modifier.fillMaxWidth()
@@ -403,91 +376,39 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 	var data by remember(route) { mutableStateOf<FleetDetail?>(null) }
 	var error by remember(route) { mutableStateOf<String?>(null) }
 	var progress by remember(route) { mutableStateOf<LoadProgress?>(null) }
-	var usingSaved by remember(route) { mutableStateOf(false) }
-	var loadingMore by remember(route) { mutableStateOf(false) }
-	var hasMore by remember(route) { mutableStateOf(false) }
 	var generation by remember(route) { mutableIntStateOf(0) }
-	val fleet = model.fleet
-	val scope = rememberCoroutineScope()
 	val lifecycle = LocalLifecycleOwner.current.lifecycle
-	val loadKey = "$id|${fleet.useSavedFleet}|${fleet.offlineManifest?.id ?: "none"}|${model.endpoint}|${model.connected}"
+	val loadKey = "$id|${model.endpoint}|${model.connected}"
 
-	suspend fun refresh(force: Boolean = false) {
+	suspend fun refresh() {
 		if (!model.fleetIdentityAllowed(id)) {
-			data = null; hasMore = false; usingSaved = false; error = "Car history unavailable."
+			data = null
+			error = "Car history unavailable."
 			return
 		}
-		val store = fleet.store
-		if (usingSaved && (route.preferSaved || fleet.useSavedFleet || !model.connected) && data != null && !force) return
 		val identity = loadKey
 		generation += 1
 		val current = generation
 		val waiting = data == null
 		if (waiting) progress = null
 		try {
-			val savedMode = (route.preferSaved || fleet.useSavedFleet || !model.connected) && fleet.offlineManifest != null && store != null
-			val value = if (savedMode) {
-				if (waiting) progress = LoadProgress(null, "Reading this car's saved history on this device…")
-				store.detail(kind, id, 0, 200)
-			} else model.service.fleetDetail(kind, id, if (waiting) { update -> if (current == generation) progress = update.load("this car's history") } else null)
+			val value = model.service.fleetDetail(kind, id, if (waiting) { update -> if (current == generation) progress = update.load("this car's history") } else null)
 			if (identity != loadKey || current != generation) return
 			model.observeFleetInventory()
-			usingSaved = savedMode
 			data = value
-			hasMore = savedMode && value.rawHistoryCount == 200
 			error = null
 		} catch (failure: CancellationException) { throw failure }
 		catch (_: TransitException.Excluded) {
 			if (identity != loadKey || current != generation) return
 			// A classified hidden subject invalidates previous history and must not fall back to it.
 			model.markUnavailableFleetFavorite(id)
-			data = null; hasMore = false; usingSaved = false
+			data = null
 			error = "Car history unavailable."
 		}
 		catch (_: Exception) {
 			if (identity != loadKey || current != generation) return
-			val saved = try {
-				if (store != null && fleet.offlineManifest != null) store.detail(kind, id, 0, 200) else null
-			} catch (failure: CancellationException) { throw failure }
-			catch (_: TransitException.Excluded) {
-				if (identity == loadKey && current == generation) {
-					model.markUnavailableFleetFavorite(id)
-					data = null; hasMore = false; usingSaved = false; error = "Car history unavailable."
-				}
-				return
-			} catch (_: Exception) { null }
-			if (identity != loadKey || current != generation) return
-			if (saved != null) {
-				val previous = data
-				if (!force && usingSaved && previous != null && previous.generatedAt == saved.generatedAt) data = saved.copy(history = previous.history, rawHistoryCount = previous.rawHistoryCount, completeMembership = saved.completeMembership && previous.completeMembership)
-				else { data = saved; hasMore = saved.rawHistoryCount == 200 }
-				usingSaved = true
-				error = "Live fleet unavailable. Showing saved historical reports."
-			} else error = "Car history unavailable. Previous reports are not current."
+			error = "Car history unavailable. Previous reports are not current."
 		}
-	}
-
-	suspend fun loadMore() {
-		val store = fleet.store ?: return
-		val previous = data ?: return
-		if (loadingMore) return
-		val identity = loadKey
-		val current = generation
-		loadingMore = true
-		try {
-			val next = store.detail(kind, id, previous.rawHistoryCount, 200)
-			if (identity != loadKey || current != generation || data?.rawHistoryCount != previous.rawHistoryCount) return
-			data = previous.copy(history = previous.history + next.history, rawHistoryCount = previous.rawHistoryCount + next.rawHistoryCount, completeMembership = previous.completeMembership && next.completeMembership)
-			hasMore = next.rawHistoryCount == 200
-		} catch (failure: CancellationException) { throw failure }
-		catch (_: TransitException.Excluded) {
-			if (identity == loadKey && current == generation) {
-				model.markUnavailableFleetFavorite(id)
-				data = null; hasMore = false; usingSaved = false; error = "Car history unavailable."
-			}
-		}
-		catch (_: Exception) { error = "Could not load more saved history. Try again." }
-		finally { loadingMore = false }
 	}
 
 	LaunchedEffect(loadKey) {
@@ -495,10 +416,8 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 		lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { refresh(); delay(10_000) } }
 	}
 
-	ListScreen("Car & consist details", exit = exit, onExit = close, onRefresh = { refresh(force = true) }, tag = "fleetDetails") {
+	ListScreen("Car & consist details", exit = exit, onExit = close, onRefresh = { refresh() }, tag = "fleetDetails") {
 		error?.let { message -> section("error") { row { RowContainer { Notice(message) } } } }
-		val manifest = fleet.offlineManifest
-		if (usingSaved && manifest != null) section("scope") { row { RowContainer { Notice(FleetRules.savedScope(manifest, model.timeFormat)) } } }
 		val current = data?.takeIf { BetaAvailability.fleetSubjectAllowed(kind, id, it.cars, model.excludedFleetIDs) }
 			?.let { BetaAvailability.fleet(it, model.excludedFleetIDs) }
 		if (current == null) {
@@ -512,7 +431,7 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 			return@ListScreen
 		}
 		val now = model.now
-		val live = if (model.connected && !usingSaved && error == null) current.cars.firstOrNull { FleetRules.observedNow(it, now) && (!id.startsWith("observed:") || it.last?.consistId == id) }?.last else null
+		val live = if (model.connected && error == null) current.cars.firstOrNull { FleetRules.observedNow(it, now) && (!id.startsWith("observed:") || it.last?.consistId == id) }?.last else null
 		section("now") {
 			if (kind != "cars" && current.completeMembership && current.cars.isNotEmpty() && current.cars.size <= 20 && current.cars.all { TrainFavorites.validCarID(it.id) }) {
 				row("favoriteConsist") { FavoriteConsistRow(model, current.cars.map { it.id }) }
@@ -537,13 +456,13 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 				}
 			} else row("next") { RowContainer { Text("Next stop unavailable", style = TextRoles.subheadline, color = palette.muted) } }
 		}
-		val historical = !model.connected || usingSaved || error != null
+		val historical = !model.connected || error != null
 		current.cars.forEach { car ->
 			section("car:${car.id}", headerContent = { Text("${car.number} · ${car.equipment}", style = TextRoles.footnote.copy(fontWeight = FontWeight.SemiBold), color = palette.muted) }) {
 				row("report") {
 					Row(verticalAlignment = Alignment.CenterVertically) {
 						Column(
-							Modifier.weight(1f).then(if (kind != "cars") Modifier.clickable(role = Role.Button, onClickLabel = "${car.number} · ${car.equipment} car details") { open(Route.FleetDetail(car.id, "cars", usingSaved)) } else Modifier)
+							Modifier.weight(1f).then(if (kind != "cars") Modifier.clickable(role = Role.Button, onClickLabel = "${car.number} · ${car.equipment} car details") { open(Route.FleetDetail(car.id, "cars")) } else Modifier)
 								.padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
 						) { CarReport(car, now, historical) }
 						if (TrainFavorites.validCarID(car.id)) FavoriteCarStar(model, car.id)
@@ -552,7 +471,7 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 				row("facts") { RowContainer { FactGrid(FleetRules.carFacts(car)) } }
 				val last = car.last
 				if (last != null && kind == "cars" && last.consistId.isNotEmpty()) row("consist") {
-					NavigationRow(if (!usingSaved && error == null && FleetRules.observedNow(car, now)) "Current consist" else "Last observed consist", { open(Route.FleetDetail(last.consistId, "consists", usingSaved)) })
+					NavigationRow(if (error == null && FleetRules.observedNow(car, now)) "Current consist" else "Last observed consist", { open(Route.FleetDetail(last.consistId, "consists")) })
 				}
 				car.estimatedYard?.let { yard ->
 					row("yard") {
@@ -570,8 +489,8 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 		}
 		section(
 			"history",
-			header = if (usingSaved) "Downloaded movement history" else "Observed changes · last 30 days",
-			footer = if (usingSaved) null else "Latest 200 changes",
+			header = "Observed changes",
+			footer = "Latest 200 changes",
 		) {
 			current.history.forEachIndexed { index, observation ->
 				row("event$index") {
@@ -582,17 +501,13 @@ fun FleetDetailScreen(model: AppModel, route: Route.FleetDetail, exit: ScreenExi
 						if (observation.consistId.isNotEmpty() && observation.consistId != id) {
 							Text(
 								"Observed consist", style = TextRoles.caption, color = palette.action,
-								modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { open(Route.FleetDetail(observation.consistId, "consists", usingSaved)) }.padding(vertical = 14.dp),
+								modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { open(Route.FleetDetail(observation.consistId, "consists")) }.padding(vertical = 14.dp),
 							)
 						}
 					}
 				}
 			}
 			if (current.history.isEmpty()) row { RowContainer { Text("No movement history collected for this period.", style = TextRoles.subheadline, color = palette.muted) } }
-			if (usingSaved && hasMore) row("more") {
-				if (loadingMore) RowContainer { LoadingBar("Loading more history", null, null, null, "Reading more saved movements on this device…", Modifier.testTag("loadMoreFleetHistory")) }
-				else TextButton(onClick = { scope.launch { loadMore() } }, modifier = Modifier.padding(start = 4.dp).testTag("loadMoreFleetHistory")) { Text("Load more history", color = palette.action) }
-			}
 		}
 		section("raw") { row { RawJsonDisclosure("Fleet identifiers & reports", TransitJson.encodeToJsonElement(FleetDetail.serializer(), current)) } }
 	}

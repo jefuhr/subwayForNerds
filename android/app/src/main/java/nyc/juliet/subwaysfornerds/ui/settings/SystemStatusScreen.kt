@@ -44,12 +44,10 @@ fun SystemStatusScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
 	val storage = status.storage
 	val memory = status.memory
 	val network = model.deviceNetworkStatus
-	val manifest = model.fleet.offlineManifest
-	val fleetBytes = maxOf(storage.fleetBytes, manifest?.byteLength ?: 0L)
 	ListScreen("System status", exit = exit, onExit = close, tag = "systemStatusScreen") {
 		section("storage", header = "App storage") {
 			row { RowContainer { LabeledValue("Total app storage", ByteCounts.file(storage.totalAppBytes), Modifier.testTag("systemStatusTotalStorage")) } }
-			val shares = listOf(storage.appFraction, storage.settingsFraction, storage.cacheFraction, storage.fraction(fleetBytes))
+			val shares = listOf(storage.appFraction, storage.settingsFraction, storage.cacheFraction)
 			if (storage.totalAppBytes > 0) row { RowContainer { StorageBar(shares) } }
 			row { StorageRow("App (APK)", ByteCounts.file(storage.appApkBytes), StorageKind.APP, "systemStatusAppApkStorage") }
 			row { StorageRow("Settings", ByteCounts.file(storage.settingsBytes), StorageKind.SETTINGS, "systemStatusSettingsStorage") }
@@ -59,12 +57,6 @@ fun SystemStatusScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
 				StorageRow(
 					"Cache", ByteCounts.file(storage.cacheBytes), StorageKind.CACHE, "systemStatusCacheStorage",
 					caption = "$offline: ${ByteCounts.file(storage.transitCacheBytes)} · Widgets: ${ByteCounts.file(storage.widgetCacheBytes)} · Temporary: ${ByteCounts.file(storage.httpCacheBytes)}",
-				)
-			}
-			row {
-				StorageRow(
-					"Downloaded fleet", ByteCounts.file(fleetBytes), StorageKind.FLEET, "systemStatusFleetStorage",
-					caption = manifest?.let { "${counted(it.counts.cars)} cars · ${counted(it.counts.events)} movement events" } ?: "Not downloaded",
 				)
 			}
 			row {
@@ -169,13 +161,12 @@ private fun StorageRow(title: String, value: String, kind: StorageKind, tag: Str
 
 /** Storage categories in bar order, each with the swatch color that marks it. */
 private enum class StorageKind(val label: String) {
-	APP("App"), SETTINGS("Settings"), CACHE("Cache"), FLEET("Downloaded fleet");
+	APP("App"), SETTINGS("Settings"), CACHE("Cache");
 
 	val color: Color @Composable get() = when (this) {
 		APP -> palette.muted
 		SETTINGS -> palette.warning
 		CACHE -> palette.selection
-		FLEET -> palette.accent
 	}
 }
 

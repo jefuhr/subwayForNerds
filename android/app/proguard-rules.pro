@@ -12,7 +12,7 @@
 	public java.lang.Object onAction(android.content.Context, androidx.glance.GlanceId, androidx.glance.action.ActionParameters, kotlin.coroutines.Continuation);
 }
 
-# WorkManager's default factory constructs the fleet download worker reflectively from its class name.
+# WorkManager may restore this class by name from an install of an older beta.
 -keep class nyc.juliet.subwaysfornerds.fleet.FleetDownloadWorker {
 	public <init>(android.content.Context, androidx.work.WorkerParameters);
 }

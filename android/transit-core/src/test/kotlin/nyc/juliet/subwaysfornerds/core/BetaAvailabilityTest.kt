@@ -59,19 +59,7 @@ class BetaAvailabilityTest {
 		assertEquals(listOf(zones.last().copy(toIndex = 2)), visible.train.slowZones)
 		assertEquals(visible, BetaAvailability.detail(visible))
 	}
-	@Test fun packPostProjectsSelectionWithoutSendingHiddenOnlyRequest() = runBlocking {
-		MockWebServer().use { server ->
-			server.start()
-			server.enqueue(MockResponse().setResponseCode(202).setBody("{\"jobId\":\"fixture\",\"state\":\"preparing\"}"))
-			val api = TransitClient(server.url("/api/v1/").toString(), betaAvailability = true)
-			api.prepareFleetPack(FleetPackSelection(listOf("R160", "NJT equipment"), listOf("unknown", "NJ Transit yard")))
-			val payload = TransitJson.decodeFromString<FleetPackSelection>(server.takeRequest().body.readUtf8())
-			assertEquals(FleetPackSelection(listOf("R160"), listOf("unknown")), payload)
-			assertThrows(TransitException.NotFound::class.java) { runBlocking { api.prepareFleetPack(FleetPackSelection(listOf("NJT equipment"))) } }
-			assertEquals(1, server.requestCount)
-		}
-	}
-	@Test fun fleetHistoryPreservesRawCountAndUnknownContextAcrossFilteredPages() {
+	@Test fun fleetHistoryKeepsUnknownContextAndHidesExcludedObservations() {
 		val allowed = FleetCar("car:1", "1", "R1", "passenger", lifecycle = "Active")
 		val excluded = allowed.copy(id = "car:2", equipment = "NJT equipment")
 		val first = FleetObservation(3.0, "Station", "A", "trip", "consist", listOf(allowed.id, excluded.id, "context"))
@@ -79,13 +67,6 @@ class BetaAvailabilityTest {
 			BetaAvailability.fleet(FleetDetail(listOf(allowed), listOf(it), 3.0), BetaAvailability.excludedCarIDs(listOf(excluded)))
 		}
 		assertEquals(listOf(1, 0, 1), pages.map { it.history.size })
-		assertEquals(listOf(1, 1, 1), pages.map { it.rawHistoryCount })
 		assertEquals(listOf("car:1", "context"), pages.first().history.single().cars)
-	}
-	@Test fun fleetScopeDoesNotBroadenHiddenOnlySelection() {
-		val hiddenOnly = FleetPackSelection(listOf("NJT equipment"))
-		assertNull(BetaAvailability.packSelection(hiddenOnly))
-		assertFalse(BetaAvailability.packScopeDescription(hiddenOnly).contains("NJT"))
-		assertEquals(FleetPackSelection(listOf("R160")), BetaAvailability.packSelection(hiddenOnly.copy(equipment = listOf("R160", "NJT equipment"))))
 	}
 }

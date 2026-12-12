@@ -38,16 +38,15 @@ Open `android/` in Android Studio if desired. Android Studio is optional for com
 ## Architecture and Data
 
 - `transit-core` owns Kotlin HTTP contracts, ETags, transit/display rules, portable settings, and account logic.
-- `fleet-offline` owns verified downloads, SQLite import/activation, and local fleet queries. Its pinned AndroidX bundled SQLite engine provides consistent JSON query support on Android 12 and newer.
 - `app` owns Compose navigation, local storage adapters, location, lifecycle, settings, and Glance widgets.
 
 The production API is `https://subwaysfornerds.juliet.nyc/api/v1/`. The known legacy `https://juliet.nyc/subwaysForNerds/api/v1/` alias is normalized to this origin; unrelated development endpoints remain separate. Source timestamps, arrival times, fetch success, and vehicle positions remain distinct. Times display in `America/New_York`. Cached predictions and car reports retain their provenance; offline history never establishes a current assignment.
 
 The native app covers stations and favorite paging, MTA/SIR/PATH/NJT boards, train details and connections, service changes, station context, fleet history, combined stations, line visibility, and all ten themes. On wide windows, list/detail layouts adapt to the available space.
 
-Settings transfer through the same validated `.nerds` v4 format as web and iOS, including v1–v3 migrations. Imports show a replacement preview before changing saved preferences. Location, credentials, cached transit data, active rides, and downloaded fleet files remain device-local.
+Settings transfer through the same validated `.nerds` v4 format as web and iOS, including v1–v3 migrations. Imports show a replacement preview before changing saved preferences. Location, credentials, cached transit data, and active rides remain device-local.
 
-Offline cache quotas and retention protect manually saved trips and the active ride. Downloaded fleet browsing supports the full snapshot and v2 equipment/yard selections with 7- or 30-day history, including history beyond the online detail limit. Downloads verify origin, lengths, hashes, schema, counts, and integrity before replacing a usable download.
+Offline cache quotas and retention protect manually saved trips and the active ride. The Fleet tab requires a connection to search and load car and consist details. Upgrading removes fleet packs and partial downloads from this device. Automatic board and trip saving, manually saved trips, active rides, widgets, favorites, and settings continue to work.
 
 ## Local Track Map Resources
 
@@ -110,15 +109,14 @@ Live provider acceptance requires real server/provider configuration. Mock and f
 ## Repeatable Verification
 
 ```sh
-npm run test:android
-SFN_ANDROID_SERIAL=emulator-5554 npm run test:android:e2e
-npm run check
-npm run test:native
+source scripts/android-env.sh
+./android/gradlew -p android :transit-core:test :app:testDebugUnitTest
+./android/gradlew -p android :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-The Android fixture runner requires an explicit emulator serial and verifies its dedicated AVD name before any fixture reset. The task-created `sfn-android31-native` and `sfn-android36-native` names are recognized; for another dedicated test AVD, also set `SFN_ANDROID_DEDICATED_AVD` to its exact name. Do not select an emulator containing data you want to preserve. Port 8093 is the default; set `SFN_ANDROID_FIXTURE_PORT` to select another free port. The runner uses the recorded API with NJT fixtures and passes a deterministic clock and development endpoint to instrumentation. Physical devices are excluded from the fixture runner.
+The beta's legacy root test scripts still reference the removed `fleet-offline` module. For instrumentation, use the debug APKs above and select only a dedicated test AVD. Pass its exact name as `SFN_DEDICATED_AVD`. Recorded HTTP tests also require a local fixture endpoint in `SFN_API_BASE_URL` and its frozen clock in `SFN_TEST_NOW`.
 
-Logs, HTML/XML reports, screenshots, and APK hashes are retained under `artifacts/android/`. UI tests must distinguish automatic coverage from physical-device acceptance. Test launch overrides require an in-process instrumentation gate in debug builds and are always ignored by release and optimized builds. Ordinary external intents cannot reset app data or select a fixture endpoint.
+Retain logs, HTML/XML reports, screenshots, and APK hashes for UI test runs. Test launch overrides require an in-process instrumentation gate in debug builds and are always ignored by release and optimized builds. Ordinary external intents cannot reset app data or select a fixture endpoint.
 
 To install the development APK on an authorized phone without uninstalling or clearing data:
 
@@ -128,15 +126,4 @@ bash scripts/install-android.sh
 
 With multiple connected devices, set `SFN_ANDROID_SERIAL` explicitly. The installer checks the package and OS, updates in place, launches the app, and saves a receipt. A receipt establishes installation and launch, not completed acceptance.
 
-Physical acceptance includes location allowance/denial, keyboard/search, background/resume, favorite/theme/filter persistence, fleet download/update/cancel, airplane-mode relaunch, saved rides, widget placement/resizing/manual refresh, and station/ride links. Record the handset model, Android version, actual results, and unresolved limits in `docs/android-validation.md`.
-
-Fleet background downloads on a physical phone, against production with your approval:
-
-- Start a fleet download, press Home and lock the screen. The "Downloading fleet pack" notification keeps updating, and the saved fleet appears in Settings after unlocking.
-- Deny notifications at the first download. The download still finishes while the app is in the background; Settings says the download continues.
-- Tap Cancel on the notification. The notification goes away and the previous saved fleet stays.
-- Turn on airplane mode mid-download. Settings shows "Waiting for a network connection…"; turning it off continues from the saved bytes instead of starting over.
-- Swipe the app away from Recents mid-download, then reopen it. The download continues or has finished; it never restarts from zero.
-- On Android 15 and newer, a download longer than the daily data sync limit continues as ordinary work after the system stops the foreground service.
-
-The emulator checks are `bash scripts/test-android-e2e.sh` (which includes `FleetBackgroundDownloadTest` on the fixture's background port 8095, reached through `adb reverse`) and `bash scripts/test-android-fleet-resume.sh`, which ends the app process mid-download twice (instrumentation teardown, then `SIGKILL` during the resumed transfer) and requires the fixture log to show the archive requested again each time with a later, non-zero `Range` start and a 206. The fixture freezes its clock, so one fixture process accepts only five fleet pack requests; each runner starts a fresh fixture. Both need `SFN_ANDROID_SERIAL` on a dedicated emulator; `SFN_ANDROID_FLEET_FIXTURE_PORT` and `SFN_ANDROID_FLEET_ARCHIVE_MS` select the fleet port and how long the archive body takes.
+Physical acceptance includes location allowance/denial, keyboard/search, background/resume, favorite/theme/filter persistence, airplane-mode relaunch, saved rides, widget placement/resizing/manual refresh, and station/ride links. Record the handset model, Android version, actual results, and unresolved limits in `docs/android-validation.md`.

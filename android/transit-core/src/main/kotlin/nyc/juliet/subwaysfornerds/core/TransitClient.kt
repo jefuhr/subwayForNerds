@@ -4,11 +4,8 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -27,9 +24,8 @@ sealed class TransitException(message: String) : IOException(message) {
 	class HttpStatus(val status: Int) : TransitException("Could not reach the train feed (HTTP $status).")
 	class UnexpectedNotModified : TransitException("The train feed cache is unavailable. Try again.")
 	class BodyTooLarge : TransitException("The response exceeds the safe size limit.")
-	class UnsafeDownload : TransitException("The fleet download must stay on the configured server.")
+	class UnsafeRedirect : TransitException("The train feed redirected to a different server.")
 }
-data class DownloadInfo(val url: String, val byteLength: Long, val sha256: String, val compression: String?)
 internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
 internal fun apiBase(value: String): HttpUrl {
 	val url = value.toHttpUrlOrNull() ?: throw TransitException.InvalidURL()
@@ -56,7 +52,7 @@ internal class HttpTransport(client: OkHttpClient, val origin: HttpUrl) {
 			if (payload.status !in listOf(301, 302, 303, 307, 308)) return payload
 			if (!redirects || next.method != "GET" || count == 5) throw TransitException.InvalidResponse()
 			val url = payload.headers["Location"]?.let { next.url.resolve(it) } ?: throw TransitException.InvalidResponse()
-			if (!sameOrigin(url, origin)) throw TransitException.UnsafeDownload()
+			if (!sameOrigin(url, origin)) throw TransitException.UnsafeRedirect()
 			next = next.newBuilder().url(url).build()
 		}
 		throw TransitException.InvalidResponse()
@@ -143,7 +139,6 @@ class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient 
 	}
 	/** Live train placement on the installed track map; the version path segment selects the reviewed topology. */
 	suspend fun trackMapSnapshot(mapVersion: String, progress: TransferProgressHandler? = null): TrackMapSnapshot = get(listOf("track-map", mapVersion, "snapshot"), decoder = TrackMapSnapshot.serializer(), progress = progress)
-	suspend fun offlineManifest(): FleetOfflineManifest = get(listOf("fleet", "offline", "manifest"), decoder = FleetOfflineManifest.serializer())
 	private suspend fun <T> get(components: List<String>, query: Map<String, String> = emptyMap(), decoder: DeserializationStrategy<T>, progress: TransferProgressHandler? = null): T {
 		if (betaAvailability && (components + query.values).any { !BetaAvailability.labelAllowed(it) }) throw TransitException.NotFound()
 		val url = requestURL(components, query)
@@ -173,47 +168,5 @@ class TransitClient(baseUrl: String = PRODUCTION_API_BASE, client: OkHttpClient 
 		progress?.invoke(TransferProgress(TransferPhase.FINISHED, bytes.size.toLong(), bytes.size.toLong(), url.host))
 		return decoded
 		} finally { synchronized(lock) { snapshot.flight.count--; if (snapshot.flight.count == 0 && flights[url] === snapshot.flight) flights.remove(url) } }
-	}
-	suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob {
-		if (!selection.isValid) throw IllegalArgumentException("Choose exact car types and yards, with 7 or 30 days of history.")
-		return pack(null, if (betaAvailability) BetaAvailability.packSelection(selection) ?: throw TransitException.NotFound() else selection)
-	}
-	suspend fun fleetPackStatus(jobID: String): FleetPackJob {
-		if (jobID.isEmpty() || jobID.toByteArray().size > 256) throw TransitException.InvalidResponse()
-		return pack(jobID, null)
-	}
-	private suspend fun pack(jobID: String?, selection: FleetPackSelection?): FleetPackJob {
-		val request = Request.Builder().url(requestURL(listOf("fleet", "offline", "v2", "packs") + listOfNotNull(jobID))).header("Accept", "application/json").apply { selection?.let { post(TransitJson.encodeToString(FleetPackSelection.serializer(), it).toRequestBody("application/json".toMediaType())) } }.build()
-		val response = transport.send(request, minOf(maxBodyBytes, 1_048_576L))
-		if (response.status !in listOf(200, 202)) { if (response.status == 404) throw TransitException.NotFound(); throw TransitException.HttpStatus(response.status) }
-		val job = withContext(Dispatchers.Default) { try {
-			val raw = TransitJson.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)).jsonObject
-			// Build progress is optional presentation metadata, not the pack's integrity contract.
-			val progress = raw["progress"]?.takeIf { it != JsonNull }?.let { try { TransitJson.decodeFromJsonElement(FleetPackProgress.serializer(), it) } catch (_: Exception) { null } }
-			TransitJson.decodeFromJsonElement(FleetPackJob.serializer(), JsonObject(raw - "progress")).copy(progress = progress)
-		} catch (_: Exception) { throw TransitException.InvalidResponse() } }
-		currentCoroutineContext().ensureActive()
-		if (job.jobId.isEmpty() || job.jobId.toByteArray().size > 256 || jobID != null && job.jobId != jobID ||
-			!(response.status == 202 && job.state == "preparing" && job.manifest == null || response.status == 200 && job.state == "ready" && job.manifest?.isValid == true)) throw TransitException.InvalidResponse()
-		return job
-	}
-	private fun downloadURL(relative: String): String {
-		if (!relative.startsWith('/') || relative.startsWith("//") || relative.contains('\\')) throw TransitException.UnsafeDownload()
-		val url = baseURL.resolve(relative) ?: throw TransitException.UnsafeDownload()
-		if (!sameOrigin(url, baseURL) || url.fragment != null) throw TransitException.UnsafeDownload()
-		return url.toString()
-	}
-	fun downloadInfo(manifest: FleetOfflineManifest): DownloadInfo {
-		manifest.pack?.let { return downloadInfo(it) }
-		if (manifest.schemaVersion != 1 || manifest.byteLength <= 0 || !Regex("[0-9a-fA-F]{64}").matches(manifest.sha256) || manifest.compression !in listOf(null, "gzip")) throw TransitException.InvalidResponse()
-		val compressed = manifest.compression == "gzip"
-		val length = if (compressed) manifest.compressedByteLength ?: throw TransitException.InvalidResponse() else manifest.byteLength
-		val sha = if (compressed) manifest.compressedSha256 ?: throw TransitException.InvalidResponse() else manifest.sha256
-		if (length <= 0 || !Regex("[0-9a-fA-F]{64}").matches(sha)) throw TransitException.InvalidResponse()
-		return DownloadInfo(downloadURL(manifest.downloadURL), length, sha, manifest.compression)
-	}
-	fun downloadInfo(manifest: FleetPackManifest): DownloadInfo {
-		if (!manifest.isValid) throw TransitException.InvalidResponse()
-		return DownloadInfo(downloadURL(manifest.downloadURL), manifest.archiveByteLength, manifest.archiveSha256, manifest.compression)
 	}
 }

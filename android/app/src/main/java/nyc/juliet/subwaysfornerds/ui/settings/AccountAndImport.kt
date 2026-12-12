@@ -110,7 +110,7 @@ private fun LazyListScope.changeRows(model: AppModel, from: Settings, to: Settin
 @Composable
 fun ImportPreviewScreen(model: AppModel, account: AccountModel, close: () -> Unit) {
 	val file = model.pendingImport
-	LaunchedEffect(file?.exportedAt, model.endpoint, model.fleet.offlineManifest?.id) { model.refreshFleetFavoriteAvailability() }
+	LaunchedEffect(file?.exportedAt, model.endpoint) { model.observeFleetInventory() }
 	var error by rememberSaveable { mutableStateOf<String?>(null) }
 	var saving by remember { mutableStateOf(false) }
 	ListScreen("Import settings", exit = ScreenExit.CLOSE, onExit = { model.cancelImport(); close() }, tag = "importPreview") {

@@ -10,23 +10,21 @@ class SystemStatusTest {
 	@Test fun storageTotalsAddEveryCategory() {
 		val storage = AppStorageBreakdown(
 			appApkBytes = 40_000_000, settingsBytes = 20_000, transitCacheBytes = 3_000_000, widgetCacheBytes = 80_000,
-			httpCacheBytes = 900_000, fleetBytes = 56_000_000, deviceFreeBytes = 10_000_000_000, deviceTotalBytes = 128_000_000_000,
+			httpCacheBytes = 900_000, deviceFreeBytes = 10_000_000_000, deviceTotalBytes = 128_000_000_000,
 		)
 		assertEquals(3_980_000L, storage.cacheBytes)
-		assertEquals(60_000_000L, storage.userDataBytes)
-		assertEquals(100_000_000L, storage.totalAppBytes)
-		assertEquals(0.4, storage.appFraction, 1e-9)
-		assertEquals(0.0002, storage.settingsFraction, 1e-9)
-		assertEquals(0.0398, storage.cacheFraction, 1e-9)
-		assertEquals(0.56, storage.fleetFraction, 1e-9)
-		assertEquals(1.0, storage.appFraction + storage.settingsFraction + storage.cacheFraction + storage.fleetFraction, 1e-9)
+		assertEquals(4_000_000L, storage.userDataBytes)
+		assertEquals(44_000_000L, storage.totalAppBytes)
+		assertEquals(40.0 / 44, storage.appFraction, 1e-9)
+		assertEquals(0.02 / 44, storage.settingsFraction, 1e-9)
+		assertEquals(3.98 / 44, storage.cacheFraction, 1e-9)
+		assertEquals(1.0, storage.appFraction + storage.settingsFraction + storage.cacheFraction, 1e-9)
 	}
 
 	@Test fun emptyStorageHasNoFractionsInsteadOfDividingByZero() {
 		val empty = AppStorageBreakdown()
 		assertEquals(0L, empty.totalAppBytes)
 		assertEquals(0.0, empty.appFraction, 0.0)
-		assertEquals(0.0, empty.fleetFraction, 0.0)
 	}
 
 	@Test fun appRamPrefersTheProcessFootprint() {

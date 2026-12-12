@@ -18,10 +18,6 @@ import nyc.juliet.subwaysfornerds.core.AccountSession
 import nyc.juliet.subwaysfornerds.core.AndroidAuthPending
 import nyc.juliet.subwaysfornerds.core.AuthConfig
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetOfflineManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
-import nyc.juliet.subwaysfornerds.core.FleetPackManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.PRODUCTION_API_BASE
 import nyc.juliet.subwaysfornerds.core.Settings
@@ -41,22 +37,10 @@ import nyc.juliet.subwaysfornerds.data.LocalSettingsSnapshot
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
 import nyc.juliet.subwaysfornerds.ui.data.SettingsStorage
 import nyc.juliet.subwaysfornerds.data.AndroidTransitCache
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import nyc.juliet.subwaysfornerds.fleet.FleetDownloadNotifications
-import nyc.juliet.subwaysfornerds.fleet.FleetDownloadState
-import nyc.juliet.subwaysfornerds.fleet.FleetDownloads
-import nyc.juliet.subwaysfornerds.fleet.OfflineFleetStore
-import nyc.juliet.subwaysfornerds.fleet.PendingFleetDownload
 import nyc.juliet.subwaysfornerds.location.LocationController
 import nyc.juliet.subwaysfornerds.location.LocationFailure
 import nyc.juliet.subwaysfornerds.ui.account.SessionVault
 import nyc.juliet.subwaysfornerds.ui.data.AccountService
-import nyc.juliet.subwaysfornerds.ui.data.FleetBackgroundDownload
-import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
 import nyc.juliet.subwaysfornerds.ui.data.LocationException
 import nyc.juliet.subwaysfornerds.ui.data.LocationPermission
 import nyc.juliet.subwaysfornerds.ui.data.LocationSource
@@ -73,7 +57,6 @@ class AppContainer(private val context: Context) {
 	val settingsStore by lazy { AndroidSettingsStore(context) }
 	val sessionStore by lazy { AndroidSessionStore(context) }
 	val location by lazy { LocationController(context) }
-	val fleetStore by lazy { OfflineFleetStore(context) }
 	val flags: UiFlags by lazy { PreferenceFlags(context) }
 
 	fun dependencies(): AppDependencies {
@@ -85,7 +68,6 @@ class AppContainer(private val context: Context) {
 			settingsStore = DeviceSettingsStorage(settingsStore),
 			cache = { endpoint -> AndroidTransitCache(context, endpoint) },
 			transit = { endpoint -> ClientTransitService(TransitClient(endpoint, betaAvailability = true)) },
-			fleet = OfflineFleetStorage(context, fleetStore),
 			location = if (options?.location != null) FixedLocationSource(options.location) else DeviceLocationSource(location, flags),
 			widgets = AppWidgetHooks(context),
 			clock = if (now != null) ({ now }) else ({ System.currentTimeMillis() / 1000.0 }),
@@ -122,8 +104,6 @@ class ClientTransitService(private val client: TransitClient) : TransitService {
 	override fun knownExcludedFleetIDs(): Set<String> = client.knownExcludedFleetIDs()
 	override suspend fun fleet(query: Map<String, String>, progress: TransferSink?): FleetPage = client.fleet(query.filterValues { it.isNotEmpty() }, progress)
 	override suspend fun fleetDetail(kind: String, id: String, progress: TransferSink?): FleetDetail = client.fleetDetail(kind, id, progress)
-	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob = client.prepareFleetPack(selection)
-	override suspend fun fleetPackStatus(jobID: String): FleetPackJob = client.fleetPackStatus(jobID)
 	override suspend fun trackMapSnapshot(mapVersion: String, progress: TransferSink?): TrackMapSnapshot = client.trackMapSnapshot(mapVersion, progress)
 }
 
@@ -136,36 +116,6 @@ class DeviceSettingsStorage(private val store: AndroidSettingsStore) : SettingsS
 	override suspend fun saveAccepted(settings: Settings, lastStation: String, baseline: SyncBaseline?, replaceUnreadable: Boolean) {
 		store.saveAccepted(settings, lastStation, baseline, replaceUnreadable)
 	}
-}
-
-/**
- * The saved fleet and its background download. The pending record in the store is the source of
- * truth; WorkManager runs [FleetDownloadWorker] for it and explains what an active one is doing.
- */
-class OfflineFleetStorage(private val context: Context, private val store: OfflineFleetStore) : FleetStorage {
-	override suspend fun manifest(): FleetOfflineManifest? = store.manifest()
-	override suspend fun enqueueDownload(pack: FleetPackManifest, apiBase: String) {
-		store.savePending(pack, apiBase)
-		FleetDownloads.enqueue(context)
-	}
-	override suspend fun resumeDownload() {
-		if (store.loadPending()?.state == PendingFleetDownload.State.ACTIVE) FleetDownloads.enqueue(context)
-	}
-	override suspend fun cancelDownload() = FleetDownloads.cancel(context, store)
-	override val backgroundDownload: Flow<FleetBackgroundDownload?> = flow {
-		store.loadPending()
-		emitAll(combine(store.pendingDownload, store.progress, FleetDownloads.work(context), FleetDownloadState::reconcile))
-	}.distinctUntilChanged()
-	override suspend fun acknowledgeOutcome() {
-		store.acknowledgeOutcome()
-		FleetDownloadNotifications.cancelOutcome(context)
-	}
-	override suspend fun delete() { store.clear() }
-	override fun knownExcludedCarIDs(): Set<String> = store.knownExcludedCarIDs()
-	override suspend fun excludedCarIDs(ids: List<String>): Set<String> = store.excludedCarIDs(ids)
-	override suspend fun page(query: Map<String, String>): FleetPage = store.fleet(query)
-	override suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail =
-		store.fleetDetail(if (kind == "cars") "car" else kind, id, offset, limit)
 }
 
 class DeviceLocationSource(private val controller: LocationController, private val flags: UiFlags) : LocationSource {
@@ -244,7 +194,6 @@ class DeviceSystemStatus(context: Context) {
 			transitCacheBytes = DiskUsage.bytes(File(noBackup, "transit-v1")),
 			widgetCacheBytes = DiskUsage.bytes(File(noBackup, "widget-v1")),
 			httpCacheBytes = DiskUsage.bytes(context.cacheDir),
-			fleetBytes = DiskUsage.bytes(File(noBackup, "fleet-v1")),
 			deviceFreeBytes = disk?.availableBytes,
 			deviceTotalBytes = disk?.totalBytes,
 		)

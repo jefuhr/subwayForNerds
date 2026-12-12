@@ -237,16 +237,6 @@ object BetaAvailability {
 		return value.copy(entrances = value.entrances.filter(::permitted), equipment = value.equipment.filter(::permitted), outages = value.outages.filter(::permitted), sources = value.sources.mapNotNull(::source))
 	}
 
-	fun packSelection(value: FleetPackSelection): FleetPackSelection? {
-		val equipment = value.equipment.filter(::labelAllowed); val yards = value.yards.filter(::labelAllowed)
-		if (value.equipment.isNotEmpty() && equipment.isEmpty() || value.yards.isNotEmpty() && yards.isEmpty()) return null
-		return value.copy(equipment = equipment, yards = yards)
-	}
-	fun packScopeDescription(value: FleetPackSelection): String {
-		val types = value.equipment.filter(::labelAllowed)
-		val yards = value.yards.filter(::labelAllowed).map { if (it == "unknown") "Unknown home yard" else it }
-		return "${if (value.equipment.isEmpty()) "All car types" else types.ifEmpty { listOf("Unavailable car types") }.joinToString(", ")} · ${if (value.yards.isEmpty()) "All estimated home yards" else yards.ifEmpty { listOf("Unavailable home yards") }.joinToString(", ")} · ${value.historyDays} days of history"
-	}
 	private fun observation(value: FleetObservation, excluded: Set<String>): FleetObservation? {
 		if (!listOf(value.route, value.tripKey, value.location).all(::labelAllowed)) return null
 		val cars = value.cars.filter { labelAllowed(it) && it !in excluded }
@@ -284,7 +274,7 @@ object BetaAvailability {
 	fun fleet(value: FleetDetail, inventoryExcluded: Set<String> = emptySet()): FleetDetail {
 		val excluded = inventoryExcluded + excludedCarIDs(value.cars)
 		val cars = value.cars.mapNotNull { car(it, excluded) }
-		return value.copy(cars = cars, history = value.history.mapNotNull { observation(it, excluded) }, rawHistoryCount = value.rawHistoryCount,
+		return value.copy(cars = cars, history = value.history.mapNotNull { observation(it, excluded) },
 			completeMembership = value.completeMembership && cars.size == value.cars.size)
 	}
 }

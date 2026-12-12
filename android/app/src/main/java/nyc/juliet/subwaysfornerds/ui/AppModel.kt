@@ -62,7 +62,6 @@ import nyc.juliet.subwaysfornerds.data.OfflineFetchTarget
 import nyc.juliet.subwaysfornerds.data.OfflinePlanner
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
 import nyc.juliet.subwaysfornerds.data.TransitRefreshCoordinator
-import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
 import nyc.juliet.subwaysfornerds.ui.data.LocationException
 import nyc.juliet.subwaysfornerds.ui.data.LocationPermission
 import nyc.juliet.subwaysfornerds.ui.data.LocationSource
@@ -103,7 +102,6 @@ class AppDependencies(
 	val settingsStore: SettingsStorage,
 	val cache: (endpoint: String) -> AndroidTransitCache,
 	val transit: (endpoint: String) -> TransitService,
-	val fleet: FleetStorage?,
 	val location: LocationSource,
 	val widgets: WidgetHooks,
 	val clock: () -> Double = { System.currentTimeMillis() / 1000.0 },
@@ -176,7 +174,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	val hiddenRoutes: List<String> by derivedStateOf(structuralEqualityPolicy()) { settings.hiddenRoutes }
 	val combinedStations: Map<String, CombinedStation> by derivedStateOf(structuralEqualityPolicy()) { settings.combinedStations }
 	private var unavailableFleetFavoriteIDs by mutableStateOf(emptySet<String>())
-	val excludedFleetIDs: Set<String> get() = unavailableFleetFavoriteIDs + service.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty()
+	val excludedFleetIDs: Set<String> get() = unavailableFleetFavoriteIDs + service.knownExcludedFleetIDs()
 	val trainFavorites: TrainFavorites get() = BetaAvailability.trainFavorites(settings.trainFavorites, excludedFleetIDs)
 	val nativeSettingsForDisplay: Settings get() = settings.copy(trainFavorites = trainFavorites)
 
@@ -191,19 +189,9 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	}
 	fun fleetIdentityAllowed(id: String): Boolean = BetaAvailability.labelAllowed(id) && id !in excludedFleetIDs
 
-	/** Only positive classification hides an otherwise ordinary-looking saved ID, never a network
-	 * fetch or a guessed roster membership. Stored and account preferences remain unchanged. */
-	suspend fun refreshFleetFavoriteAvailability() {
-		val source = service
-		val incoming = pendingImportOriginal?.settings?.trainFavorites
-		val ids = (settings.trainFavorites.cars + settings.trainFavorites.consists.flatten() +
-			incoming?.cars.orEmpty() + incoming?.consists.orEmpty().flatten()).distinct()
-		val saved = try { fleet.store?.excludedCarIDs(ids).orEmpty() }
-		catch (failure: CancellationException) { throw failure } catch (_: Exception) { emptySet() }
-		if (source === service) applyFleetInventory(source.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty() + saved)
-	}
-	fun observeFleetInventory() { applyFleetInventory(service.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty()) }
-	fun markUnavailableFleetFavorite(id: String) { applyFleetInventory(service.knownExcludedFleetIDs() + fleet.store?.knownExcludedCarIDs().orEmpty() + id) }
+	/** Live classification only changes presentation. Stored and account preferences are preserved. */
+	fun observeFleetInventory() { applyFleetInventory(service.knownExcludedFleetIDs()) }
+	fun markUnavailableFleetFavorite(id: String) { applyFleetInventory(service.knownExcludedFleetIDs() + id) }
 	private fun applyFleetInventory(ids: Set<String>) {
 		val next = unavailableFleetFavoriteIDs + ids
 		if (next == unavailableFleetFavoriteIDs) return
@@ -325,7 +313,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	private var failuresJob: Job? = null
 	private val coordinator = TransitRefreshCoordinator(scope, { request -> performFetch(request) }, { deps.fixedNow ?: deps.clock() })
 
-	val fleet: FleetPackModel = FleetPackModel(scope, this, deps.fleet, deps.flags)
 	/** The track map tab; it polls only while visible and while the app is in the foreground. */
 	val trackMap: TrackMapModel = TrackMapModel(scope, { version, progress -> service.trackMapSnapshot(version, progress) }, { deps.fixedNow ?: deps.clock() })
 
@@ -861,7 +848,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		cache = deps.cache(normalized)
 		watchFailures()
 		boardIsCached = true
-		fleet.endpointChanged()
 		trackMap.endpointChanged()
 		lastCatalogAttempt = 0.0
 		// Cached content belongs to one endpoint; restore this endpoint's ride and boards.
@@ -889,10 +875,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		try {
 			// Nothing starts from defaults: the saved endpoint, station and preferences come first.
 			awaitLoaded()
-			// Preparation paused while away continues its server job; background downloads never stopped.
-			fleet.returnedToForeground()
 			refreshLocationStatus()
-			fleet.refreshManifest()
 			restoreJob?.join()
 			expireOfflineEntries()
 			if (generation != activeGeneration) return
@@ -907,7 +890,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 				launch { loadInitialCatalog() }
 				launch { widgetLocationLoop() }
 				launch { refreshBoard() }
-				launch { fleet.watchDownloads() }
 			}
 		} finally {
 			if (activeGeneration == generation) { active = false; trackMap.setForeground(false) }
@@ -918,8 +900,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	fun suspend() {
 		active = false
 		activeGeneration += 1
-		// A fleet download continues in the background; preparing pauses its polling until the app returns.
-		fleet.leavingForeground()
 		scope.launch { coordinator.setForeground(false) }
 		trackMap.setForeground(false)
 		favoriteStartupAttempted = false
@@ -1270,7 +1250,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		return value
 	}
 
-	/** Reads the device off the main thread and remeasures offline storage and the saved fleet. A failed read keeps the last one. */
+	/** Reads the device off the main thread and remeasures offline storage. A failed read keeps the last one. */
 	suspend fun refreshSystemStatus() {
 		if (refreshingSystemStatus) return
 		refreshingSystemStatus = true
@@ -1278,7 +1258,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 			val status = withContext(Dispatchers.IO) { runCatching { deps.systemStatus() }.getOrNull() }
 			if (status != null) systemStatus = status.copy(lastApiLatencyMs = lastApiLatencyMs)
 			reloadOfflineStatus()
-			fleet.refreshManifest()
 		} finally {
 			refreshingSystemStatus = false
 		}

@@ -2,10 +2,6 @@ package nyc.juliet.subwaysfornerds.ui.data
 
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetOfflineManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
-import nyc.juliet.subwaysfornerds.core.FleetPackManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.SettingsRevision
@@ -16,7 +12,6 @@ import nyc.juliet.subwaysfornerds.core.TransferResult
 import nyc.juliet.subwaysfornerds.core.TripDetail
 import nyc.juliet.subwaysfornerds.core.TrackMapSnapshot
 import nyc.juliet.subwaysfornerds.core.TransitException
-import nyc.juliet.subwaysfornerds.core.LoadProgress
 import nyc.juliet.subwaysfornerds.core.TransferProgressHandler
 import nyc.juliet.subwaysfornerds.core.AuthConfig
 import nyc.juliet.subwaysfornerds.core.AndroidAuthPending
@@ -39,83 +34,8 @@ interface TransitService {
 	fun knownExcludedFleetIDs(): Set<String> = emptySet()
 	suspend fun fleet(query: Map<String, String>, progress: TransferSink? = null): FleetPage
 	suspend fun fleetDetail(kind: String, id: String, progress: TransferSink? = null): FleetDetail
-	suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob
-	suspend fun fleetPackStatus(jobID: String): FleetPackJob
 	/** Live train placement for the installed track map. Services without a map report it as missing. */
 	suspend fun trackMapSnapshot(mapVersion: String, progress: TransferSink? = null): TrackMapSnapshot = throw TransitException.NotFound()
-}
-
-/**
- * Download progress of a fleet pack, by stage. Fractions describe the measured stage only, in bytes
- * or, while the server prepares records, in records; records are never shown as bytes.
- */
-data class FleetTransfer(val stageLabel: String, val completed: Long, val total: Long?, val detail: String?, val records: Boolean = false) {
-	val fraction: Double? get() = total?.takeIf { it > 0 }?.let { (completed.toDouble() / it).coerceIn(0.0, 1.0) }
-	val load: LoadProgress get() {
-		val label = detail ?: stageLabel
-		val measured = total?.takeIf { it > 0 }
-		val text = when {
-			measured == null -> "$label…"
-			records -> label
-			else -> "$label · ${nyc.juliet.subwaysfornerds.ui.ByteCounts.file(completed)} of ${nyc.juliet.subwaysfornerds.ui.ByteCounts.file(measured)}"
-		}
-		return LoadProgress(fraction, text, false)
-	}
-}
-
-/**
- * A fleet pack download that runs in the background, from the saved pending record and the
- * scheduled work. Settled outcomes stay until the screen acknowledges them.
- */
-data class FleetBackgroundDownload(
-	val pack: FleetPackManifest,
-	val apiBase: String,
-	val phase: Phase,
-	/** Measured progress while this process runs the transfer or install. */
-	val transfer: FleetTransfer? = null,
-	val message: String? = null,
-	/** The rider request this state belongs to; a later request for the same pack has a new id. */
-	val requestId: String = pack.id,
-) {
-	enum class Phase {
-		/** Scheduled and about to start. */
-		QUEUED,
-		/** Scheduled, held until the device has a network connection. */
-		WAITING_FOR_NETWORK,
-		RUNNING,
-		/** A transfer failed and is scheduled again; the saved bytes are kept. */
-		RETRYING,
-		/** The record is active but nothing is scheduled, as after the work was lost. */
-		INTERRUPTED,
-		FAILED,
-		/** The server no longer has the archive; prepare a fresh pack. */
-		EXPIRED,
-	}
-	val active: Boolean get() = phase != Phase.FAILED && phase != Phase.EXPIRED
-}
-
-/** The saved fleet download on this device. */
-interface FleetStorage {
-	suspend fun manifest(): FleetOfflineManifest?
-	/**
-	 * Saves the pack as the pending download and schedules it to continue in the background, even
-	 * when the app leaves the screen. Throws when it cannot start, such as for too little free space.
-	 */
-	suspend fun enqueueDownload(pack: FleetPackManifest, apiBase: String)
-	/** Schedules the saved pending download again, as after the app was stopped mid-transfer. */
-	suspend fun resumeDownload()
-	/** Stops the download and discards its partial archive. The previous saved fleet stays. */
-	suspend fun cancelDownload()
-	/** The current background download, or null when there is none. */
-	val backgroundDownload: Flow<FleetBackgroundDownload?>
-	/** Clears a failed or expired outcome once it is shown. An active download is never cleared. */
-	suspend fun acknowledgeOutcome()
-	suspend fun delete()
-	fun knownExcludedCarIDs(): Set<String> = emptySet()
-	suspend fun excludedCarIDs(ids: List<String>): Set<String> = emptySet()
-	suspend fun page(query: Map<String, String>): FleetPage
-	/** Saved history pages beyond the online endpoint's 200-event limit. */
-	suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail
 }
 
 enum class LocationPermission { GRANTED, DENIED, NOT_REQUESTED }

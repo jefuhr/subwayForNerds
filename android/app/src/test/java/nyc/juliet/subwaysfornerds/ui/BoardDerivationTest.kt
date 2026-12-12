@@ -32,7 +32,6 @@ class BoardDerivationTest {
 				settingsStore = harness.storage,
 				cache = { endpoint -> AndroidTransitCache(File(harness.directory, "cache"), endpoint, clock = clock) },
 				transit = { service },
-				fleet = null,
 				location = harness.location,
 				widgets = harness.widgets,
 				clock = clock,

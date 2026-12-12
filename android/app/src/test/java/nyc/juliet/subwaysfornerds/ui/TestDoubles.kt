@@ -5,8 +5,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -14,12 +12,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetOfflineCounts
-import nyc.juliet.subwaysfornerds.core.FleetOfflineManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackCounts
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
-import nyc.juliet.subwaysfornerds.core.FleetPackManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.Station
@@ -33,8 +25,6 @@ import nyc.juliet.subwaysfornerds.data.AndroidSettingsStore
 import nyc.juliet.subwaysfornerds.data.AndroidTransitCache
 import nyc.juliet.subwaysfornerds.data.LocalSettingsSnapshot
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
-import nyc.juliet.subwaysfornerds.ui.data.FleetBackgroundDownload
-import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
 import nyc.juliet.subwaysfornerds.ui.data.LocationException
 import nyc.juliet.subwaysfornerds.ui.data.LocationPermission
 import nyc.juliet.subwaysfornerds.ui.data.LocationSource
@@ -81,62 +71,6 @@ internal class FakeTransit : TransitService {
 	override suspend fun context(stationID: String, progress: TransferSink?): StationContext = StationContext()
 	override suspend fun fleet(query: Map<String, String>, progress: TransferSink?): FleetPage = throw IOException("not recorded")
 	override suspend fun fleetDetail(kind: String, id: String, progress: TransferSink?): FleetDetail = throw IOException("not recorded")
-	/** A pack the server keeps preparing; null when packs are unavailable. */
-	@Volatile var preparingJob: FleetPackJob? = null
-	@Volatile var fleetStatusChecks = 0
-	@Volatile var fleetPrepareRequests = 0
-	/** Job ids the app polled, in order. */
-	val fleetPreparedSelections: MutableList<FleetPackSelection> = java.util.Collections.synchronizedList(mutableListOf())
-	val fleetStatusJobIDs: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
-	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob { fleetPrepareRequests += 1; fleetPreparedSelections += selection; return preparingJob ?: throw IOException("not recorded") }
-	override suspend fun fleetPackStatus(jobID: String): FleetPackJob { fleetStatusChecks += 1; fleetStatusJobIDs += jobID; return preparingJob ?: throw IOException("not recorded") }
-}
-
-/** A valid prepared pack for [selection]; [seed] makes a distinct pack id. */
-internal fun fixturePack(seed: Char = 'a', selection: FleetPackSelection = FleetPackSelection()): FleetPackManifest {
-	val hash = seed.toString().repeat(64)
-	return FleetPackManifest(id = hash, generatedAt = NOW, historyStart = NOW - 7 * 86_400, historyEnd = NOW, selection = selection,
-		counts = FleetPackCounts(2, 1, 10, 0, 20, 2, 0), archiveByteLength = 1_000_000, archiveSha256 = hash, uncompressedByteLength = 4_000_000,
-		estimatedSavedByteLength = 8_000_000, downloadURL = "/api/v1/fleet/offline/v2/artifacts/$hash.jsonl.gz")
-}
-
-/** What the store saves once [pack] is installed. */
-internal fun FleetPackManifest.saved(): FleetOfflineManifest = FleetOfflineManifest(schemaVersion = 2, id = id, generatedAt = generatedAt, historyStart = historyStart,
-	historyEnd = historyEnd, counts = FleetOfflineCounts(counts.cars, counts.consists, counts.events, counts.assertions), byteLength = estimatedSavedByteLength,
-	sha256 = archiveSha256, downloadURL = downloadURL, pack = this)
-
-/**
- * The saved fleet and its background download, as the store and WorkManager report them. Tests
- * move [state] the way the worker would: queued, running, finished, failed or expired.
- */
-internal class FakeFleetStorage(var saved: FleetOfflineManifest? = null) : FleetStorage {
-	var excludedIDs: Set<String> = emptySet()
-	override suspend fun excludedCarIDs(ids: List<String>): Set<String> = excludedIDs.intersect(ids.toSet())
-	val state = MutableStateFlow<FleetBackgroundDownload?>(null)
-	val enqueued: MutableList<FleetPackManifest> = java.util.Collections.synchronizedList(mutableListOf())
-	@Volatile var resumes = 0
-	@Volatile var cancels = 0
-	@Volatile var acknowledged = 0
-	/** Thrown by the next enqueue, as the store does for too little space. */
-	@Volatile var enqueueFailure: Exception? = null
-	override val backgroundDownload: Flow<FleetBackgroundDownload?> = state
-	override suspend fun manifest(): FleetOfflineManifest? = saved
-	override suspend fun enqueueDownload(pack: FleetPackManifest, apiBase: String) {
-		enqueueFailure?.let { enqueueFailure = null; throw it }
-		enqueued += pack
-		// Like the store: the same active pack is a duplicate tap; anything else is a new request.
-		val current = state.value
-		if (current?.pack?.id != pack.id || !current.active) state.value = FleetBackgroundDownload(pack, apiBase, FleetBackgroundDownload.Phase.QUEUED, requestId = java.util.UUID.randomUUID().toString())
-	}
-	override suspend fun resumeDownload() { resumes += 1 }
-	override suspend fun cancelDownload() { cancels += 1; state.value = null }
-	override suspend fun acknowledgeOutcome() { acknowledged += 1; if (state.value?.active == false) state.value = null }
-	override suspend fun delete() { saved = null }
-	override suspend fun page(query: Map<String, String>): FleetPage = throw IOException("not recorded")
-	override suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail = throw IOException("not recorded")
-	/** The worker installed the pack and removed its record. */
-	fun finish() { val pack = state.value?.pack ?: return; saved = pack.saved(); state.value = null }
-	fun move(phase: FleetBackgroundDownload.Phase, message: String? = null) { state.value = state.value?.copy(phase = phase, message = message) }
 }
 
 /** Tags each request with the endpoint whose service made it, to prove which endpoint startup used. */
@@ -159,8 +93,11 @@ internal class FakeLocation(var permission: LocationPermission = LocationPermiss
 internal class CountingWidgets : WidgetHooks {
 	var changes = 0
 	val boards = mutableListOf<Board>()
+	var fleetInventory = emptySet<String>()
+		private set
 	override suspend fun settingsChanged() { changes += 1 }
 	override suspend fun boardSaved(board: Board) { boards += board }
+	override fun fleetInventoryChanged(endpoint: String, ids: Set<String>) { fleetInventory = ids }
 }
 
 /** Real device storage with an optional delay or failure, for restoration and acceptance races. */
@@ -233,8 +170,6 @@ internal class ModelHarness : AutoCloseable {
 		if (took > 2_000) println("waited ${took}ms for $message")
 	}
 
-	/** The fleet storage the next model uses; null as when download storage is unavailable. */
-	var fleet: FleetStorage? = null
 	/** Device-local one-time answers shared by every model this harness creates; null gives each model fresh ones. */
 	var flags: UiFlags? = null
 
@@ -245,7 +180,6 @@ internal class ModelHarness : AutoCloseable {
 				settingsStore = storage,
 				cache = { endpoint -> AndroidTransitCache(File(directory, "cache"), endpoint) { NOW } },
 				transit = { endpoint -> EndpointTransit(endpoint, transit, requestEndpoints) },
-				fleet = fleet,
 				location = location,
 				widgets = widgets,
 				clock = { NOW },

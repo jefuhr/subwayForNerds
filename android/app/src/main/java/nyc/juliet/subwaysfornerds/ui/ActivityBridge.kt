@@ -3,7 +3,6 @@ package nyc.juliet.subwaysfornerds.ui
 import android.Manifest
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +19,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,10 +78,6 @@ fun rememberSettingsActions(model: AppModel, account: AccountModel): SettingsAct
 	val background = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
 		model.launch { model.refreshLocationStatus() }
 	}
-	// Fleet download progress is a notification; a refusal only hides it, and the download continues.
-	val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-		model.fleet.notificationPermissionResult(granted)
-	}
 	val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(NERDS_MIME)) { uri ->
 		if (uri != null) model.launch {
 			val text = runCatching { model.exportSettings() }.getOrElse { model.settingsError = it.message; return@launch }
@@ -102,16 +96,6 @@ fun rememberSettingsActions(model: AppModel, account: AccountModel): SettingsAct
 
 	LaunchedEffect(model.permissionRequest) {
 		if (model.permissionRequest != null) foreground.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-	}
-	val notificationCheck = model.fleet.notificationCheck
-	LaunchedEffect(notificationCheck) {
-		val check = notificationCheck ?: return@LaunchedEffect
-		when {
-			NotificationManagerCompat.from(context).areNotificationsEnabled() -> model.fleet.notificationPermissionResult(true)
-			check.mayAsk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-				runCatching { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }.onFailure { model.fleet.notificationPermissionResult(false) }
-			else -> model.fleet.notificationPermissionResult(false)
-		}
 	}
 	LaunchedEffect(account.pendingSignInPage) {
 		account.pendingSignInPage?.let { page -> openLink(context, page); account.signInPageOpened() }

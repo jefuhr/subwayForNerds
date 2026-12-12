@@ -33,7 +33,7 @@ sealed interface Route {
 	data class StationBoard(val stationID: String, val returnTab: AppTab) : Route
 	data class StationInfo(val stationID: String) : Route
 	data object SavedTrips : Route
-	data class FleetDetail(val id: String, val kind: String, val preferSaved: Boolean = false) : Route
+	data class FleetDetail(val id: String, val kind: String) : Route
 	data class FleetSearch(val query: String) : Route
 
 	// Full-screen tasks that cover both panes, like iOS sheets.
@@ -49,7 +49,6 @@ sealed interface Route {
 	data class WidgetDisplay(val lockScreen: Boolean) : Route
 	data class WidgetFilters(val stationID: String) : Route
 	data object OfflineSettings : Route
-	data object FleetPackScope : Route
 	data object WidgetPreviews : Route
 	data object SystemStatus : Route
 	data object ImportPreview : Route

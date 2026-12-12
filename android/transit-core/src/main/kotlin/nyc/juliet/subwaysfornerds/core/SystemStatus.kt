@@ -13,10 +13,12 @@ data class AppStorageBreakdown(
 	val widgetCacheBytes: Long = 0,
 	/** The system-managed cache directory, which Android may clear. */
 	val httpCacheBytes: Long = 0,
+	/** Previous fleet downloads still awaiting removal. */
+	val retiredFleetBytes: Long = 0,
 	val deviceFreeBytes: Long? = null,
 	val deviceTotalBytes: Long? = null,
 ) {
-	val cacheBytes: Long get() = transitCacheBytes + widgetCacheBytes + httpCacheBytes
+	val cacheBytes: Long get() = transitCacheBytes + widgetCacheBytes + httpCacheBytes + retiredFleetBytes
 	val userDataBytes: Long get() = settingsBytes + cacheBytes
 	val totalAppBytes: Long get() = appApkBytes + userDataBytes
 

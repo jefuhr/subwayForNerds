@@ -54,9 +54,10 @@ fun SystemStatusScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
 			row {
 				val usage = model.offlineUsage
 				val offline = usage?.let { "${it.boardCount} boards · ${it.tripCount} trips · ${it.savedTripCount} saved" } ?: "Offline boards and trips"
+				val retiredFleet = if (storage.retiredFleetBytes > 0L) " · Retired fleet: ${ByteCounts.file(storage.retiredFleetBytes)}" else ""
 				StorageRow(
 					"Cache", ByteCounts.file(storage.cacheBytes), StorageKind.CACHE, "systemStatusCacheStorage",
-					caption = "$offline: ${ByteCounts.file(storage.transitCacheBytes)} · Widgets: ${ByteCounts.file(storage.widgetCacheBytes)} · Temporary: ${ByteCounts.file(storage.httpCacheBytes)}",
+					caption = "$offline: ${ByteCounts.file(storage.transitCacheBytes)} · Widgets: ${ByteCounts.file(storage.widgetCacheBytes)} · Temporary: ${ByteCounts.file(storage.httpCacheBytes)}$retiredFleet",
 				)
 			}
 			row {

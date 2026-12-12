@@ -33,6 +33,7 @@ import nyc.juliet.subwaysfornerds.core.TrackMapSnapshot
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.data.AndroidSessionStore
 import nyc.juliet.subwaysfornerds.data.AndroidSettingsStore
+import nyc.juliet.subwaysfornerds.data.legacyFleetBytes
 import nyc.juliet.subwaysfornerds.data.LocalSettingsSnapshot
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
 import nyc.juliet.subwaysfornerds.ui.data.SettingsStorage
@@ -191,6 +192,7 @@ class DeviceSystemStatus(context: Context) {
 			transitCacheBytes = DiskUsage.bytes(File(noBackup, "transit-v1")),
 			widgetCacheBytes = DiskUsage.bytes(File(noBackup, "widget-v1")),
 			httpCacheBytes = DiskUsage.bytes(context.cacheDir),
+			retiredFleetBytes = legacyFleetBytes(noBackup),
 			deviceFreeBytes = disk?.availableBytes,
 			deviceTotalBytes = disk?.totalBytes,
 		)

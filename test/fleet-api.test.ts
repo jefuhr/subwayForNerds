@@ -80,6 +80,8 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
     assert.equal(blocked.available, true);
     assert.equal(blocked.error, null);
     assert.equal(blocked.cleanup.state, 'completed');
+    assert.equal(blocked.cleanup.trimFinished, true);
+    assert.equal(blocked.cleanup.walTruncated, false);
     assert.ok(Date.parse(blocked.sampledAt) >= startedAt);
     assert.deepEqual(Object.keys(blocked.lastCheckpoint).sort(), ['busy', 'checkpointedFrames', 'logFrames', 'ranAt']);
     assert.equal(blocked.lastCheckpoint.busy, 1);
@@ -93,6 +95,8 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
     reader.exec('ROLLBACK');
     await service.fleet.call('cleanup', now);
     const clear = await health();
+    assert.equal(clear.cleanup.trimFinished, true);
+    assert.equal(clear.cleanup.walTruncated, true);
     assert.deepEqual(clear.lastCheckpoint, { busy: 0, logFrames: 0, checkpointedFrames: 0, ranAt: clear.lastCheckpoint.ranAt });
     assert.ok(Date.parse(clear.lastCheckpoint.ranAt) >= Date.parse(blocked.lastCheckpoint.ranAt));
     assert.equal(clear.walSizeBytes, 0);
@@ -100,6 +104,7 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
     await observe(now);
     const followingWrite = await health();
     assert.deepEqual(followingWrite.lastCheckpoint, clear.lastCheckpoint);
+    assert.equal(followingWrite.cleanup.walTruncated, true);
     assert.ok(followingWrite.walSizeBytes > 0);
     assert.equal(followingWrite.walSizeBytes, (await stat(file + '-wal')).size);
   } finally { reader?.close(); await app.close(); await rm(dir, { recursive: true, force: true }); }

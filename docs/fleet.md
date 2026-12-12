@@ -72,7 +72,9 @@ drops the oldest pending snapshot to keep the newest state. Feed and board
 processing continue without waiting for fleet writes. Empty refreshes clear
 current reporting in memory without entering the write queue.
 Batch sizing limits the amount of work per commit. Synchronous storage
-operations can still take longer than the target.
+operations can still take longer than the target. An initial purge of about
+7 million expired events requires at least about 7,000 delete commits. Each
+batch-size reduction increases the total number of commits.
 
 ## Storage, backup and recovery
 
@@ -130,8 +132,15 @@ file size, with zero for a missing WAL and null when unavailable. `sampledAt`
 dates the cached worker sample. The probe serves that sample immediately even
 if a database operation is in progress. `cleanup` gives its current or latest
 state, the reason for a deferral, batch progress as `deletedEvents`, and the
-oldest remaining expired Unix timestamp as `oldestExpiredAt`. A failed cleanup
-sets `cleanup.error` and a subsequent successful run clears it. A failed queued
+oldest remaining expired Unix timestamp as `oldestExpiredAt`. `trimFinished`
+indicates whether the latest check found zero events older than the run's
+cutoff. It is null until that check returns. `walTruncated` is true when the
+run's truncate checkpoint succeeds, false when the checkpoint returns without
+truncating, and null if the run has no checkpoint result. A `completed` cleanup can
+have `trimFinished: true` and `walTruncated: false` when a reader blocks
+truncation. `walSizeBytes` can rise again after a successful truncate as new
+writes arrive. A failed cleanup sets `cleanup.error` and a subsequent
+successful run clears it. A failed queued
 observation sets `observationError` until a subsequent observation succeeds.
 `droppedSnapshots` counts non-empty submitted batches discarded in this process.
 `droppedObservations` counts the individual train or consist observations

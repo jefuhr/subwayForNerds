@@ -194,9 +194,11 @@ export class FleetStore {
     let batchHeadroom = journalSizeLimit;
     let deletedEvents = 0;
     let oldestExpiredAt = null;
+    let trimFinished = null;
+    let walTruncated = null;
     let previousWal;
     const update = (state, reason = null, error = null) => {
-      this.cleanupStatus = { state, reason, error, deletedEvents, oldestExpiredAt };
+      this.cleanupStatus = { state, reason, error, deletedEvents, oldestExpiredAt, trimFinished, walTruncated };
       publish();
     };
     try {
@@ -206,6 +208,7 @@ export class FleetStore {
       const oldest = this.db.prepare('SELECT timestamp FROM events WHERE timestamp<? ORDER BY timestamp LIMIT 1');
       for (;;) {
         oldestExpiredAt = oldest.get(cutoff)?.timestamp ?? null;
+        trimFinished = oldestExpiredAt === null;
         if (stopping()) return update('deferred', 'shutdown');
         if (defer) return update('deferred', 'operator-disabled');
 
@@ -236,6 +239,7 @@ export class FleetStore {
           }
           const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get());
           this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
+          walTruncated = busy === 0 && log === 0 && checkpointed === 0;
           return update('completed');
         }
 

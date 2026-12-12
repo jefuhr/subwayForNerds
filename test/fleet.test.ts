@@ -251,6 +251,8 @@ test('checkpoint-only cleanup defers at the reserve and when the main file would
       assert.equal(store.health().cleanup!.state, 'deferred');
       assert.equal(store.health().cleanup!.reason, 'checkpoint-low-space');
       assert.equal(store.health().cleanup!.oldestExpiredAt, null);
+      assert.equal(store.health().cleanup!.trimFinished, true);
+      assert.equal(store.health().cleanup!.walTruncated, null);
       assert.equal(store.health().lastCheckpoint, null);
       assert.equal(statSync(file).size, mainBytes);
       assert.equal(store.health().walSizeBytes, walBytes);
@@ -266,6 +268,8 @@ test('checkpoint-only cleanup defers at the reserve and when the main file would
     store.freeDiskBytes = () => 4 * 1024 ** 3;
     await store.cleanup(now);
     assert.equal(store.health().cleanup!.state, 'completed');
+    assert.equal(store.health().cleanup!.trimFinished, true);
+    assert.equal(store.health().cleanup!.walTruncated, true);
     assert.equal(store.health().walSizeBytes, 0);
     assert.ok(statSync(file).size > mainBytes);
   } finally { store.close(); }

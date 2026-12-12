@@ -10,6 +10,8 @@ export interface FleetDatabaseHealth {
     error: string | null;
     deletedEvents: number;
     oldestExpiredAt: number | null;
+    trimFinished: boolean | null;
+    walTruncated: boolean | null;
   } | null;
 }
 export function readFleetCars(db: DatabaseSync, now: number, current?: Map<string, string>): FleetCar[];

@@ -23,13 +23,13 @@ for port in 8092 8093; do
 		exit 1
 	fi
 done
-FIXTURE_SLOW_PORT=8093 node_modules/.bin/tsx test/fixture-server.ts > artifacts/native-fixture-server.log 2>&1 &
+FIXTURE_LEGACY_FLEET=1 FIXTURE_SLOW_PORT=8093 node_modules/.bin/tsx test/fixture-server.ts > artifacts/native-fixture-server.log 2>&1 &
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
 ready=false
 for ((attempt=0; attempt<60; attempt++)); do
 	kill -0 "$fixture_pid" 2>/dev/null || { cat artifacts/native-fixture-server.log; exit 1; }
-	if curl -fsS --max-time 1 http://127.0.0.1:8092/subwaysForNerds/api/v1/fleet/offline/manifest >/dev/null; then ready=true; break; fi
+	if curl -fsS --max-time 1 'http://127.0.0.1:8092/subwaysForNerds/api/v1/fleet?q=4149' | node -e 'let text = ""; process.stdin.on("data", chunk => text += chunk); process.stdin.on("end", () => { try { if (!JSON.parse(text).rows.length) process.exitCode = 1; } catch { process.exitCode = 1; } });'; then ready=true; break; fi
 	sleep 1
 done
 [[ "$ready" == true ]] || { echo 'Fixture server did not start.' >&2; exit 1; }

@@ -45,7 +45,6 @@ export async function nativeFixtures(): Promise<Record<string, unknown>> {
       'context.json': await get('stations/602/context'),
       'fleet-page.json': await get('fleet?view=cars&page=1'),
       'fleet-detail.json': await get('fleet/cars/' + encodeURIComponent(fixture.selectedCarId)),
-      'offline-manifest.json': await get('fleet/offline/manifest'),
     };
     const edge = new TransitService();
     const trip = { trip_id: 'fixture|repeated /?=#', route_id: '4', start_date: '20260905', start_time: '25:00:00',

@@ -78,7 +78,7 @@ Imports validate the full structure and a 1 MiB limit before showing a replaceme
 preview. Unknown station IDs survive offline import and cross-platform round trips.
 Unknown theme IDs remain stored and display the default palette until supported.
 Future format versions are rejected. Files exclude credentials, precise location,
-recent-board bookkeeping, cached boards and trips, the active ride, downloaded
+recent-board bookkeeping, cached boards and trips, the active ride, any legacy downloaded
 fleet data, and development API addresses. Only offline preferences synchronize.
 Deploy server validation and the old-client downgrade guard before releasing the
 new native syncing client. Older clients that cannot read the new settings need

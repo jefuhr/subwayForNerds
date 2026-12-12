@@ -57,7 +57,10 @@ import XCTest
 		XCTAssertEqual(downloading.label, "Downloading fleet pack")
 		waitForValue(of: downloading, matching: #"^about \d{1,3} percent\. Step 1 of 5 · Downloading the fleet pack · .+ of .+$"#)
 		screenshot("Fleet pack download progress", app: app)
-		XCTAssertTrue(app.buttons["openSavedFleet"].waitForExistence(timeout: 60))
+		XCTAssertTrue(downloading.waitForNonExistence(timeout: 60), "The fleet download should finish")
+		let openSavedFleet = app.buttons["openSavedFleet"]
+		scrollTo(openSavedFleet, in: app)
+		XCTAssertTrue(openSavedFleet.exists && openSavedFleet.isHittable, "Browse saved fleet should be visible and hittable")
 	}
 
 	private func launch() -> XCUIApplication {

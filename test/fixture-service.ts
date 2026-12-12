@@ -6,8 +6,6 @@ import { TransitService } from '../server/service';
 import { FEED_ROUTES } from '../server/transit';
 import { decode } from '../server/decode';
 import { FleetService, fleetSnapshot } from '../server/fleet';
-import { FleetOfflineService } from '../server/fleet-offline';
-import { FleetPackService } from '../server/fleet-pack';
 import type { SlowZoneRow } from '../server/slow-zones';
 
 export const fixtureNow = Date.parse('2026-09-06T00:59:40Z') / 1000;
@@ -44,10 +42,6 @@ export async function createFixtureService() {
       consistCars: ['4149', '4148', '4147', '4146', '4145'].map(number => ({ number, type: 'R211A' })) }] }, fixtureNow);
     const snapshots = [...service.details.values()].flatMap(({ train }) => { const s = fleetSnapshot(train, fixtureNow); return s ? [s] : []; });
     await service.fleet.call('observe', snapshots, fixtureNow);
-    service.offline = new FleetOfflineService(fleetFile, join(directory, 'offline'));
-    await service.offline.rebuild(fixtureNow);
-    service.packs = new FleetPackService(fleetFile, join(directory, 'offline-v2'), { generatedAtForTests: fixtureNow });
-    await service.packs.start();
     service.slowZones.accept(fixtureSlowZoneRows, { fetchedAt: fixtureNow, timestamp: fixtureNow - 3600 });
     service.refreshBoards(fixtureNow);
     return { service, directory, selectedTripKey: selected.key, selectedCarId: 'nyct:R211A:4149', close };

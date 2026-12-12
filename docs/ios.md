@@ -62,12 +62,11 @@ See [portable settings and account setup](accounts.md).
 | Fleet filters, grouping, provenance, car/consist history | Supported | Native screens |
 | Ten themes | Existing typography and CSS | Equivalent palettes with system typography |
 | Saved station boards | Browser storage and service worker | Local files; bundled application shell |
-| Download full fleet and retained movement history | Online fleet browsing | Optional download with local search and history |
 
 Times are always displayed in America/New_York. A successful HTTP response does
 not renew source timestamps. Saved predictions use the configurable offline estimate
 window, then last-known clock times. Cached car assignments are never presented as
-current. Offline fleet reports are always historical.
+current. Previously downloaded fleet reports are always historical.
 Location permission denial leaves manual station search available.
 
 The compact board keeps station actions and other favorite stations in one row and leaves
@@ -161,7 +160,8 @@ Automatic signing provisions both targets. Defaults are
 `nyc.juliet.subwaysfornerds.widgets` and `group.nyc.juliet.subwaysfornerds`;
 override `SFN_WIDGET_BUNDLE_IDENTIFIER` and `SFN_APP_GROUP_IDENTIFIER` in the
 ignored local configuration if needed. Both targets must use the same team and
-group. Existing app preferences and fleet downloads retain their original storage.
+group. Existing app preferences retain their original storage. Legacy fleet downloads remain
+in their original storage until the separate app migration.
 
 **Settings > Widgets > Home Screen display** controls compact rows, a
 per-direction train limit, and minutes/seconds, minutes, or arrival clock times.
@@ -283,36 +283,18 @@ the new syncing client. Existing legacy production board files are imported with
 their originals. The known old and new production API addresses share one cache
 identity; custom development endpoints remain separate.
 
-## Offline fleet
+## Retired fleet downloads
 
-Settings > Offline fleet shows compressed download size, saved size, and publication time before downloading.
-Downloads and updates are explicit; keep the app open while downloading and saving.
-A canceled, corrupt, unsupported, or failed update
-preserves the previous snapshot. Saved data lives in Application Support, excluded
-from device backup, until replaced or deleted.
+The server no longer prepares or serves fleet packs or snapshots. Older native
+builds may still show download controls, but new requests fail and existing saved
+fleet copies may remain usable offline until the app is updated or the user
+deletes them. Automatic boards, trips and saved rides are separate and continue
+to work. See [fleet operations](fleet.md#retired-native-fleet-downloads).
 
-The snapshot contains every imported car identity, source assertions, last reports,
-consist membership, and all retained movement events for the published 30-day window.
-Historical records keep their original timestamps. A downloaded window does not silently
-advance with the device clock. Local history pagination can read beyond the online
-detail endpoint's 200-event limit.
-
-The server streams gzip archives. The app checks transfer size and SHA-256, then
-expands in bounded chunks with an exact output limit. Downloads need free space for
-the archive plus the expanded database and a 256 MiB reserve; an existing snapshot
-stays available throughout an update. Interrupted installation files are removed on
-the next launch. The app's privacy manifest declares disk-space checking with Apple's
-[E174.1 reason](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype).
-Disk-space information stays on the device.
-
-SQLite is opened read-only. Expanded files are checked against manifest size, SHA-256,
-schema version, metadata, table counts, and SQLite integrity before activation.
-The activation pointer is replaced atomically after validation. Live data remains
-preferred unless saved browsing is explicitly selected or a live request fails.
-
-The server release must contain the new offline endpoints before production downloads
-work. Older servers continue to provide live boards and fleet browsing; the app displays
-an unavailable download message until the server is updated. See [fleet operations](fleet.md).
+The native product and its download-specific tests have not yet been migrated.
+The local iOS UI runner and optional HTTP import checks opt into static synthetic
+legacy pack/snapshot fixtures solely to keep existing download tests runnable.
+The production contract is exercised separately in the server retirement tests.
 
 ## Verification
 
@@ -336,12 +318,35 @@ Regenerate normalized contract fixtures with `npm run fixtures:native`; the fixt
 tests check that the backend and Swift package copies agree. Inputs are recorded
 protobuf bytes and synthetic car/context/edge records, without live upstream requests.
 
-For an actual HTTP download/import check, start `node --import tsx test/fixture-server.ts`
-in a separate terminal, then run
-`SFN_FIXTURE_API=http://127.0.0.1:8092/subwaysForNerds/api/v1/ npm run test:native`.
-Stop the fixture server afterward. Restricted environments can instead point
-`SFN_FIXTURE_SNAPSHOT_DIRECTORY` at a backend-generated directory containing
-`manifest.json` and its `.sqlite.gz` file to check the same import/query/reopen path.
+Until the legacy native fleet tests are removed, an actual HTTP download/import
+check requires the explicitly opted-in, loopback-only static fleet fixture.
+After arranging a test-machine slot, start it in a separate terminal:
+
+```sh
+APP_BASE=/subwaysForNerds/ FIXTURE_LEGACY_FLEET=1 FIXTURE_SLOW_PORT=8093 node --import tsx test/fixture-server.ts
+```
+
+Once the fixture is listening, run the native tests against the normal and throttled ports:
+
+```sh
+SFN_FIXTURE_API=http://127.0.0.1:8092/subwaysForNerds/api/v1/ \
+SFN_FIXTURE_SLOW_API=http://127.0.0.1:8093/subwaysForNerds/api/v1/ \
+npm run test:native
+```
+
+Stop the fixture server afterward. This opt-in mode provides the static V2
+seven-day R211A pack and V1 gzip SQLite snapshot required by the legacy HTTP
+import tests. Neither the default fixture server nor production serves them.
+In environments without local HTTP binding, the checked-in synthetic snapshot
+can be installed directly:
+
+```sh
+SFN_FIXTURE_SNAPSHOT_DIRECTORY="$PWD/test/fixtures/legacy-fleet/snapshot" npm run test:native
+```
+
+The snapshot directory contains its matching `manifest.json` and
+hash-named `.sqlite.gz` file; these exercise import, query and reopen without
+any runtime export worker.
 
 On launch and after returning from the background, the app opens the closest favorite
 using device location. A saved catalog works without waiting for a network refresh.
@@ -409,7 +414,7 @@ overrides afterward using the commands above.
 
 Physical-device acceptance still requires a paired phone: location allowance and
 denial, keyboard/search, background/resume, themes and filters after relaunch,
-fleet download, airplane-mode relaunch, and deletion/re-download. Keep device
+live fleet, automatic boards and trips, airplane-mode relaunch, and saved rides. Keep device
 results separate from simulator and package results in `docs/validation.md`.
 
 ### Repeatable widget QA

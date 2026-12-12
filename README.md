@@ -5,7 +5,7 @@ departures, stop-relative train positions, reported tracks, stopping patterns,
 operations IDs, physical car numbers when reported, future-stop connections, and a persistent fleet browser.
 The React website, SwiftUI iPhone and iPad app, and native Kotlin/Compose Android
 app share the same transit API. Native clients support iOS 26+ and Android 12+
-and add optional offline fleet downloads, saved rides, and widgets.
+and add automatic board and trip saving, saved rides, and widgets. Fleet downloads are retired on the server; older app builds may still show the controls.
 
 ## Run locally
 
@@ -254,7 +254,7 @@ selected station refreshes every 10 seconds. Fetching pauses while hidden or
 offline. Nonfavorite snapshots are evicted first when storage fills.
 
 The native SwiftUI client uses the same HTTP contracts, with on-device location,
-preferences, cached boards, and an optional downloaded fleet snapshot. It uses Apple frameworks and the pinned Google Sign-In SDK for optional accounts. See [the native feature and validation matrix](docs/ios.md).
+preferences, cached boards and trips, and saved rides. It uses Apple frameworks and the pinned Google Sign-In SDK for optional accounts. See [the native feature and validation matrix](docs/ios.md).
 
 ### PATH
 

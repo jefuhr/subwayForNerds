@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "format": "fleet-jsonl-v2",
+  "compression": "gzip",
+  "generatedAt": 1788656380,
+  "historyStart": 1786064380,
+  "historyEnd": 1788656380,
+  "observedAt": 1788656380,
+  "selection": {
+    "equipment": [],
+    "yards": [],
+    "historyDays": 30
+  },
+  "counts": {
+    "cars": 8442,
+    "consists": 1,
+    "events": 1,
+    "assertions": 9814,
+    "eventCars": 5,
+    "matchedCars": 8442,
+    "linkedCars": 0
+  },
+  "archiveByteLength": 540523,
+  "archiveSha256": "f3c5dbc3f7c08b0651ad21e2b04db698e2d723d782eb13a7f1e9ffbacbfe011c",
+  "uncompressedByteLength": 8156902,
+  "estimatedSavedByteLength": 24586559,
+  "id": "f3c5dbc3f7c08b0651ad21e2b04db698e2d723d782eb13a7f1e9ffbacbfe011c",
+  "downloadURL": "/subwaysForNerds/api/v1/fleet/offline/v2/artifacts/f3c5dbc3f7c08b0651ad21e2b04db698e2d723d782eb13a7f1e9ffbacbfe011c.jsonl.gz"
+}

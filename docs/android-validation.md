@@ -1,5 +1,7 @@
 # Android Validation
 
+**Fleet retirement (December 2026):** The download-related results below describe earlier revisions. Server-side fleet download generation and serving are retired; native migration and its validation are tracked separately. The historical evidence is retained.
+
 Updated October 14, 2026. The native Android app and widgets are implemented and staged for review. The authorized GPT-6 Astra `max` correction pass closed all five prior P2 findings. Coordinator builds, lint, fresh app unit tests and selected native workflows pass on the final combined source. Android 12–14 account-encryption policy and physical manual acceptance remain pending; this is not full product acceptance.
 
 Base revision: `6c18ea679daba21b6e0d77dfc2c823875454c376`. No commit, push, PR or deployment was performed. The owner explicitly approved the pinned `androidx.sqlite:sqlite-bundled:2.6.2` dependency and the Astra model substitution. The substitution does not approve any security-policy change.

@@ -11,6 +11,10 @@ if (process.env.FIXTURE_NJT === '1') {
 // Analytics writes beside the temporary fleet database, never into ./state.
 process.env.STATE_DIR = fixture.directory;
 const app = await createServer(fixture.service, { exemptLoopbackRateLimits: true });
+if (process.env.FIXTURE_LEGACY_FLEET === '1') {
+  const { installLegacyFleetFixtures } = await import('./legacy-fleet-fixtures');
+  await installLegacyFleetFixtures(app);
+}
 if (process.env.FIXTURE_TRACK_MAP === '1') {
   const { installTrackMapFixtureControls } = await import('./track-map-fixture');
   installTrackMapFixtureControls(app);

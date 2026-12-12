@@ -3,6 +3,14 @@ import type { FleetCar, FleetDetail, FleetPage, FleetSnapshot } from '../shared/
 export interface FleetDatabaseHealth {
   walSizeBytes: number | null;
   lastCheckpoint: { busy: number; logFrames: number; checkpointedFrames: number; ranAt: string } | null;
+  sampledAt: string;
+  cleanup: {
+    state: 'running' | 'completed' | 'deferred' | 'failed';
+    reason: 'shutdown' | 'operator-disabled' | 'low-space' | 'checkpoint-backlog' | 'wal-pinned' | null;
+    error: string | null;
+    deletedEvents: number;
+    oldestExpiredAt: number | null;
+  } | null;
 }
 export function readFleetCars(db: DatabaseSync, now: number, current?: Map<string, string>): FleetCar[];
 export class FleetStore {
@@ -15,6 +23,7 @@ export class FleetStore {
   detail(id: string, now: number): FleetDetail | undefined;
   all(now: number): FleetCar[];
   cleanup(now: number): Promise<void>;
+  freeDiskBytes(): number;
   health(): FleetDatabaseHealth;
   backup(destination: string): void;
   close(): void;

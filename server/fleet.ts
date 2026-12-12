@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import type { FleetDetail, FleetPage, FleetSnapshot } from '../shared/fleet';
 import type { Train } from '../shared/types';
+import type { FleetDatabaseHealth } from './fleet-store.mjs';
 import { currentConsist } from '../shared/consist';
 import { locationFor } from './transit';
 
@@ -22,22 +23,36 @@ export class FleetService {
   ready: Promise<unknown>;
   error = '';
   initialized = false;
+  observationError: string | null = null;
+  databaseHealth: FleetDatabaseHealth | null = null;
   private serial = 0;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (reason: Error) => void }>();
-  private queued?: { snapshots: FleetSnapshot[]; now: number };
+  private queued: { snapshots: FleetSnapshot[]; now: number }[] = [];
   private writing = false;
   private writeDone: Promise<void> = Promise.resolve();
   private closing = false;
+  private readonly stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   constructor(file: string) {
-    this.worker = new Worker(new URL('./fleet-worker.mjs', import.meta.url), { workerData: { file } });
+    this.worker = new Worker(new URL('./fleet-worker.mjs', import.meta.url), { workerData: {
+      file, stopBuffer: this.stop.buffer, deferCleanup: process.env.SFN_FLEET_DEFER_CLEANUP === '1',
+    } });
     this.ready = new Promise((resolve, reject) => this.pending.set(0, { resolve, reject }));
-    this.worker.on('message', ({ id, value, error }) => {
+    this.worker.on('message', ({ id, value, error, health }) => {
+      if (health) this.databaseHealth = health;
       const pending = this.pending.get(id); if (!pending) return;
       this.pending.delete(id);
-      if (error) { this.error = error; pending.reject(new Error(error)); }
+      if (error) {
+        if (id === 0) this.error = error;
+        pending.reject(new Error(error));
+      }
       else pending.resolve(value);
     });
-    const fail = (error: Error) => { this.error = error.message; for (const p of this.pending.values()) p.reject(error); this.pending.clear(); };
+    const fail = (error: Error) => {
+      this.error = error.message;
+      this.databaseHealth = null;
+      for (const p of this.pending.values()) p.reject(error);
+      this.pending.clear();
+    };
     this.worker.on('error', fail);
     this.worker.on('exit', () => fail(new Error('Fleet database worker is unavailable')));
     // Initialization may finish before the background startup task awaits it.
@@ -53,14 +68,23 @@ export class FleetService {
   detail(id: string, now: number) { return this.call<FleetDetail | undefined>('detail', id, now); }
   observe(snapshots: FleetSnapshot[], now: number) {
     if (this.closing) return;
-    this.queued = { snapshots, now };
+    this.queued.push({ snapshots, now });
     if (this.writing) return;
     this.writing = true;
     this.writeDone = (async () => {
-      try { while (this.queued) { const batch = this.queued; this.queued = undefined; await this.call('observe', batch.snapshots, batch.now); } }
-      catch (e) { this.error = String(e); }
-      finally { this.writing = false; }
+      for (let batch = this.queued.shift(); batch; batch = this.queued.shift()) {
+        try {
+          await this.call('observe', batch.snapshots, batch.now);
+          this.observationError = null;
+        } catch (error) { this.observationError = String(error); }
+      }
+      this.writing = false;
     })();
   }
-  async close() { this.closing = true; try { await this.writeDone; await this.call('close'); } finally { await this.worker.terminate(); } }
+  async close() {
+    this.closing = true;
+    Atomics.store(this.stop, 0, 1);
+    try { await this.writeDone; await this.call('close'); }
+    finally { await this.worker.terminate(); }
+  }
 }

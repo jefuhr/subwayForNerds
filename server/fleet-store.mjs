@@ -1,15 +1,21 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
-import { setImmediate } from 'node:timers/promises';
+import { statfsSync, statSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
 const family = type => /^R160[AB]?$/.test(type || '') ? 'R160' : type;
 const source = 'https://data.ny.gov/d/kir5-i9xt';
 const carNumberOrder = new Intl.Collator(undefined, { numeric: true });
 const eventRetentionSeconds = 7 * 86400;
-const cleanupBatchSize = 5000;
+const cleanupBatchLimit = 1000;
+const cleanupBatchTargetMs = 250;
 const busyTimeoutMs = 3000;
+const journalSizeLimit = 64 * 1024 ** 2;
+// Carry forward the reserve used by the retired fleet exporter.
+const stateDiskReserve = 2 * 1024 ** 3;
+const ingestHeadroom = 256 * 1024 ** 2;
+const checkpointWorkLimit = 16 * 1024 ** 2;
 export class FleetStore {
   constructor(file) {
     this.current = new Map();
@@ -19,7 +25,7 @@ export class FleetStore {
       if (version !== 1) { this.db.close(); throw new Error('Unsupported fleet schema; restore a compatible backup'); }
     }
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${busyTimeoutMs};
-      PRAGMA journal_size_limit=67108864;
+      PRAGMA journal_size_limit=${journalSizeLimit};
       CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS cars(id TEXT PRIMARY KEY, data TEXT NOT NULL, last TEXT, signature TEXT);
       CREATE TABLE IF NOT EXISTS assertions(id TEXT PRIMARY KEY, car_id TEXT NOT NULL, data TEXT NOT NULL);
@@ -32,8 +38,13 @@ export class FleetStore {
       INSERT OR IGNORE INTO migrations VALUES(1);`);
     if (this.db.prepare('SELECT MAX(version) AS v FROM migrations').get().v !== 1) throw new Error('Unsupported fleet schema; restore a compatible backup');
     const { file: dbFile } = this.db.prepare("SELECT file FROM pragma_database_list WHERE name='main'").get();
-    this.walFile = dbFile ? dbFile + '-wal' : null;
+    this.dbFile = dbFile || null;
+    const { version } = this.db.prepare('SELECT sqlite_version() AS version').get();
+    const [major, minor] = version.split('.').map(Number);
+    this.supportsCheckpointNoop = major > 3 || (major === 3 && minor >= 51);
+    this.walFrameBytes = this.db.prepare('PRAGMA page_size').get().page_size + 24;
     this.lastCheckpoint = null;
+    this.cleanupStatus = null;
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -171,30 +182,95 @@ export class FleetStore {
     const history = this.db.prepare(`SELECT DISTINCT e.id,e.data,e.timestamp FROM events e JOIN event_cars ec ON ec.event_id=e.id WHERE ec.car_id IN (${params}) AND e.timestamp>=? ${members.length ? "AND json_extract(e.data, '$.consistId')=?" : ''} ORDER BY e.timestamp DESC LIMIT 200`).all(...ids, now - eventRetentionSeconds, ...(members.length ? [id] : [])).map(r => JSON.parse(r.data));
     return { cars, history, generatedAt: now };
   }
-  async cleanup(now) {
-    const remove = this.db.prepare(`DELETE FROM events WHERE rowid IN (
-      SELECT rowid FROM events WHERE timestamp<? ORDER BY timestamp LIMIT ?
-    )`);
+  async cleanup(now, { defer = false, stopping = () => false, publish = () => {} } = {}) {
     const cutoff = now - eventRetentionSeconds;
-    // Each statement commits its cascades before the worker handles other requests.
-    while (remove.run(cutoff, cleanupBatchSize).changes === cleanupBatchSize) await setImmediate();
-
-    // Record contention immediately so a pinned WAL reader does not stall the fleet worker.
-    this.db.exec('PRAGMA busy_timeout=0');
+    let batchSize = cleanupBatchLimit;
+    let batchHeadroom = journalSizeLimit;
+    let deletedEvents = 0;
+    let oldestExpiredAt = null;
+    let previousWal;
+    const update = (state, reason = null, error = null) => {
+      this.cleanupStatus = { state, reason, error, deletedEvents, oldestExpiredAt };
+      publish();
+    };
     try {
-      const { busy, log, checkpointed } = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
-      this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
-    } finally {
-      this.db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
+      const remove = this.db.prepare(`DELETE FROM events WHERE rowid IN (
+        SELECT rowid FROM events WHERE timestamp<? ORDER BY timestamp LIMIT ?
+      )`);
+      const oldest = this.db.prepare('SELECT timestamp FROM events WHERE timestamp<? ORDER BY timestamp LIMIT 1');
+      for (;;) {
+        oldestExpiredAt = oldest.get(cutoff)?.timestamp ?? null;
+        if (stopping()) return update('deferred', 'shutdown');
+        if (defer) return update('deferred', 'operator-disabled');
+
+        const freeBytes = this.freeDiskBytes();
+        if (oldestExpiredAt !== null && freeBytes <= stateDiskReserve + ingestHeadroom + batchHeadroom) {
+          return update('deferred', 'low-space');
+        }
+        const wal = this.checkpointProgress();
+        if (!wal) return update('deferred', 'checkpoint-backlog');
+        if (previousWal && wal.log > previousWal.log) {
+          if (oldestExpiredAt !== null && wal.log > wal.checkpointed && wal.checkpointed <= previousWal.checkpointed) {
+            return update('deferred', 'wal-pinned');
+          }
+          batchHeadroom = Math.max(batchHeadroom, 2 * (wal.log - previousWal.log) * this.walFrameBytes);
+          if (oldestExpiredAt !== null && freeBytes <= stateDiskReserve + ingestHeadroom + batchHeadroom) {
+            return update('deferred', 'low-space');
+          }
+        }
+        if (stopping()) return update('deferred', 'shutdown');
+        if (oldestExpiredAt === null) {
+          const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get());
+          this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
+          return update('completed');
+        }
+
+        previousWal = wal;
+        update('running');
+        const started = performance.now();
+        deletedEvents += this.withoutBusyWait(() => remove.run(cutoff, batchSize).changes);
+        if (performance.now() - started > cleanupBatchTargetMs) batchSize = Math.max(1, Math.floor(batchSize / 2));
+        // The delete and its cascades have committed. Give the worker a poll turn for pending messages.
+        await setTimeout(1);
+      }
+    } catch (error) {
+      update('failed', null, String(error));
+      throw error;
     }
   }
-  health() {
-    let walSizeBytes = 0;
-    if (this.walFile) {
-      try { walSizeBytes = statSync(this.walFile, { throwIfNoEntry: false })?.size ?? 0; }
-      catch { walSizeBytes = null; }
+  withoutBusyWait(fn) {
+    this.db.exec('PRAGMA busy_timeout=0');
+    try { return fn(); }
+    finally { this.db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`); }
+  }
+  freeDiskBytes() {
+    if (!this.dbFile) return Infinity;
+    try {
+      const { bavail, bsize } = statfsSync(this.dbFile);
+      return bavail * bsize;
+    } catch { throw new Error('Could not measure free space for fleet cleanup'); }
+  }
+  checkpointProgress() {
+    // Older SQLite builds do not support a read-only checkpoint sample.
+    if (this.supportsCheckpointNoop) {
+      const result = this.db.prepare('PRAGMA wal_checkpoint(NOOP)').get();
+      if (result.busy || (result.log - result.checkpointed) * this.walFrameBytes > checkpointWorkLimit) return null;
+      if (result.log === result.checkpointed) return result;
+    } else {
+      const bytes = this.walSizeBytes();
+      if (bytes === null || bytes > checkpointWorkLimit) return null;
     }
-    return { walSizeBytes, lastCheckpoint: this.lastCheckpoint };
+    const result = this.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
+    return result.busy ? null : result;
+  }
+  walSizeBytes() {
+    if (!this.dbFile) return 0;
+    try { return statSync(this.dbFile + '-wal', { throwIfNoEntry: false })?.size ?? 0; }
+    catch { return null; }
+  }
+  health() {
+    return { walSizeBytes: this.walSizeBytes(), lastCheckpoint: this.lastCheckpoint,
+      cleanup: this.cleanupStatus, sampledAt: new Date().toISOString() };
   }
   backup(destination) { this.db.prepare('VACUUM INTO ?').run(destination); }
   close() { this.db.close(); }

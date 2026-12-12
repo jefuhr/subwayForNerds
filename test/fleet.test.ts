@@ -92,7 +92,7 @@ test('backup and restart preserve last seen; detail and cleanup include the seve
     assert.equal(db.detail('nyct:R160:1', cleanupTime + 2)!.cars[0].last!.timestamp, now);
   } finally { db?.close(); await rm(dir, { recursive: true, force: true }); }
 });
-test('cleanup commits bounded cascading deletes, yields to writes, and resumes after interruption', async () => {
+test('cleanup commits cascading deletes and resumes after interruption', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-cleanup-'));
   const file = join(dir, 'fleet.sqlite');
   const cutoff = now - 7 * 86400;
@@ -102,14 +102,14 @@ test('cleanup commits bounded cascading deletes, yields to writes, and resumes a
       INSERT INTO events SELECT 'old-' || n, ? + n - 22001, '{}' FROM ids`).run(now - 31 * 86400);
     store.db.exec(`INSERT INTO event_cars SELECT id, 'nyct:R160:1' FROM events;
       INSERT INTO event_cars SELECT id, 'nyct:R160:2' FROM events;
-      CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON events WHEN old.id='old-5001'
+      CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON events WHEN old.id='old-1001'
       BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END;`);
 
     const cleanup = async () => store.cleanup(now);
     const interrupted = assert.rejects(cleanup(), /simulated interruption/);
     const writer = new DatabaseSync(file);
     try {
-      assert.equal(writer.prepare('SELECT count(*) AS n FROM events').get()!.n, 17000);
+      assert.equal(writer.prepare('SELECT count(*) AS n FROM events').get()!.n, 21000);
       writer.prepare('INSERT INTO events VALUES (?, ?, ?)').run('recent', cutoff + 1, '{}');
       writer.prepare('INSERT INTO event_cars VALUES (?, ?)').run('recent', 'nyct:R160:1');
     } finally { writer.close(); await interrupted; }
@@ -117,7 +117,7 @@ test('cleanup commits bounded cascading deletes, yields to writes, and resumes a
     store.close();
     store = new FleetStore(file);
     assert.equal(store.db.prepare('PRAGMA journal_size_limit').get()!.journal_size_limit, 67108864);
-    assert.equal(store.db.prepare('SELECT count(*) AS n FROM event_cars').get()!.n, 34001);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM event_cars').get()!.n, 42001);
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
     store.db.exec('DROP TRIGGER interrupt_cleanup');
     await store.cleanup(now);
@@ -125,6 +125,64 @@ test('cleanup commits bounded cascading deletes, yields to writes, and resumes a
     assert.deepEqual(store.db.prepare('SELECT event_id FROM event_cars').all().map(link => link.event_id), ['recent']);
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
+test('cleanup rechecks space and stops growing a pinned WAL before the reserve, then resumes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-guard-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const reason of ['low-space', 'wal-pinned']) {
+    const file = join(dir, reason + '.sqlite');
+    const store = new FleetStore(file);
+    let reader: DatabaseSync | undefined;
+    try {
+      const cutoff = now - 7 * 86400;
+      store.db.prepare(`WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<3200)
+        INSERT INTO events SELECT 'old-' || n, ? + n - 3201, '{}' FROM ids`).run(cutoff);
+      store.db.prepare('INSERT INTO events VALUES (?, ?, ?)').run('boundary', cutoff, '{}');
+      store.db.exec("INSERT INTO event_cars SELECT id, 'nyct:R160:1' FROM events; PRAGMA wal_checkpoint(TRUNCATE)");
+      let samples = 0;
+      store.freeDiskBytes = () => ++samples > 1 && reason === 'low-space' ? 2 * 1024 ** 3 + 32 * 1024 ** 2 : 4 * 1024 ** 3;
+      if (reason === 'wal-pinned') {
+        reader = new DatabaseSync(file, { readOnly: true });
+        reader.exec('BEGIN');
+        assert.equal(reader.prepare('SELECT count(*) AS n FROM events').get()!.n, 3201);
+      }
+      await store.cleanup(now);
+      const deferred = store.health().cleanup!;
+      assert.equal(deferred.state, 'deferred');
+      assert.equal(deferred.reason, reason);
+      assert.equal(deferred.deletedEvents, 1000);
+      assert.equal(deferred.oldestExpiredAt, cutoff - 2200);
+      assert.equal(store.db.prepare('SELECT count(*) AS n FROM event_cars').get()!.n, 2201);
+      if (reader) {
+        assert.ok(store.health().walSizeBytes! > 0);
+        reader.exec('ROLLBACK');
+      }
+      store.freeDiskBytes = () => 4 * 1024 ** 3;
+      await store.cleanup(now);
+      assert.equal(store.health().cleanup!.state, 'completed');
+      assert.equal(store.health().cleanup!.oldestExpiredAt, null);
+      assert.deepEqual(store.db.prepare('SELECT event_id FROM event_cars').all().map(row => row.event_id), ['boundary']);
+      assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally { reader?.close(); store.close(); }
+  }
+});
+test('cleanup halves the next batch after a slow commit', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-slow-batch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new FleetStore(join(dir, 'fleet.sqlite'));
+  try {
+    store.db.prepare(`WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<2500)
+      INSERT INTO events SELECT 'old-' || n, ? + n - 2501, '{}' FROM ids`).run(now - 7 * 86400);
+    const pause = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    store.db.function('slow_batch', () => { Atomics.wait(pause, 0, 0, 275); return null; });
+    store.db.exec(`CREATE TRIGGER slow_first_batch BEFORE DELETE ON events WHEN old.id='old-1'
+      BEGIN SELECT slow_batch(); END;
+      CREATE TRIGGER interrupt_third_batch BEFORE DELETE ON events WHEN old.id='old-1501'
+      BEGIN SELECT RAISE(ABORT, 'batch size probe'); END;`);
+    await assert.rejects(store.cleanup(now), /batch size probe/);
+    assert.equal(store.health().cleanup!.deletedEvents, 1500);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM events').get()!.n, 1000);
+  } finally { store.close(); }
 });
 test('next stop skips the current platform, skipped and passed predictions', () => {
   const train: Train = { key: 't', tripId: 't', route: 'E', feed: 'gtfs-ace', destination: 'End', direction: 'NORTH', timestamp: now, alerts: [],

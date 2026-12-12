@@ -61,8 +61,11 @@ are retained indefinitely. Detail responses show up to 200 matching events from
 the previous seven days, including events at the cutoff.
 Historical formations remain queryable after their members change assignments.
 At startup and daily, cleanup deletes older events and their car links in
-independent batches of up to 5,000 events. Fleet requests can run between
-batches. A restart resumes cleanup against the remaining expired events.
+independent batches of up to 1,000 events. If a batch takes more than 250 ms,
+the next batch uses half as many events, down to one event. The worker yields
+between commits and processes queued observations in order. Batch sizing
+limits the amount of work per commit. Synchronous storage operations can still
+take longer than the target.
 
 ## Storage, backup and recovery
 
@@ -85,21 +88,42 @@ and use the backup command with the snapshot as input and a fresh database path
 in a new state directory. Point `STATE_DIR` there and restart. Do not overwrite or
 delete the original database/WAL files. Existing JSON feed caches are optional.
 
+Before each delete, cleanup checks free space on the state filesystem. It
+preserves the 2 GiB state reserve plus 256 MiB for ingest and at least 64 MiB
+for the next batch. The batch allowance grows when measured WAL growth warrants
+it. Cleanup defers when free space falls to that threshold, a growing WAL stops
+making checkpoint progress, or checkpoint work is already backed up. The next
+scheduled cleanup rechecks those conditions and can resume from the oldest
+remaining expired event.
+
+Set `SFN_FLEET_DEFER_CLEANUP=1` before starting the service to defer both the
+startup cleanup and scheduled runs for that process. Fleet ingest and the fleet
+API continue running. Graceful shutdown stops the purge at a commit boundary
+and drains queued observations. Remove the flag and restart when the purge can
+resume. Confirm a pre-trim backup before deploying or re-enabling cleanup.
+
 The fleet connection configures a 64 MiB journal size limit for WAL reuse and
-attempts a `TRUNCATE` checkpoint after cleanup. An active read transaction can
-still prevent truncation and let the WAL grow past the limit. Deleted events
-free pages inside `fleet.sqlite` for reuse. A separate compaction is required to
-reduce the main database file size.
+attempts a `TRUNCATE` checkpoint after cleanup. SQLite 3.51 or later can sample
+active WAL frames without backfill. Cleanup defers when more than 16 MiB of
+frames need backfill. On older SQLite builds it defers checkpoint work when
+the WAL file exceeds 16 MiB. An active reader can still keep ingest from
+reusing the WAL. Deleted events free pages inside `fleet.sqlite` for reuse.
+A separate compaction is required to reduce the main database file size.
 
 `/api/v1/fleet/health` reports database initialization/errors independently of
 train-feed health. `lastCheckpoint` gives the latest cleanup checkpoint result
 in this process, with `busy` (1 when blocked), `logFrames`, `checkpointedFrames`,
 and an ISO 8601 `ranAt` timestamp. It is null when the worker is unavailable or
-has yet to record a checkpoint result. `walSizeBytes` is the WAL file size
-at request time, with zero for a missing WAL and null when unavailable.
-API failures are isolated to fleet requests. Work queued for the database is
-drained on graceful shutdown. Migration and backup tests use temporary databases,
-never the production state directory.
+has yet to record a checkpoint result. `walSizeBytes` is the last sampled WAL
+file size, with zero for a missing WAL and null when unavailable. `sampledAt`
+dates the cached worker sample. The probe serves that sample immediately even
+if a database operation is in progress. `cleanup` gives its current or latest
+state, the reason for a deferral, batch progress as `deletedEvents`, and the
+oldest remaining expired Unix timestamp as `oldestExpiredAt`. A failed cleanup
+sets `cleanup.error` and a subsequent successful run clears it. A failed queued
+observation sets `observationError` until a subsequent observation succeeds.
+API failures are isolated to fleet requests. Migration and backup tests use
+temporary databases, never the production state directory.
 
 ## Interfaces
 

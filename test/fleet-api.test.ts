@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { FleetService } from '../server/fleet';
 import { FleetStore } from '../server/fleet-store.mjs';
 import { TransitService } from '../server/service';
@@ -57,6 +58,7 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
   try {
     assert.deepEqual(await health(), {
       available: false, error: null, lastCheckpoint: null, walSizeBytes: null,
+      sampledAt: null, cleanup: null, observationError: null,
       offline: { available: false, generatedAt: null, error: null }, offlineV2: { available: false, error: null },
     });
     service.fleet = new FleetService(file);
@@ -76,6 +78,8 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
     const blocked = await health();
     assert.equal(blocked.available, true);
     assert.equal(blocked.error, null);
+    assert.equal(blocked.cleanup.state, 'completed');
+    assert.ok(Date.parse(blocked.sampledAt) >= startedAt);
     assert.deepEqual(Object.keys(blocked.lastCheckpoint).sort(), ['busy', 'checkpointedFrames', 'logFrames', 'ranAt']);
     assert.equal(blocked.lastCheckpoint.busy, 1);
     assert.ok(Number.isInteger(blocked.lastCheckpoint.logFrames));
@@ -98,6 +102,110 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
     assert.ok(followingWrite.walSizeBytes > 0);
     assert.equal(followingWrite.walSizeBytes, (await stat(file + '-wal')).size);
   } finally { reader?.close(); await app.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+const cleanupNow = 1800000000;
+const expiryCutoff = cleanupNow - 7 * 86400;
+function seedExpired(store: FleetStore, count: number) {
+  store.db.prepare(`WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?)
+    INSERT INTO events SELECT 'old-' || n, ? - n, '{}' FROM ids`).run(count, expiryCutoff);
+  store.db.exec("INSERT INTO event_cars SELECT id, 'nyct:R160:1' FROM events");
+}
+
+test('the fleet worker services queued observations during cleanup without coalescing changes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-observe-queue-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'fleet.sqlite');
+  const seed = new FleetStore(file);
+  try {
+    seedExpired(seed, 8000);
+    seed.db.exec(`CREATE TABLE observation_probe (expired INTEGER);
+      CREATE TRIGGER record_ingest AFTER INSERT ON events WHEN new.timestamp >= ${expiryCutoff}
+      BEGIN INSERT INTO observation_probe SELECT count(*) FROM events WHERE timestamp < ${expiryCutoff}; END;`);
+  } finally { seed.close(); }
+  const fleet = new FleetService(file);
+  try {
+    await fleet.ready;
+    const cleanup = fleet.call('cleanup', cleanupNow);
+    for (const [index, location] of ['Before', 'Intermediate', 'After'].entries()) {
+      const timestamp = cleanupNow + index;
+      fleet.observe([{ namespace: 'nyct', cars: [{ number: '1', type: 'R160' }],
+        observation: { timestamp, route: 'E', location, tripKey: 'trip' } }], timestamp);
+    }
+    await cleanup;
+  } finally { await fleet.close(); }
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    const remaining = reader.prepare('SELECT expired FROM observation_probe ORDER BY rowid').all();
+    assert.equal(remaining.length, 3);
+    assert.ok(Number(remaining[0].expired) >= 7000, 'the first waiting observation should run by the first batch boundary');
+    assert.deepEqual(reader.prepare('SELECT json_extract(data, \'$.location\') AS location FROM events ORDER BY timestamp').all().map(row => row.location),
+      ['Before', 'Intermediate', 'After']);
+  } finally { reader.close(); }
+});
+
+test('closing the real fleet worker interrupts cleanup at a commit boundary', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-stop-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'fleet.sqlite');
+  const count = 30000;
+  const seed = new FleetStore(file);
+  try { seedExpired(seed, count); } finally { seed.close(); }
+  const fleet = new FleetService(file);
+  await fleet.ready;
+  const reader = new DatabaseSync(file, { readOnly: true });
+  const countRows = () => Number(reader.prepare('SELECT count(*) AS n FROM events').get()!.n);
+  try {
+    const cleanup = fleet.call('cleanup', cleanupNow);
+    let beforeClose = count;
+    for (let i = 0; i < 100 && beforeClose === count; i++) {
+      await delay(1);
+      beforeClose = countRows();
+    }
+    await fleet.close();
+    await cleanup;
+    const afterClose = countRows();
+    assert.ok(beforeClose > 1000 && beforeClose < count, `expected cleanup in progress, found ${beforeClose} rows`);
+    assert.ok(afterClose > 0 && beforeClose - afterClose <= 1000, `cleanup drained ${beforeClose - afterClose} rows after stop`);
+    assert.equal(reader.prepare('SELECT count(*) AS n FROM event_cars').get()!.n, afterClose);
+    assert.deepEqual(reader.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { reader.close(); if (fleet.worker.threadId !== -1) await fleet.close(); }
+});
+
+test('fleet health stays responsive under a write lock and clears the cleanup error on recovery', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-lock-'));
+  const file = join(dir, 'fleet.sqlite');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = new FleetStore(file);
+  try { seedExpired(seed, 1); } finally { seed.close(); }
+  const service = new TransitService({ cacheDir: dir, trackMapTopology: null });
+  const app = await createServer(service);
+  const health = async () => (await app.inject('/subwaysForNerds/api/v1/fleet/health')).json();
+  const fleet = service.fleet = new FleetService(file);
+  let lock: DatabaseSync | undefined;
+  try {
+    await fleet.ready;
+    lock = new DatabaseSync(file);
+    lock.exec('BEGIN IMMEDIATE');
+    await assert.rejects(fleet.call('cleanup', cleanupNow), /database is locked/);
+    const observation = fleet.call('observe', [], cleanupNow).catch(() => {});
+    const start = performance.now();
+    const failed = await health();
+    assert.ok(performance.now() - start < 1000, 'health must not wait for the worker busy timeout');
+    assert.equal(failed.available, true);
+    assert.equal(failed.error, null);
+    assert.equal(failed.cleanup.state, 'failed');
+    assert.match(failed.cleanup.error, /database is locked/);
+    assert.ok(Date.parse(failed.sampledAt) > 0);
+    lock.exec('ROLLBACK');
+    await observation;
+    await fleet.call('cleanup', cleanupNow);
+    const recovered = await health();
+    assert.equal(recovered.available, true);
+    assert.equal(recovered.cleanup.state, 'completed');
+    assert.equal(recovered.cleanup.error, null);
+    assert.equal(recovered.cleanup.oldestExpiredAt, null);
+  } finally { lock?.close(); await app.close(); }
 });
 
 test('backup CLI includes WAL data and refuses overwrite; unsupported migrations are nonmutating', async () => {

@@ -12,7 +12,6 @@ import { TransitService } from './service';
 import { nowSeconds } from './transit';
 import { transfers } from './transfers';
 import { registerRetiredFleetRoutes } from './fleet-retirement-routes';
-import type { FleetDatabaseHealth } from './fleet-store.mjs';
 import { registerAnalytics } from './analytics';
 
 export async function createServer(service = new TransitService({ fixtureDir: process.env.FIXTURE_DIR }), { exemptLoopbackRateLimits = false } = {}) {
@@ -83,12 +82,14 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
     try { const data = await service.fleet.detail(req.params.id, nowSeconds()); return data ? send(req, reply, data) : reply.code(404).send({ error: 'Car or consist has not been recorded' }); }
     catch { return reply.code(503).send({ error: 'Fleet database unavailable; departures are unaffected' }); }
   });
-  app.get(api + '/fleet/health', async () => {
+  app.get(api + '/fleet/health', () => {
     const fleet = service.fleet;
-    const database = fleet?.initialized ? await fleet.call<FleetDatabaseHealth>('health').catch(() => null) : null;
+    const database = fleet?.databaseHealth;
     return {
       available: !!fleet?.initialized && !fleet.error, error: fleet?.error || null,
       lastCheckpoint: database?.lastCheckpoint ?? null, walSizeBytes: database?.walSizeBytes ?? null,
+      sampledAt: database?.sampledAt ?? null, cleanup: database?.cleanup ?? null,
+      observationError: fleet?.observationError ?? null,
       // Keep the legacy health shape without consulting retired publishers.
       offline: { available: false, generatedAt: null, error: null },
       offlineV2: { available: false, error: null },

@@ -760,6 +760,22 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		XCTAssertTrue(app.searchFields.firstMatch.exists, "Search remains available when location is disabled")
 	}
 
+	func testInstalledFleetUpgradeKeepsLiveFleetOnly() throws {
+		try XCTSkipUnless(ProcessInfo.processInfo.environment["SFN_IOS_FLEET_UPGRADE_FIXTURE"] == "1",
+			"Run with the installed snapshot fixture from scripts/test-ios.sh")
+		let app = launch(reset: false)
+		let star = app.buttons["toggleFavorite"]
+		XCTAssertTrue(star.waitForExistence(timeout: 10))
+		XCTAssertEqual(star.label, "Remove favorite station", "The upgrade must keep the seeded station favorite")
+		app.tab("Fleet").tap()
+		let liveCar = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'fleet_'")).firstMatch
+		XCTAssertTrue(liveCar.waitForExistence(timeout: 20), "Live fleet must remain available after upgrade")
+		let savedFleet = app.descendants(matching: .any).matching(
+			NSPredicate(format: "identifier == 'browseSavedFleet' OR label == 'Browse saved fleet'"))
+		XCTAssertFalse(savedFleet.firstMatch.exists, "An installed fleet manifest must not restore Browse saved fleet")
+		screenshot("native-live-fleet-after-installed-snapshot-upgrade", app: app)
+	}
+
 	func testSettingsImportPreviewCancelAndRestore() {
 		let encoded = Data("""
 {

@@ -3,6 +3,7 @@ package nyc.juliet.subwaysfornerds.ui
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -15,6 +16,7 @@ import nyc.juliet.subwaysfornerds.data.AndroidSettingsStore
 import nyc.juliet.subwaysfornerds.data.AndroidTransitCache
 import nyc.juliet.subwaysfornerds.data.awaitFleetStorageUnlock
 import nyc.juliet.subwaysfornerds.data.finishFleetRetirement
+import nyc.juliet.subwaysfornerds.data.legacyFleetBytes
 import nyc.juliet.subwaysfornerds.data.removeLegacyFleetFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,7 +150,7 @@ class FleetRetirementTest {
 		val root = storage.newFolder()
 		val fleet = File(root, "fleet-v1").apply { mkdir() }
 		File(fleet, "packet.part").writeText("partial fleet")
-		var cancelled = false
+		var cancellationAttempts = 0
 		var inMemoryFlag = true
 		var persistedFlag = true
 		var commitAttempts = 0
@@ -157,14 +159,12 @@ class FleetRetirementTest {
 		val failures = mutableListOf<Exception>()
 		val migration = launch {
 			finishFleetRetirement(
-				cancelWork = { cancelled = true },
+				cancelWork = { cancellationAttempts++ },
 				removeFiles = {
-					assertTrue(cancelled)
 					fileAttempts++
 					removeLegacyFleetFiles(root)
 				},
 				clearNotifications = {
-					assertTrue(cancelled)
 					if (++notificationAttempts == 1) throw IOException("Notification service temporarily unavailable")
 				},
 				promptFlagExists = { inMemoryFlag },
@@ -193,8 +193,52 @@ class FleetRetirementTest {
 		assertEquals(2, commitAttempts)
 		assertEquals(2, notificationAttempts)
 		assertEquals(1, fileAttempts)
+		assertEquals(1, cancellationAttempts)
 		assertEquals(2, failures.size)
 		assertTrue(migration.isCompleted)
+	}
+
+	@Test fun workManagerWriteFailureDoesNotBlockReclamationAndRetriesEnd() = runTest {
+		val root = storage.newFolder()
+		val fleet = File(root, "fleet-v1").apply { mkdir() }
+		File(fleet, "installed.sqlite").writeBytes(ByteArray(4096))
+		val cancellationTimes = mutableListOf<Long>()
+		val migration = launch {
+			finishFleetRetirement(
+				cancelWork = {
+					cancellationTimes += testScheduler.currentTime
+					throw IOException("WorkManager cannot write its database")
+				},
+				removeFiles = { removeLegacyFleetFiles(root) },
+				clearNotifications = {},
+				promptFlagExists = { false },
+				removePromptFlag = { error("The flag was already absent") },
+				onFailure = { _, _ -> },
+			)
+		}
+
+		runCurrent()
+		assertFalse("The pack should be reclaimed while WorkManager still fails", fleet.exists())
+		assertEquals(listOf(0L), cancellationTimes)
+
+		advanceTimeBy(60_001L)
+		runCurrent()
+		assertEquals(listOf(0L, 1_000L, 3_000L, 7_000L, 15_000L, 31_000L), cancellationTimes)
+		assertTrue("The cancellation retry window must end in this process", migration.isCompleted)
+	}
+
+	@Test fun measuresResidualFleetFilesUntilCleanupAndDoesNotCountSymlinkTargets() {
+		val root = storage.newFolder()
+		val fleet = File(root, "fleet-v1").apply { mkdir() }
+		File(fleet, "installed.sqlite").writeBytes(ByteArray(4096))
+		File(fleet, "interrupted").apply { mkdir() }.resolve("archive.part").writeBytes(ByteArray(24))
+		val retained = File(root, "retained").apply { writeBytes(ByteArray(8192)) }
+		Files.createSymbolicLink(File(fleet, "link").toPath(), retained.toPath())
+
+		assertEquals(4120L, legacyFleetBytes(root))
+		removeLegacyFleetFiles(root)
+		assertEquals(0L, legacyFleetBytes(root))
+		assertEquals(8192L, retained.length())
 	}
 
 	private fun snapshot(directory: File): Map<File, List<Byte>> =

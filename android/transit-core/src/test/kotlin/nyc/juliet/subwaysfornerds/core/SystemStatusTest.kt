@@ -21,6 +21,18 @@ class SystemStatusTest {
 		assertEquals(1.0, storage.appFraction + storage.settingsFraction + storage.cacheFraction, 1e-9)
 	}
 
+	@Test fun residualFleetFilesContributeToTotalStorageAndTheCacheShare() {
+		val storage = AppStorageBreakdown(appApkBytes = 100L, settingsBytes = 20L, transitCacheBytes = 30L, retiredFleetBytes = 50L)
+		assertEquals(80L, storage.cacheBytes)
+		assertEquals(100L, storage.userDataBytes)
+		assertEquals(200L, storage.totalAppBytes)
+		assertEquals(0.4, storage.cacheFraction, 1e-9)
+
+		val reclaimed = storage.copy(retiredFleetBytes = 0L)
+		assertEquals(150L, reclaimed.totalAppBytes)
+		assertEquals(0.2, reclaimed.cacheFraction, 1e-9)
+	}
+
 	@Test fun emptyStorageHasNoFractionsInsteadOfDividingByZero() {
 		val empty = AppStorageBreakdown()
 		assertEquals(0L, empty.totalAppBytes)

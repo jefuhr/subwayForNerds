@@ -11,6 +11,7 @@ import { FleetStore } from '../server/fleet-store.mjs';
 import { TransitService } from '../server/service';
 import { createServer } from '../server/index';
 import { decode } from '../server/decode';
+import type { FleetSnapshot } from '../shared/fleet';
 
 test('fleet APIs use local paginated inventory, reject malformed filters, and isolate worker failures', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-api-'));
@@ -58,7 +59,7 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
   try {
     assert.deepEqual(await health(), {
       available: false, error: null, lastCheckpoint: null, walSizeBytes: null,
-      sampledAt: null, cleanup: null, observationError: null, droppedSnapshots: 0, lastDropAt: null,
+      sampledAt: null, cleanup: null, observationError: null, droppedSnapshots: 0, droppedObservations: 0, lastDropAt: null,
       offline: { available: false, generatedAt: null, error: null }, offlineV2: { available: false, error: null },
     });
     service.fleet = new FleetService(file);
@@ -172,11 +173,13 @@ test('closing the real fleet worker interrupts cleanup at a commit boundary', as
   } finally { reader.close(); if (fleet.worker.threadId !== -1) await fleet.close(); }
 });
 
-function queuePositions(fleet: FleetService, count: number) {
+function queuePositions(fleet: FleetService, count: number, extraCarAt = -1) {
   for (let index = 0; index < count; index++) {
     const timestamp = cleanupNow + index;
-    fleet.observe([{ namespace: 'nyct', cars: [{ number: '1', type: 'R160' }],
-      observation: { timestamp, route: 'E', location: `Position ${index}`, tripKey: 'trip' } }], timestamp);
+    const batch: FleetSnapshot[] = [{ namespace: 'nyct', cars: [{ number: '1', type: 'R160' }],
+      observation: { timestamp, route: 'E', location: `Position ${index}`, tripKey: 'trip' } }];
+    if (index === extraCarAt) batch.push({ ...batch[0], cars: [{ number: '2', type: 'R160' }] });
+    fleet.observe(batch, timestamp);
   }
 }
 
@@ -220,6 +223,7 @@ for (const { failure, sql, resultCode, attempts } of [
       assert.equal(health.available, true);
       assert.equal(health.observationError, null);
       assert.equal(health.droppedSnapshots, 1);
+      assert.equal(health.droppedObservations, 1);
       assert.ok(Date.parse(health.lastDropAt) >= startedAt);
     } finally { await app.close(); }
   });
@@ -244,6 +248,37 @@ test('a busy timeout retries the oldest observation in order when there is queue
   assert.equal(fleet.lastDropAt, null);
 });
 
+test('empty board refreshes do not queue writes or count drops, and empty input clears current reporting', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-empty-'));
+  const file = join(dir, 'fleet.sqlite');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const service = new TransitService({ cacheDir: dir, trackMapTopology: null });
+  const app = await createServer(service);
+  const fleet = service.fleet = new FleetService(file);
+  const health = async () => (await app.inject('/subwaysForNerds/api/v1/fleet/health')).json();
+  let lock: DatabaseSync | undefined;
+  try {
+    await fleet.ready;
+    lock = new DatabaseSync(file);
+    lock.exec('BEGIN IMMEDIATE');
+    for (let index = 0; index < 14; index++) service.refreshBoards(cleanupNow);
+    const empty = await health();
+    assert.equal(empty.droppedSnapshots, 0);
+    assert.equal(empty.droppedObservations, 0);
+    assert.equal(empty.lastDropAt, null);
+    lock.exec('ROLLBACK');
+    assert.equal(lock.prepare("SELECT data FROM meta WHERE key='observedAt'").get(), undefined);
+
+    queuePositions(fleet, 1);
+    assert.equal((await fleet.detail('nyct:R160:1', cleanupNow))?.cars[0].reporting, true);
+    fleet.observe([], cleanupNow + 1);
+    const detail = await fleet.detail('nyct:R160:1', cleanupNow + 1);
+    assert.equal(detail?.cars[0].reporting, false);
+    assert.equal(detail?.history.length, 1);
+    assert.equal(lock.prepare("SELECT data FROM meta WHERE key='observedAt'").get()!.data, String(cleanupNow));
+  } finally { lock?.close(); await app.close(); }
+});
+
 test('a full observation queue retains the newest pending transitions and reports drops after recovery', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-overflow-'));
   const file = join(dir, 'fleet.sqlite');
@@ -258,7 +293,7 @@ test('a full observation queue retains the newest pending transitions and report
     lock = new DatabaseSync(file);
     lock.exec('BEGIN IMMEDIATE');
     const before = Date.now();
-    queuePositions(fleet, 20);
+    queuePositions(fleet, 20, 1);
     const blocked = await health();
     lock.exec('ROLLBACK');
     const deadline = performance.now() + 3000;
@@ -270,11 +305,13 @@ test('a full observation queue retains the newest pending transitions and report
     }
     assert.deepEqual(writtenPositions(file), ['Position 0', ...Array.from({ length: 8 }, (_, index) => `Position ${index + 12}`)]);
     assert.equal(blocked.droppedSnapshots, 11);
+    assert.equal(blocked.droppedObservations, 12);
     assert.ok(Date.parse(blocked.lastDropAt) >= before);
     const recovered = await health();
     assert.equal(recovered.available, true);
     assert.equal(recovered.observationError, null);
     assert.equal(recovered.droppedSnapshots, 11);
+    assert.equal(recovered.droppedObservations, 12);
     assert.equal(recovered.lastDropAt, blocked.lastDropAt);
   } finally { lock?.close(); await app.close(); }
 });

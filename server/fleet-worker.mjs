@@ -18,7 +18,7 @@ try {
   let cleanupDone = Promise.resolve();
   parentPort.on('message', async ({ id, action, args }) => {
     try {
-      if (!['list', 'detail', 'observe', 'importRoster', 'cleanup', 'backup', 'close'].includes(action)) throw new Error('Unknown fleet operation');
+      if (!['list', 'detail', 'observe', 'clearCurrent', 'importRoster', 'cleanup', 'backup', 'close'].includes(action)) throw new Error('Unknown fleet operation');
       let value;
       if (action === 'cleanup') {
         // Serialize cleanup requests while ordinary fleet reads and writes can run between batches.

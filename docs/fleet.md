@@ -69,7 +69,8 @@ locked and full errors up to three total attempts. Other write errors and
 exhausted retries discard the affected snapshot. The service holds at most
 eight pending snapshots in addition to one in-flight write. At capacity it
 drops the oldest pending snapshot to keep the newest state. Feed and board
-processing continue without waiting for fleet writes.
+processing continue without waiting for fleet writes. Empty refreshes clear
+current reporting in memory without entering the write queue.
 Batch sizing limits the amount of work per commit. Synchronous storage
 operations can still take longer than the target.
 
@@ -132,7 +133,9 @@ state, the reason for a deferral, batch progress as `deletedEvents`, and the
 oldest remaining expired Unix timestamp as `oldestExpiredAt`. A failed cleanup
 sets `cleanup.error` and a subsequent successful run clears it. A failed queued
 observation sets `observationError` until a subsequent observation succeeds.
-`droppedSnapshots` counts submitted snapshots discarded in this process.
+`droppedSnapshots` counts non-empty submitted batches discarded in this process.
+`droppedObservations` counts the individual train or consist observations
+within those batches. Empty refreshes do not increment either counter.
 `lastDropAt` gives the latest drop time in UTC. Drops can occur on failed
 writes, queue overflow, or when a worker failure or shutdown leaves the queue
 unwritable.

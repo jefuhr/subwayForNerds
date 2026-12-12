@@ -31,11 +31,14 @@ export class FleetService {
   initialized = false;
   observationError: string | null = null;
   droppedSnapshots = 0;
+  droppedObservations = 0;
   lastDropAt: string | null = null;
   databaseHealth: FleetDatabaseHealth | null = null;
   private serial = 0;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (reason: Error) => void }>();
-  private queued: { snapshots: FleetSnapshot[]; now: number; attempts: number }[] = [];
+  private queued: { snapshots: FleetSnapshot[]; now: number; attempts: number; sequence: number }[] = [];
+  private observationSequence = 0;
+  private pendingClearAfter: number | null = null;
   private writing = false;
   private writeDone: Promise<void> = Promise.resolve();
   private closing = false;
@@ -74,24 +77,38 @@ export class FleetService {
   }
   list(query: Record<string, string>, now: number) { return this.call<FleetPage>('list', query, now); }
   detail(id: string, now: number) { return this.call<FleetDetail | undefined>('detail', id, now); }
-  private recordDrops(count: number) {
-    this.droppedSnapshots += count;
+  private recordDrops(...batches: FleetSnapshot[][]) {
+    this.droppedSnapshots += batches.length;
+    this.droppedObservations += batches.reduce((total, snapshots) => total + snapshots.length, 0);
     this.lastDropAt = new Date().toISOString();
   }
   private trimObservationQueue() {
     if (this.queued.length <= pendingObservationLimit) return;
-    this.queued.shift();
-    this.recordDrops(1);
+    this.recordDrops(this.queued.shift()!.snapshots);
   }
   observe(snapshots: FleetSnapshot[], now: number) {
     if (this.closing) return;
-    if (this.error) { this.recordDrops(1); return; }
-    this.queued.push({ snapshots, now, attempts: 0 });
-    this.trimObservationQueue();
+    if (this.error) { if (snapshots.length) this.recordDrops(snapshots); return; }
+    if (snapshots.length) {
+      this.queued.push({ snapshots, now, attempts: 0, sequence: ++this.observationSequence });
+      this.trimObservationQueue();
+    } else {
+      // Coalesce empty refreshes into one in-memory reporting reset outside the write queue.
+      if (!this.observationSequence) return;
+      this.pendingClearAfter = this.observationSequence;
+    }
     if (this.writing) return;
     this.writing = true;
     this.writeDone = (async () => {
-      for (let batch = this.queued.shift(); batch; batch = this.queued.shift()) {
+      while (this.queued.length || this.pendingClearAfter !== null) {
+        const next = this.queued[0];
+        if (this.pendingClearAfter !== null && (!next || next.sequence > this.pendingClearAfter)) {
+          this.pendingClearAfter = null;
+          try { await this.call('clearCurrent'); }
+          catch (error) { this.observationError = String(error); }
+          continue;
+        }
+        const batch = this.queued.shift()!;
         batch.attempts++;
         try {
           await this.call('observe', batch.snapshots, batch.now);
@@ -103,12 +120,13 @@ export class FleetService {
           const retry = retryableSqliteCodes.has(code) && batch.attempts < observationAttemptLimit;
           // A permanent worker failure or shutdown cannot drain an unwritable queue.
           if (this.error || (this.closing && retry)) {
-            this.recordDrops(this.queued.length + 1);
+            this.recordDrops(batch.snapshots, ...this.queued.map(entry => entry.snapshots));
             this.queued.length = 0;
+            this.pendingClearAfter = null;
             break;
           }
           if (!retry) {
-            this.recordDrops(1);
+            this.recordDrops(batch.snapshots);
             continue;
           }
           // Retry in arrival order when there is room. Overflow favors the newest pending state.

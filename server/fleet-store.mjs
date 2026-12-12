@@ -147,6 +147,7 @@ export class FleetStore {
     });
     this.current = current;
   }
+  clearCurrent() { this.current.clear(); }
   all(now) { return readFleetCars(this.db, now, this.current); }
   list(query, now) {
     const cars = this.all(now), groups = new Map();

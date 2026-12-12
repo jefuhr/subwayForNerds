@@ -746,7 +746,10 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		car.tap()
 		XCTAssertTrue(app.descendants(matching: .any)["fleetDetails"].firstMatch.waitForExistence(timeout: 10))
 		screenshot("native-fleet-details", app: app)
-		// The live history keeps its data window; the explanatory prose around it is gone.
+		let history = app.staticTexts["Observed changes · last 7 days"]
+		scrollTo(history, in: app)
+		XCTAssertTrue(history.exists)
+		screenshot("native-fleet-history", app: app)
 		scrollTo(app.staticTexts["Latest 200 changes"], in: app)
 		XCTAssertTrue(app.staticTexts["Latest 200 changes"].exists)
 		app.tab("Board").tap()

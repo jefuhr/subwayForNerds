@@ -16,6 +16,7 @@ final class FixtureAPI: URLProtocol, @unchecked Sendable {
 	nonisolated(unsafe) private static var counts: [String: Int] = [:]
 	static func set(_ path: String, _ data: Data) { lock.withLock { responses[path] = data } }
 	static func requests(_ path: String) -> Int { lock.withLock { counts[path, default: 0] } }
+	static func requestedPaths() -> [String] { lock.withLock { counts.keys.sorted() } }
 	static func reset() { lock.withLock { responses = [:]; counts = [:] } }
 	override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
 	override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -581,8 +582,20 @@ struct NativeStartupTests {
 		let outageRequests = FixtureAPI.requests(api + "stations/viewed/board")
 		await stop(model, task: foreground, background: true)
 
+		model.toggleFavorite("viewed")
+		model.toggleFavoriteCar("nyct:R46:1234")
+		let settingsBeforeUpgrade = model.portableSettings
+		let settingsURL = directory.appendingPathComponent("settings.json")
+		let settingsBytes = try Data(contentsOf: settingsURL)
+		let oldFleet = directory.appendingPathComponent("FleetDownload", isDirectory: true)
+		try FileManager.default.createDirectory(at: oldFleet, withIntermediateDirectories: true)
+		try Data("legacy pointer".utf8).write(to: oldFleet.appendingPathComponent("active.json"))
+		try Data("partial replacement".utf8).write(to: oldFleet.appendingPathComponent("archive.partial"))
+
 		setenv("SFN_SIMULATE_OUTAGE", "1", 1)
 		let relaunched = AppModel(stateDirectory: directory)
+		try expect(!FileManager.default.fileExists(atPath: oldFleet.path), "Upgrade must remove the legacy fleet directory even while offline")
+		try expect(try Data(contentsOf: settingsURL) == settingsBytes && relaunched.portableSettings == settingsBeforeUpgrade, "Upgrade must preserve settings and favorites")
 		try expect(relaunched.endpoint == endpoint && !relaunched.connected, "Relaunching during an outage keeps the endpoint and reports no connection")
 		foreground = Task { await relaunched.runWhileActive() }
 		try await waitFor("restored ride", timeout: 300) { relaunched.activeRide != nil && relaunched.board != nil && relaunched.savedTrips.count == 2 }
@@ -597,6 +610,7 @@ struct NativeStartupTests {
 		relaunched.openWidgetURL(rideURL)
 		try expect(relaunched.openTripKey == "t2" && relaunched.stationID == "viewed", "A ride link must open its trip without changing the selected station")
 		print("PASS: an outage on the same endpoint keeps the board, ride, saved and automatic trips across relaunch with offline labels")
+		print("PASS: fleet upgrade cleanup removes the installed pointer and partial while keeping settings and offline transit")
 
 		let savedBefore = try expectValue(await store.board(stationID: "viewed", endpoint: endpoint)?.savedAt, "saved board time")
 		await relaunched.setSimulatedOutage(false)
@@ -622,6 +636,8 @@ struct NativeStartupTests {
 		await stop(relaunched, task: foreground, background: true)
 		setenv("SFN_SIMULATE_OUTAGE", "0", 1)
 		let third = AppModel(stateDirectory: directory)
+		try expect(!FileManager.default.fileExists(atPath: oldFleet.path), "A second launch must leave the removed directory absent")
+		try expect(!FixtureAPI.requestedPaths().contains { $0.hasPrefix(api + "fleet/offline/") }, "Startup, storage and reconnection must never request a retired fleet endpoint")
 		try expect(third.offlinePreferences == preferences && third.portableSettings.offline == preferences, "Offline preferences must persist in portable settings")
 		try await waitFor("third restore", timeout: 300) { third.savedTrips.count == 1 }
 		try expect(third.activeRide == nil && third.isTripSaved("t1"), "An ended ride stays ended and remaining saved trains stay after relaunch")

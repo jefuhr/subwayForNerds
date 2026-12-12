@@ -90,6 +90,7 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
       lastCheckpoint: database?.lastCheckpoint ?? null, walSizeBytes: database?.walSizeBytes ?? null,
       sampledAt: database?.sampledAt ?? null, cleanup: database?.cleanup ?? null,
       observationError: fleet?.observationError ?? null,
+      droppedSnapshots: fleet?.droppedSnapshots ?? 0, lastDropAt: fleet?.lastDropAt ?? null,
       // Keep the legacy health shape without consulting retired publishers.
       offline: { available: false, generatedAt: null, error: null },
       offlineV2: { available: false, error: null },

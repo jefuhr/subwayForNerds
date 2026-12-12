@@ -1,9 +1,13 @@
 import { Worker } from 'node:worker_threads';
+import { setTimeout } from 'node:timers/promises';
 import type { FleetDetail, FleetPage, FleetSnapshot } from '../shared/fleet';
 import type { Train } from '../shared/types';
 import type { FleetDatabaseHealth } from './fleet-store.mjs';
 import { currentConsist } from '../shared/consist';
 import { locationFor } from './transit';
+
+const pendingObservationLimit = 8;
+const observationRetryDelayMs = 250;
 
 export function fleetSnapshot(train: Train, now: number): FleetSnapshot | undefined {
   if (!currentConsist(train.consist, now) || now - train.timestamp > 300 || train.assigned === false || ['CANCELED', 'DELETED'].includes(train.relationship || '')) return;
@@ -24,6 +28,8 @@ export class FleetService {
   error = '';
   initialized = false;
   observationError: string | null = null;
+  droppedSnapshots = 0;
+  lastDropAt: string | null = null;
   databaseHealth: FleetDatabaseHealth | null = null;
   private serial = 0;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (reason: Error) => void }>();
@@ -66,9 +72,20 @@ export class FleetService {
   }
   list(query: Record<string, string>, now: number) { return this.call<FleetPage>('list', query, now); }
   detail(id: string, now: number) { return this.call<FleetDetail | undefined>('detail', id, now); }
+  private recordDrops(count: number) {
+    this.droppedSnapshots += count;
+    this.lastDropAt = new Date().toISOString();
+  }
+  private trimObservationQueue() {
+    if (this.queued.length <= pendingObservationLimit) return;
+    this.queued.shift();
+    this.recordDrops(1);
+  }
   observe(snapshots: FleetSnapshot[], now: number) {
     if (this.closing) return;
+    if (this.error) { this.recordDrops(1); return; }
     this.queued.push({ snapshots, now });
+    this.trimObservationQueue();
     if (this.writing) return;
     this.writing = true;
     this.writeDone = (async () => {
@@ -76,7 +93,19 @@ export class FleetService {
         try {
           await this.call('observe', batch.snapshots, batch.now);
           this.observationError = null;
-        } catch (error) { this.observationError = String(error); }
+        } catch (error) {
+          this.observationError = String(error);
+          // A permanent worker failure or shutdown cannot drain an unwritable queue.
+          if (this.error || this.closing) {
+            this.recordDrops(this.queued.length + 1);
+            this.queued.length = 0;
+            break;
+          }
+          // Retry in arrival order when there is room. Overflow favors the newest pending state.
+          this.queued.unshift(batch);
+          this.trimObservationQueue();
+          await setTimeout(observationRetryDelayMs);
+        }
       }
       this.writing = false;
     })();

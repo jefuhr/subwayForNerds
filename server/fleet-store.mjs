@@ -15,7 +15,7 @@ const journalSizeLimit = 64 * 1024 ** 2;
 // Carry forward the reserve used by the retired fleet exporter.
 const stateDiskReserve = 2 * 1024 ** 3;
 const ingestHeadroom = 256 * 1024 ** 2;
-const checkpointWorkLimit = 16 * 1024 ** 2;
+const checkpointBacklogLimit = 16 * 1024 ** 2;
 export class FleetStore {
   constructor(file) {
     this.current = new Map();
@@ -42,7 +42,8 @@ export class FleetStore {
     const { version } = this.db.prepare('SELECT sqlite_version() AS version').get();
     const [major, minor] = version.split('.').map(Number);
     this.supportsCheckpointNoop = major > 3 || (major === 3 && minor >= 51);
-    this.walFrameBytes = this.db.prepare('PRAGMA page_size').get().page_size + 24;
+    this.pageSize = this.db.prepare('PRAGMA page_size').get().page_size;
+    this.walFrameBytes = this.pageSize + 24;
     this.lastCheckpoint = null;
     this.cleanupStatus = null;
   }
@@ -204,8 +205,12 @@ export class FleetStore {
         if (defer) return update('deferred', 'operator-disabled');
 
         const freeBytes = this.freeDiskBytes();
-        if (oldestExpiredAt !== null && freeBytes <= stateDiskReserve + ingestHeadroom + batchHeadroom) {
-          return update('deferred', 'low-space');
+        const minimumFreeBytes = stateDiskReserve + ingestHeadroom + batchHeadroom;
+        if (freeBytes <= minimumFreeBytes) {
+          return update('deferred', oldestExpiredAt === null ? 'checkpoint-low-space' : 'low-space');
+        }
+        if (freeBytes <= minimumFreeBytes + this.checkpointGrowthBytes()) {
+          return update('deferred', 'checkpoint-low-space');
         }
         const wal = this.checkpointProgress();
         if (!wal) return update('deferred', 'checkpoint-backlog');
@@ -220,6 +225,10 @@ export class FleetStore {
         }
         if (stopping()) return update('deferred', 'shutdown');
         if (oldestExpiredAt === null) {
+          // The passive probe may have backfilled pages since the last space sample.
+          if (this.freeDiskBytes() <= stateDiskReserve + ingestHeadroom + batchHeadroom + this.checkpointGrowthBytes()) {
+            return update('deferred', 'checkpoint-low-space');
+          }
           const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get());
           this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
           return update('completed');
@@ -251,17 +260,24 @@ export class FleetStore {
     } catch { throw new Error('Could not measure free space for fleet cleanup'); }
   }
   checkpointProgress() {
-    // Older SQLite builds do not support a read-only checkpoint sample.
+    // Older SQLite builds report actual frame counts through the guarded passive checkpoint.
     if (this.supportsCheckpointNoop) {
       const result = this.db.prepare('PRAGMA wal_checkpoint(NOOP)').get();
-      if (result.busy || (result.log - result.checkpointed) * this.walFrameBytes > checkpointWorkLimit) return null;
+      if (result.busy) return null;
       if (result.log === result.checkpointed) return result;
-    } else {
-      const bytes = this.walSizeBytes();
-      if (bytes === null || bytes > checkpointWorkLimit) return null;
     }
     const result = this.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
-    return result.busy ? null : result;
+    const backlog = (result.log - result.checkpointed) * this.walFrameBytes;
+    return result.busy || backlog > checkpointBacklogLimit ? null : result;
+  }
+  checkpointGrowthBytes() {
+    if (!this.dbFile) return 0;
+    const { page_count: pages } = this.db.prepare('PRAGMA page_count').get();
+    const file = statSync(this.dbFile, { throwIfNoEntry: false });
+    if (!file) throw new Error('Could not measure fleet database allocation');
+    const { size, blocks } = file;
+    const allocated = Number.isFinite(blocks) ? Math.min(size, blocks * 512) : size;
+    return Math.max(0, pages * this.pageSize - allocated);
   }
   walSizeBytes() {
     if (!this.dbFile) return 0;

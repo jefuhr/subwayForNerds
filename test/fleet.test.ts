@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { statSync } from 'node:fs';
 import { FleetStore } from '../server/fleet-store.mjs';
 import { fleetSnapshot } from '../server/fleet';
 import type { FleetSnapshot } from '../shared/fleet';
@@ -182,6 +183,75 @@ test('cleanup halves the next batch after a slow commit', async t => {
     await assert.rejects(store.cleanup(now), /batch size probe/);
     assert.equal(store.health().cleanup!.deletedEvents, 1500);
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM events').get()!.n, 1000);
+  } finally { store.close(); }
+});
+for (const probe of ['noop', 'legacy']) {
+  test(`cleanup resumes when a large WAL can checkpoint (${probe})`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-large-wal-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'fleet.sqlite');
+    const store = new FleetStore(file);
+    let reader: DatabaseSync | undefined;
+    try {
+      store.freeDiskBytes = () => 4 * 1024 ** 3;
+      store.db.exec("CREATE TABLE pressure (value BLOB); INSERT INTO events VALUES ('old', 1, '{}'); PRAGMA wal_checkpoint(TRUNCATE)");
+      reader = new DatabaseSync(file, { readOnly: true });
+      reader.exec('BEGIN');
+      assert.equal(reader.prepare('SELECT count(*) AS n FROM events').get()!.n, 1);
+      store.db.exec('INSERT INTO pressure VALUES (zeroblob(18 * 1024 * 1024))');
+      await store.cleanup(now);
+      assert.equal(store.health().cleanup!.reason, 'checkpoint-backlog');
+      assert.equal(store.db.prepare('SELECT count(*) AS n FROM events').get()!.n, 1);
+      reader.exec('ROLLBACK');
+
+      if (probe === 'legacy') {
+        Object.assign(store, { supportsCheckpointNoop: false });
+        const checkpoint = store.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()!;
+        assert.ok(Number(checkpoint.log) > 0);
+        assert.equal(checkpoint.log, checkpoint.checkpointed);
+      }
+      assert.ok(store.health().walSizeBytes! > 16 * 1024 ** 2);
+      await store.cleanup(now);
+      assert.equal(store.health().cleanup!.state, 'completed', probe);
+      assert.equal(store.db.prepare('SELECT count(*) AS n FROM events').get()!.n, 0);
+      assert.equal(store.health().walSizeBytes, 0);
+    } finally { reader?.close(); store.close(); }
+  });
+}
+
+test('checkpoint-only cleanup defers at the reserve and when the main file would grow into headroom', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-checkpoint-reserve-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'fleet.sqlite');
+  const store = new FleetStore(file);
+  try {
+    store.db.exec('CREATE TABLE pressure (value BLOB); PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0; INSERT INTO pressure VALUES (zeroblob(1024 * 1024))');
+    const mainBytes = statSync(file).size;
+    const walBytes = store.health().walSizeBytes;
+    const reserve = 2 * 1024 ** 3;
+    for (const free of [reserve, reserve + 320 * 1024 ** 2 + 4096]) {
+      store.freeDiskBytes = () => free;
+      await store.cleanup(now);
+      assert.equal(store.health().cleanup!.state, 'deferred');
+      assert.equal(store.health().cleanup!.reason, 'checkpoint-low-space');
+      assert.equal(store.health().cleanup!.oldestExpiredAt, null);
+      assert.equal(store.health().lastCheckpoint, null);
+      assert.equal(statSync(file).size, mainBytes);
+      assert.equal(store.health().walSizeBytes, walBytes);
+    }
+    let samples = 0;
+    store.freeDiskBytes = () => ++samples === 1 ? 4 * 1024 ** 3 : reserve;
+    await store.cleanup(now);
+    assert.equal(store.health().cleanup!.reason, 'checkpoint-low-space');
+    assert.equal(store.health().lastCheckpoint, null);
+    assert.equal(store.health().walSizeBytes, walBytes);
+    assert.ok(statSync(file).size > mainBytes, 'the guarded passive probe ran before space fell');
+
+    store.freeDiskBytes = () => 4 * 1024 ** 3;
+    await store.cleanup(now);
+    assert.equal(store.health().cleanup!.state, 'completed');
+    assert.equal(store.health().walSizeBytes, 0);
+    assert.ok(statSync(file).size > mainBytes);
   } finally { store.close(); }
 });
 test('next stop skips the current platform, skipped and passed predictions', () => {

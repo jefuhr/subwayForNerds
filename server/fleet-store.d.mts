@@ -6,7 +6,7 @@ export interface FleetDatabaseHealth {
   sampledAt: string;
   cleanup: {
     state: 'running' | 'completed' | 'deferred' | 'failed';
-    reason: 'shutdown' | 'operator-disabled' | 'low-space' | 'checkpoint-backlog' | 'wal-pinned' | null;
+    reason: 'shutdown' | 'operator-disabled' | 'low-space' | 'checkpoint-low-space' | 'checkpoint-backlog' | 'wal-pinned' | null;
     error: string | null;
     deletedEvents: number;
     oldestExpiredAt: number | null;

@@ -58,7 +58,7 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
   try {
     assert.deepEqual(await health(), {
       available: false, error: null, lastCheckpoint: null, walSizeBytes: null,
-      sampledAt: null, cleanup: null, observationError: null,
+      sampledAt: null, cleanup: null, observationError: null, droppedSnapshots: 0, lastDropAt: null,
       offline: { available: false, generatedAt: null, error: null }, offlineV2: { available: false, error: null },
     });
     service.fleet = new FleetService(file);
@@ -170,6 +170,75 @@ test('closing the real fleet worker interrupts cleanup at a commit boundary', as
     assert.equal(reader.prepare('SELECT count(*) AS n FROM event_cars').get()!.n, afterClose);
     assert.deepEqual(reader.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { reader.close(); if (fleet.worker.threadId !== -1) await fleet.close(); }
+});
+
+function queuePositions(fleet: FleetService, count: number) {
+  for (let index = 0; index < count; index++) {
+    const timestamp = cleanupNow + index;
+    fleet.observe([{ namespace: 'nyct', cars: [{ number: '1', type: 'R160' }],
+      observation: { timestamp, route: 'E', location: `Position ${index}`, tripKey: 'trip' } }], timestamp);
+  }
+}
+
+function writtenPositions(file: string) {
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    return reader.prepare('SELECT json_extract(data, \'$.location\') AS location FROM events ORDER BY timestamp').all().map(row => row.location);
+  } finally { reader.close(); }
+}
+
+test('a busy timeout retries the oldest observation in order when there is queue room', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-retry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'fleet.sqlite');
+  const fleet = new FleetService(file);
+  await fleet.ready;
+  const lock = new DatabaseSync(file);
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+    queuePositions(fleet, 2);
+    const deadline = performance.now() + 6000;
+    while (!fleet.observationError && performance.now() < deadline) await delay(10);
+    assert.match(fleet.observationError ?? '', /database is locked/);
+  } finally { lock.close(); await fleet.close(); }
+  assert.deepEqual(writtenPositions(file), ['Position 0', 'Position 1']);
+  assert.equal(fleet.droppedSnapshots, 0);
+  assert.equal(fleet.lastDropAt, null);
+});
+
+test('a full observation queue retains the newest pending transitions and reports drops after recovery', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-overflow-'));
+  const file = join(dir, 'fleet.sqlite');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const service = new TransitService({ cacheDir: dir, trackMapTopology: null });
+  const app = await createServer(service);
+  const fleet = service.fleet = new FleetService(file);
+  const health = async () => (await app.inject('/subwaysForNerds/api/v1/fleet/health')).json();
+  let lock: DatabaseSync | undefined;
+  try {
+    await fleet.ready;
+    lock = new DatabaseSync(file);
+    lock.exec('BEGIN IMMEDIATE');
+    const before = Date.now();
+    queuePositions(fleet, 20);
+    const blocked = await health();
+    lock.exec('ROLLBACK');
+    const deadline = performance.now() + 3000;
+    for (;;) {
+      const detail = await fleet.detail('nyct:R160:1', cleanupNow + 19);
+      if (detail?.cars[0].last?.location === 'Position 19') break;
+      assert.ok(performance.now() < deadline, 'latest snapshot did not land after unlock');
+      await delay(5);
+    }
+    assert.deepEqual(writtenPositions(file), ['Position 0', ...Array.from({ length: 8 }, (_, index) => `Position ${index + 12}`)]);
+    assert.equal(blocked.droppedSnapshots, 11);
+    assert.ok(Date.parse(blocked.lastDropAt) >= before);
+    const recovered = await health();
+    assert.equal(recovered.available, true);
+    assert.equal(recovered.observationError, null);
+    assert.equal(recovered.droppedSnapshots, 11);
+    assert.equal(recovered.lastDropAt, blocked.lastDropAt);
+  } finally { lock?.close(); await app.close(); }
 });
 
 test('fleet health stays responsive under a write lock and clears the cleanup error on recovery', async t => {

@@ -45,7 +45,7 @@ jobs:
       - name: Verify native contract fixtures
         run: node --import tsx --test test/native-fixtures.test.ts
       - name: Build and test Android
-        run: npm run test:android
+        run: npm run test:android -- :app:assembleDebugAndroidTest
       - name: Save Android reports and development APK
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -83,7 +83,7 @@ SFN_ANDROID_SERIAL=emulator-5554 SFN_ANDROID_DEDICATED_AVD=your-test-avd \
 ```
 
 The runner defaults to local port 8194 and selects the `@RequiresTrackMapFixture`
-suites (`TrackMapE2ETest` and `TrackMapSlowZoneFlowTest`), which
+cases in `TrackMapE2ETest`, `TrackMapSlowZoneFlowTest`, and `AppFooterTest`, which
 `npm run test:android:e2e` leaves out. It retains instrumentation reports,
 screenshots, and logs under `artifacts/android/`.
 It uses test-only request counters and outage controls; it never contacts production.
@@ -109,12 +109,11 @@ Live provider acceptance requires real server/provider configuration. Mock and f
 ## Repeatable Verification
 
 ```sh
-source scripts/android-env.sh
-./android/gradlew -p android :transit-core:test :app:testDebugUnitTest
-./android/gradlew -p android :app:assembleDebug :app:assembleDebugAndroidTest
+npm run test:android -- :app:assembleDebugAndroidTest
+SFN_ANDROID_SERIAL=emulator-5554 npm run test:android:e2e
 ```
 
-The beta's legacy root test scripts still reference the removed `fleet-offline` module. For instrumentation, use the debug APKs above and select only a dedicated test AVD. Pass its exact name as `SFN_DEDICATED_AVD`. Recorded HTTP tests also require a local fixture endpoint in `SFN_API_BASE_URL` and its frozen clock in `SFN_TEST_NOW`.
+The PR command runs the app and transit-core tests, lint, APK builds, packaged constructor checks, and instrumentation compilation. The E2E runner selects only a dedicated test AVD and supplies the local fixture endpoint and clock. Set `SFN_ANDROID_DEDICATED_AVD` to the exact name if it differs from `sfn-android31-native` or `sfn-android36-native`. The regular suite covers retirement and the compatibility worker. Run the track-map fixture tests using the separate command above.
 
 Retain logs, HTML/XML reports, screenshots, and APK hashes for UI test runs. Test launch overrides require an in-process instrumentation gate in debug builds and are always ignored by release and optimized builds. Ordinary external intents cannot reset app data or select a fixture endpoint.
 

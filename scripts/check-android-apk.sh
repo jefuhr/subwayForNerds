@@ -18,22 +18,24 @@ fi
 
 printf 'Checking packaged reflection constructors: %s\n' "$sfn_apk"
 sfn_failures=0
-for sfn_class in \
-	androidx.work.impl.WorkDatabase_Impl \
-	nyc.juliet.subwaysfornerds.widgets.ui.RefreshWidgetAction; do
-	if sfn_constructor_output="$("$sfn_analyzer" dex code --class "$sfn_class" --method '<init>()V' "$sfn_apk" 2>&1)" &&
-		awk '
+sfn_check_constructor() {
+	local sfn_class="$1" sfn_descriptor="$2" sfn_constructor_output
+	if sfn_constructor_output="$("$sfn_analyzer" dex code --class "$sfn_class" --method "$sfn_descriptor" "$sfn_apk" 2>&1)" &&
+		awk -v descriptor="$sfn_descriptor" '
 			/^[ \t]*\.method[ \t]+/ && /(^|[ \t])public([ \t]|$)/ &&
-			/(^|[ \t])constructor([ \t]|$)/ && /[ \t]<init>\(\)V([ \t]|$)/ { found = 1 }
+			/(^|[ \t])constructor([ \t]|$)/ && $NF == descriptor { found = 1 }
 			END { exit !found }
 		' <<< "$sfn_constructor_output"; then
-		printf 'PASS %s public <init>()V\n' "$sfn_class"
+		printf 'PASS %s public %s\n' "$sfn_class" "$sfn_descriptor"
 	else
-		printf 'FAIL %s is missing a packaged public zero-argument constructor\n' "$sfn_class" >&2
+		printf 'FAIL %s is missing packaged public %s\n' "$sfn_class" "$sfn_descriptor" >&2
 		printf '%s\n' "$sfn_constructor_output" >&2
 		sfn_failures=$((sfn_failures + 1))
 	fi
-done
+}
+sfn_check_constructor androidx.work.impl.WorkDatabase_Impl '<init>()V'
+sfn_check_constructor nyc.juliet.subwaysfornerds.widgets.ui.RefreshWidgetAction '<init>()V'
+sfn_check_constructor nyc.juliet.subwaysfornerds.fleet.FleetDownloadWorker '<init>(Landroid/content/Context;Landroidx/work/WorkerParameters;)V'
 
 if [[ "$sfn_failures" -ne 0 ]]; then
 	printf 'APK reflection checks failed: %s\n' "$sfn_failures" >&2

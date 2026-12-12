@@ -40,4 +40,3 @@ import kotlinx.serialization.Serializable
 	@EncodeDefault(NEVER) val next: FleetNextStop? = null,
 )
 @Serializable data class FleetSnapshot(val cars: List<ConsistCar>, val namespace: String, val observation: FleetSnapshotObservation)
-@Serializable data class FleetOfflineCounts(val cars: Int, val consists: Int, val events: Int, val assertions: Int)

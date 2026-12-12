@@ -191,8 +191,8 @@ class HttpOfflineFlowTest {
 				network.io { AndroidSettingsStore(network.context).load() }.trainFavorites.cars == listOf(car.id)
 			}
 			network.screenshot("fleet-live-car-details")
-			assertTrue("The fleet history heading should show the seven-day window", scrollIn("fleetDetails", hasText("Observed changes · last 7 days")))
-			network.screenshot("fleet-live-history")
+			assertTrue("The fleet history heading should work with any server retention window", scrollIn("fleetDetails", hasText("Observed changes")))
+			network.screenshot("fleet-live-observed-changes")
 			assertNoRetiredFleetRequests()
 		}
 	}

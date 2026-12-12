@@ -1,6 +1,11 @@
 package nyc.juliet.subwaysfornerds.ui
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.TrainFavorites
@@ -8,6 +13,8 @@ import nyc.juliet.subwaysfornerds.core.TransitJson
 import nyc.juliet.subwaysfornerds.core.TripDetail
 import nyc.juliet.subwaysfornerds.data.AndroidSettingsStore
 import nyc.juliet.subwaysfornerds.data.AndroidTransitCache
+import nyc.juliet.subwaysfornerds.data.awaitFleetStorageUnlock
+import nyc.juliet.subwaysfornerds.data.finishFleetRetirement
 import nyc.juliet.subwaysfornerds.data.removeLegacyFleetFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +27,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class FleetRetirementTest {
 	@get:Rule val storage = TemporaryFolder()
 
@@ -91,6 +99,102 @@ class FleetRetirementTest {
 		removeLegacyFleetFiles(root)
 		assertEquals(listOf(neighboring), root.listFiles()!!.toList())
 		assertEquals("keep", neighboring.readText())
+	}
+
+	@Test fun lockedStartupWaitsAndRemovesFleetOnFirstUnlockInTheSameProcess() = runTest {
+		val root = storage.newFolder()
+		val fleet = File(root, "fleet-v1").apply { mkdir() }
+		File(fleet, "active.json").writeText("old fleet")
+		var unlocked = false
+		var signal: (() -> Unit)? = null
+		var attempts = 0
+		val migration = launch {
+			awaitFleetStorageUnlock({ unlocked }) { onUnlock ->
+				signal = onUnlock
+				AutoCloseable { signal = null }
+			}
+			attempts++
+			removeLegacyFleetFiles(root)
+		}
+
+		runCurrent()
+		assertTrue(fleet.exists())
+		assertEquals(0, attempts)
+		assertTrue(migration.isActive)
+
+		unlocked = true
+		val deliver = checkNotNull(signal)
+		deliver()
+		deliver()
+		advanceUntilIdle()
+
+		assertFalse(fleet.exists())
+		assertEquals(1, attempts)
+		assertEquals(null, signal)
+		assertTrue(migration.isCompleted)
+	}
+
+	@Test fun unlockDuringRegistrationDoesNotNeedAnotherBroadcast() = runTest {
+		var unlocked = false
+		var unregistered = false
+		awaitFleetStorageUnlock({ unlocked }) {
+			unlocked = true
+			AutoCloseable { unregistered = true }
+		}
+		assertTrue(unregistered)
+	}
+
+	@Test fun failedPromptCommitDoesNotHoldFilesAndRetriesEvenIfMemoryAlreadyLostTheFlag() = runTest {
+		val root = storage.newFolder()
+		val fleet = File(root, "fleet-v1").apply { mkdir() }
+		File(fleet, "packet.part").writeText("partial fleet")
+		var cancelled = false
+		var inMemoryFlag = true
+		var persistedFlag = true
+		var commitAttempts = 0
+		var fileAttempts = 0
+		var notificationAttempts = 0
+		val failures = mutableListOf<Exception>()
+		val migration = launch {
+			finishFleetRetirement(
+				cancelWork = { cancelled = true },
+				removeFiles = {
+					assertTrue(cancelled)
+					fileAttempts++
+					removeLegacyFleetFiles(root)
+				},
+				clearNotifications = {
+					assertTrue(cancelled)
+					if (++notificationAttempts == 1) throw IOException("Notification service temporarily unavailable")
+				},
+				promptFlagExists = { inMemoryFlag },
+				removePromptFlag = {
+					inMemoryFlag = false
+					commitAttempts++
+					if (fleet.exists() || commitAttempts == 1) false
+					else {
+						persistedFlag = false
+						true
+					}
+				},
+				onFailure = { _, error -> failures += error },
+			)
+		}
+
+		runCurrent()
+		assertFalse(fleet.exists())
+		assertFalse(inMemoryFlag)
+		assertTrue(persistedFlag)
+		assertEquals(1, commitAttempts)
+		assertEquals(1, notificationAttempts)
+
+		advanceUntilIdle()
+		assertFalse(persistedFlag)
+		assertEquals(2, commitAttempts)
+		assertEquals(2, notificationAttempts)
+		assertEquals(1, fileAttempts)
+		assertEquals(2, failures.size)
+		assertTrue(migration.isCompleted)
 	}
 
 	private fun snapshot(directory: File): Map<File, List<Byte>> =

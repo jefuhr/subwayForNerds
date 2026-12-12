@@ -11,6 +11,8 @@ import UIKit
 	private var archiveID: String? { Bundle.main.bundleIdentifier.map { $0 + ".fleet-archive" } }
 
 	func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+		// An already-unlocked background wake may never activate a scene or deliver an unlock event.
+		if application.isProtectedDataAvailable { removeLegacyFiles() }
 		guard let bundleID = Bundle.main.bundleIdentifier else { return true }
 		let prefix = bundleID + ".fleet-download."
 		BGTaskScheduler.shared.getPendingTaskRequests { requests in
@@ -23,7 +25,7 @@ import UIKit
 	}
 
 	func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
-		try? LegacyFleetCleanup.remove(from: AppModel.defaultStateDirectory)
+		removeLegacyFiles()
 	}
 
 	func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
@@ -31,6 +33,10 @@ import UIKit
 		completions.append(completionHandler)
 		cancelTransfers()
 		if drainedEvents { finishEvents() }
+	}
+
+	private func removeLegacyFiles() {
+		try? LegacyFleetCleanup.remove(from: AppModel.defaultStateDirectory)
 	}
 
 	private func cancelTransfers() {

@@ -270,7 +270,7 @@ struct FleetDetailView: View {
 						.listRowInsets(.vertical, 6)
 					}
 					if data.history.isEmpty { Text("No movement history collected for this period.").font(.subheadline).foregroundStyle(.secondary) }
-				} header: { ListHeader("Observed changes · last 7 days") } footer: {
+				} header: { ListHeader("Observed changes") } footer: {
 					Text("Latest 200 changes")
 				}
 				Section { RawJSONView(value: data, title: "Fleet identifiers & reports") }

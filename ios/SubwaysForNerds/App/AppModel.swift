@@ -138,6 +138,12 @@ final class AppModel {
 			.appendingPathComponent("SubwaysForNerds", isDirectory: true)
 	}
 
+	/// A legacy background session can wake the process before settings and the App Group are readable.
+	static func start(protectedDataAvailable: Bool, stateDirectory: URL? = nil) -> AppModel? {
+		guard protectedDataAvailable else { return nil }
+		return AppModel(stateDirectory: stateDirectory)
+	}
+
 	init(stateDirectory: URL? = nil, locationRequest: (@MainActor @Sendable () async throws -> CLLocation)? = nil) {
 		self.locationRequest = locationRequest
 		directory = stateDirectory ?? Self.defaultStateDirectory
@@ -708,8 +714,16 @@ final class AppModel {
 	func refreshSystemStatus() async {
 		let directory = directory
 		let widgetDirectory = widgetStore?.directory
+		let temporaryDirectory = legacyFleetTemporaryDirectory
 		let knownBundleBytes = appBundleBytes
 		let storage = await Task.detached(priority: .utility) {
+			let cleanupPending: Bool
+			do {
+				try LegacyFleetCleanup.remove(from: directory, temporaryDirectory: temporaryDirectory)
+				cleanupPending = false
+			} catch {
+				cleanupPending = true
+			}
 			let legacyBoards = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
 				.filter { $0.lastPathComponent.hasPrefix("board-") && $0.pathExtension == "json" }
 			let volume = StorageMeasure.volume(containing: directory)
@@ -720,6 +734,8 @@ final class AppModel {
 				catalogBytes: StorageMeasure.bytes(at: directory.appendingPathComponent("stations.json")),
 				widgetCacheBytes: widgetDirectory.map(StorageMeasure.bytes(at:)) ?? 0,
 				urlCacheBytes: Int64(URLCache.shared.currentDiskUsage),
+				legacyFleetCacheBytes: cleanupPending ? LegacyFleetCleanup.remainingBytes(in: directory, temporaryDirectory: temporaryDirectory) : 0,
+				legacyFleetCleanupPending: cleanupPending,
 				deviceFreeBytes: volume.free, deviceTotalBytes: volume.total)
 		}.value
 		appBundleBytes = storage.appBundleBytes

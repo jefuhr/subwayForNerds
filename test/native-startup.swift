@@ -56,7 +56,10 @@ struct NativeStartupTests {
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		try await lockedFleetUpgrade(directory: directory.appendingPathComponent("locked"))
 		try await residualFleetStorage(directory: directory.appendingPathComponent("residual"))
-		if CommandLine.arguments.contains("--fleet-retirement-review") { return }
+		if CommandLine.arguments.contains("--fleet-retirement-review") {
+			try await offlineRegressions(directory: directory.appendingPathComponent("offline"))
+			return
+		}
 		try transferFilterRegressions(directory: directory.appendingPathComponent("transfer-filters"))
 		try await transferBoardingRegressions(directory: directory.appendingPathComponent("transfer-boarding"))
 		let stations = [
@@ -511,14 +514,15 @@ struct NativeStartupTests {
 		try await store.saveTrip(TripDetail(train: Train(key: "automatic", feed: "gtfs", tripId: "automatic", route: "1", destination: "Fixture", direction: "NORTH", timestamp: earlier, stops: [])), endpoint: endpoint)
 		let widget = WidgetSharedStore(directory: directory.appendingPathComponent("Widgets"))
 		try widget.save(WidgetSharedState(favorites: settings.favorites, stations: [station], endpoint: endpoint, offline: settings.offline))
-		let retainedFolders = [transitDirectory, widget.directory]
-		var retained = [settingsURL, backupURL]
-		for folder in retainedFolders {
+		func files(in folder: URL) throws -> [URL] {
 			let items = try expectValue(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]), "Retained files must be readable before the locked launch")
+			var files: [URL] = []
 			for case let url as URL in items {
-				if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { retained.append(url) }
+				if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { files.append(url) }
 			}
+			return files
 		}
+		let retained = [settingsURL, backupURL] + (try files(in: transitDirectory)) + (try files(in: widget.directory))
 		let original = try retained.map { try Data(contentsOf: $0) }
 		let fleet = directory.appendingPathComponent("FleetDownload")
 		try FileManager.default.createDirectory(at: fleet, withIntermediateDirectories: false)
@@ -541,6 +545,10 @@ struct NativeStartupTests {
 		try expect(try Data(contentsOf: settingsURL) == original[0], "Unlock and fleet cleanup must not rewrite settings")
 		try expect(try widget.load().favorites == settings.favorites && widget.load().offline == settings.offline, "Widget publication must use restored favorites and limits")
 		try expect(!FileManager.default.fileExists(atPath: fleet.path), "First unlock must retry fleet cleanup")
+		app.toggleFavorite("103")
+		let edited = try expectValue(try DeviceSettingsStore(fileURL: settingsURL).load(), "Settings must remain readable after a post-unlock edit")
+		try expect(edited.settings.favorites == [station.id, "103"] && edited.settings.trainFavorites == settings.trainFavorites && edited.settings.offline == settings.offline,
+			"An edit after unlock must preserve the previously saved favorites and cache limits")
 		print("PASS: locked upgrade defers writes and eviction, then restores nondefault limits, favorites, automatic transit, and widgets")
 	}
 
@@ -556,7 +564,9 @@ struct NativeStartupTests {
 		let app = AppModel(stateDirectory: directory)
 		await app.refreshSystemStatus()
 		let pending = try expectValue(app.systemStatus?.storage, "Storage measurement must complete with leftover fleet files")
-		try expect(pending.legacyFleetCacheBytes == 3072 && pending.cacheBytes >= 3072, "App storage must include the protected pack and matching staging files while cleanup is blocked")
+		let otherCache = pending.transitCacheBytes + pending.catalogBytes + pending.widgetCacheBytes + pending.urlCacheBytes
+		try expect(pending.legacyFleetCacheBytes == 3072 && pending.cacheBytes == otherCache + 3072, "Cache storage must include the protected pack and matching staging files while cleanup is blocked")
+		try expect(pending.totalAppBytes == pending.appBundleBytes + pending.settingsBytes + otherCache + 3072, "Total app storage must include the residual fleet bytes")
 		try expect(pending.legacyFleetCleanupPending, "Storage status must show cleanup is still pending")
 
 		try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fleet.path)

@@ -28,21 +28,26 @@ public struct AppStorageBreakdown: Sendable, Equatable {
 	public var widgetCacheBytes: Int64
 	/// URLCache's on-disk HTTP responses.
 	public var urlCacheBytes: Int64
+	/// Readable bytes in the retired fleet cache and its temporary staging directories.
+	public var legacyFleetCacheBytes: Int64
+	public var legacyFleetCleanupPending: Bool
 	public var deviceFreeBytes: Int64?
 	public var deviceTotalBytes: Int64?
 
-	public init(appBundleBytes: Int64 = 0, settingsBytes: Int64 = 0, transitCacheBytes: Int64 = 0, catalogBytes: Int64 = 0, widgetCacheBytes: Int64 = 0, urlCacheBytes: Int64 = 0, deviceFreeBytes: Int64? = nil, deviceTotalBytes: Int64? = nil) {
+	public init(appBundleBytes: Int64 = 0, settingsBytes: Int64 = 0, transitCacheBytes: Int64 = 0, catalogBytes: Int64 = 0, widgetCacheBytes: Int64 = 0, urlCacheBytes: Int64 = 0, legacyFleetCacheBytes: Int64 = 0, legacyFleetCleanupPending: Bool = false, deviceFreeBytes: Int64? = nil, deviceTotalBytes: Int64? = nil) {
 		self.appBundleBytes = appBundleBytes
 		self.settingsBytes = settingsBytes
 		self.transitCacheBytes = transitCacheBytes
 		self.catalogBytes = catalogBytes
 		self.widgetCacheBytes = widgetCacheBytes
 		self.urlCacheBytes = urlCacheBytes
+		self.legacyFleetCacheBytes = legacyFleetCacheBytes
+		self.legacyFleetCleanupPending = legacyFleetCleanupPending
 		self.deviceFreeBytes = deviceFreeBytes
 		self.deviceTotalBytes = deviceTotalBytes
 	}
 
-	public var cacheBytes: Int64 { transitCacheBytes + catalogBytes + widgetCacheBytes + urlCacheBytes }
+	public var cacheBytes: Int64 { transitCacheBytes + catalogBytes + widgetCacheBytes + urlCacheBytes + legacyFleetCacheBytes }
 	/// Everything the app wrote after installation.
 	public var userDataBytes: Int64 { settingsBytes + cacheBytes }
 	public var totalAppBytes: Int64 { appBundleBytes + userDataBytes }

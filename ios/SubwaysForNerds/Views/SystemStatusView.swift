@@ -47,6 +47,9 @@ struct SystemStatusView: View {
 				storageRow(.appBundle, storage, identifier: "systemStatusAppBundleStorage")
 				storageRow(.settings, storage, identifier: "systemStatusSettingsStorage")
 				storageRow(.cache, storage, identifier: "systemStatusCacheStorage", detail: cacheDetail(storage))
+				if storage.legacyFleetCleanupPending {
+					Notice(text: "Cleanup of old fleet files is pending. The total may omit files that are unavailable.")
+				}
 				LabeledContent("Available on device", value: storage.deviceFreeBytes.map { free in
 					bytes(free) + (storage.deviceTotalBytes.map { " of \(bytes($0))" } ?? "")
 				} ?? "Unknown").font(.subheadline).accessibilityIdentifier("systemStatusDeviceFreeStorage")
@@ -88,7 +91,8 @@ struct SystemStatusView: View {
 
 	private func cacheDetail(_ storage: AppStorageBreakdown) -> String {
 		let usage = app.offlineUsage.map { " (\($0.boardCount) boards, \($0.tripCount) trips)" } ?? ""
-		return "Offline boards and trips \(bytes(storage.transitCacheBytes))\(usage) · station catalog \(bytes(storage.catalogBytes)) · widget and HTTP cache \(bytes(storage.widgetCacheBytes + storage.urlCacheBytes))"
+		let legacy = storage.legacyFleetCacheBytes > 0 ? " · remaining fleet files \(bytes(storage.legacyFleetCacheBytes))" : ""
+		return "Offline boards and trips \(bytes(storage.transitCacheBytes))\(usage) · station catalog \(bytes(storage.catalogBytes)) · widget and HTTP cache \(bytes(storage.widgetCacheBytes + storage.urlCacheBytes))\(legacy)"
 	}
 
 	private func networkSection(_ status: SystemStatusSnapshot?) -> some View {

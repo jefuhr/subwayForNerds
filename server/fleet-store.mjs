@@ -1,10 +1,15 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
 const family = type => /^R160[AB]?$/.test(type || '') ? 'R160' : type;
 const source = 'https://data.ny.gov/d/kir5-i9xt';
 const carNumberOrder = new Intl.Collator(undefined, { numeric: true });
+const eventRetentionSeconds = 7 * 86400;
+const cleanupBatchSize = 5000;
+const busyTimeoutMs = 3000;
 export class FleetStore {
   constructor(file) {
     this.current = new Map();
@@ -13,7 +18,8 @@ export class FleetStore {
       const version = this.db.prepare('SELECT MAX(version) AS v FROM migrations').get().v;
       if (version !== 1) { this.db.close(); throw new Error('Unsupported fleet schema; restore a compatible backup'); }
     }
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${busyTimeoutMs};
+      PRAGMA journal_size_limit=67108864;
       CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS cars(id TEXT PRIMARY KEY, data TEXT NOT NULL, last TEXT, signature TEXT);
       CREATE TABLE IF NOT EXISTS assertions(id TEXT PRIMARY KEY, car_id TEXT NOT NULL, data TEXT NOT NULL);
@@ -25,6 +31,9 @@ export class FleetStore {
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, data TEXT NOT NULL);
       INSERT OR IGNORE INTO migrations VALUES(1);`);
     if (this.db.prepare('SELECT MAX(version) AS v FROM migrations').get().v !== 1) throw new Error('Unsupported fleet schema; restore a compatible backup');
+    const { file: dbFile } = this.db.prepare("SELECT file FROM pragma_database_list WHERE name='main'").get();
+    this.walFile = dbFile ? dbFile + '-wal' : null;
+    this.lastCheckpoint = null;
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -159,10 +168,34 @@ export class FleetStore {
     }
     if (!cars.length) return undefined;
     const ids = cars.map(c => c.id), params = ids.map(() => '?').join(',');
-    const history = this.db.prepare(`SELECT DISTINCT e.id,e.data,e.timestamp FROM events e JOIN event_cars ec ON ec.event_id=e.id WHERE ec.car_id IN (${params}) AND e.timestamp>=? ${members.length ? "AND json_extract(e.data, '$.consistId')=?" : ''} ORDER BY e.timestamp DESC LIMIT 200`).all(...ids, now - 30 * 86400, ...(members.length ? [id] : [])).map(r => JSON.parse(r.data));
+    const history = this.db.prepare(`SELECT DISTINCT e.id,e.data,e.timestamp FROM events e JOIN event_cars ec ON ec.event_id=e.id WHERE ec.car_id IN (${params}) AND e.timestamp>=? ${members.length ? "AND json_extract(e.data, '$.consistId')=?" : ''} ORDER BY e.timestamp DESC LIMIT 200`).all(...ids, now - eventRetentionSeconds, ...(members.length ? [id] : [])).map(r => JSON.parse(r.data));
     return { cars, history, generatedAt: now };
   }
-  cleanup(now) { this.db.prepare('DELETE FROM events WHERE timestamp<?').run(now - 30 * 86400); }
+  async cleanup(now) {
+    const remove = this.db.prepare(`DELETE FROM events WHERE rowid IN (
+      SELECT rowid FROM events WHERE timestamp<? ORDER BY timestamp LIMIT ?
+    )`);
+    const cutoff = now - eventRetentionSeconds;
+    // Each statement commits its cascades before the worker handles other requests.
+    while (remove.run(cutoff, cleanupBatchSize).changes === cleanupBatchSize) await setImmediate();
+
+    // Record contention immediately so a pinned WAL reader does not stall the fleet worker.
+    this.db.exec('PRAGMA busy_timeout=0');
+    try {
+      const { busy, log, checkpointed } = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
+    } finally {
+      this.db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
+    }
+  }
+  health() {
+    let walSizeBytes = 0;
+    if (this.walFile) {
+      try { walSizeBytes = statSync(this.walFile, { throwIfNoEntry: false })?.size ?? 0; }
+      catch { walSizeBytes = null; }
+    }
+    return { walSizeBytes, lastCheckpoint: this.lastCheckpoint };
+  }
   backup(destination) { this.db.prepare('VACUUM INTO ?').run(destination); }
   close() { this.db.close(); }
 }

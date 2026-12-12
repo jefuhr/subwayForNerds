@@ -1,5 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { FleetCar, FleetDetail, FleetPage, FleetSnapshot } from '../shared/fleet';
+export interface FleetDatabaseHealth {
+  walSizeBytes: number | null;
+  lastCheckpoint: { busy: number; logFrames: number; checkpointedFrames: number; ranAt: string } | null;
+}
 export function readFleetCars(db: DatabaseSync, now: number, current?: Map<string, string>): FleetCar[];
 export class FleetStore {
   constructor(file: string);
@@ -10,7 +14,8 @@ export class FleetStore {
   list(query: Record<string, string>, now: number): FleetPage;
   detail(id: string, now: number): FleetDetail | undefined;
   all(now: number): FleetCar[];
-  cleanup(now: number): void;
+  cleanup(now: number): Promise<void>;
+  health(): FleetDatabaseHealth;
   backup(destination: string): void;
   close(): void;
 }

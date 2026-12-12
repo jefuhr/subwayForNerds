@@ -56,9 +56,13 @@ stop,” not “at.”
 
 Changes of station/status, route, order or trip generate events. Repeated polls
 update the latest report without duplicating unchanged history. Events are shared
-between member cars and kept for 30 days; latest reports and source assertions
-are retained indefinitely. Detail responses show the latest 200 matching events.
+between member cars and kept for seven days. Latest reports and source assertions
+are retained indefinitely. Detail responses show up to 200 matching events from
+the previous seven days, including events at the cutoff.
 Historical formations remain queryable after their members change assignments.
+At startup and daily, cleanup deletes older events and their car links in
+independent batches of up to 5,000 events. Fleet requests can run between
+batches. A restart resumes cleanup against the remaining expired events.
 
 ## Storage, backup and recovery
 
@@ -81,10 +85,21 @@ and use the backup command with the snapshot as input and a fresh database path
 in a new state directory. Point `STATE_DIR` there and restart. Do not overwrite or
 delete the original database/WAL files. Existing JSON feed caches are optional.
 
+The fleet connection configures a 64 MiB journal size limit for WAL reuse and
+attempts a `TRUNCATE` checkpoint after cleanup. An active read transaction can
+still prevent truncation and let the WAL grow past the limit. Deleted events
+free pages inside `fleet.sqlite` for reuse. A separate compaction is required to
+reduce the main database file size.
+
 `/api/v1/fleet/health` reports database initialization/errors independently of
-train-feed health. API failures are isolated to fleet requests. Work queued for
-the database is drained on graceful shutdown. Migration and backup tests use
-temporary databases, never the production state directory.
+train-feed health. `lastCheckpoint` gives the latest cleanup checkpoint result
+in this process, with `busy` (1 when blocked), `logFrames`, `checkpointedFrames`,
+and an ISO 8601 `ranAt` timestamp. It is null when the worker is unavailable or
+has yet to record a checkpoint result. `walSizeBytes` is the WAL file size
+at request time, with zero for a missing WAL and null when unavailable.
+API failures are isolated to fleet requests. Work queued for the database is
+drained on graceful shutdown. Migration and backup tests use temporary databases,
+never the production state directory.
 
 ## Interfaces
 
@@ -92,7 +107,7 @@ temporary databases, never the production state directory.
   `equipment`, `route`, `yard`, `retired=true`, `page`. Pages contain at most 100
   groups, with all member car identities searchable. Unknown categories match none.
 - `GET fleet/cars/:id` and `GET fleet/consists/:id`: URL-encoded stable identity,
-  provenance, latest reports and 30-day history. Missing identity returns 404.
+  provenance, latest reports and seven-day history. Missing identity returns 404.
 - `GET trips/transfers?key=…&stopId=…&sequence=…`: unique stop visit, incoming
   arrival (explicit departure fallback), connections in the following 30 minutes,
   raw gaps, and freshness. An ambiguous or removed visit returns an explanation.

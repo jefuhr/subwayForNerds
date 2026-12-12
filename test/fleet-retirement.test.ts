@@ -141,7 +141,10 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
         const fleet = await app.inject('/subwaysForNerds/api/v1/fleet?q=4149');
         assert.equal(fleet.statusCode, 200);
         assert.ok(fleet.json().rows.length);
-        assert.deepEqual((await app.inject('/subwaysForNerds/api/v1/fleet/health')).json(), { available: true, error: null, offline: { available: false, generatedAt: null, error: null }, offlineV2: { available: false, error: null } });
+        const { lastCheckpoint, walSizeBytes, ...health } = (await app.inject('/subwaysForNerds/api/v1/fleet/health')).json();
+        assert.deepEqual(health, { available: true, error: null, offline: { available: false, generatedAt: null, error: null }, offlineV2: { available: false, error: null } });
+        assert.equal(lastCheckpoint.busy, 0);
+        assert.equal(walSizeBytes, (await stat(join(dir, 'fleet.sqlite-wal'))).size);
         const board = await app.inject('/subwaysForNerds/api/v1/stations/602/board');
         assert.equal(board.statusCode, 200);
         assert.ok(board.json().departures.length);

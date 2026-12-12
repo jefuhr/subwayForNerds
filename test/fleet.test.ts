@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { FleetStore } from '../server/fleet-store.mjs';
 import { fleetSnapshot } from '../server/fleet';
 import type { FleetSnapshot } from '../shared/fleet';
@@ -67,19 +68,63 @@ test('sourced home yards, aliases and linked sets remain independent of observat
     assert.equal(db.detail('nyct:R160:1', now + 31 * 86400)!.cars[0].estimatedYard, undefined);
   } finally { db.close(); }
 });
-test('backup and restart preserve last seen; retention removes events, never the last report', async () => {
+test('backup and restart preserve last seen; detail and cleanup include the seven-day boundary', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-test-'));
   let db: FleetStore | undefined;
   try {
-    db = new FleetStore(join(dir, 'fleet.sqlite')); db.observe([snapshot()], now);
+    db = new FleetStore(join(dir, 'fleet.sqlite'));
+    db.observe([snapshot(['1', '2'], now - 2, 'Old')], now);
+    db.observe([snapshot(['1', '2'], now - 1, 'Boundary')], now);
+    db.observe([snapshot()], now);
     db.backup(join(dir, 'backup.sqlite')); db.close();
     db = new FleetStore(join(dir, 'backup.sqlite'));
     assert.equal(db.detail('nyct:R160:1', now)!.cars[0].last!.timestamp, now);
     assert.equal(db.detail('nyct:R160:1', now)!.cars[0].reporting, false);
-    db.cleanup(now + 31 * 86400);
-    assert.equal(db.detail('nyct:R160:1', now + 31 * 86400)!.history.length, 0);
-    assert.equal(db.detail('nyct:R160:1', now + 31 * 86400)!.cars[0].last!.timestamp, now);
+    const cleanupTime = now + 7 * 86400 - 1;
+    const history = [now, now - 1];
+    const consistId = db.detail('nyct:R160:1', now)!.cars[0].last!.consistId;
+    assert.deepEqual(db.detail('nyct:R160:1', cleanupTime)!.history.map(event => event.timestamp), history);
+    assert.deepEqual(db.detail(consistId, cleanupTime)!.history.map(event => event.timestamp), history);
+    await db.cleanup(cleanupTime);
+    assert.deepEqual(db.db.prepare('SELECT timestamp FROM events ORDER BY timestamp DESC').all().map(event => event.timestamp), history);
+    await db.cleanup(cleanupTime + 2);
+    assert.equal(db.detail('nyct:R160:1', cleanupTime + 2)!.history.length, 0);
+    assert.equal(db.detail('nyct:R160:1', cleanupTime + 2)!.cars[0].last!.timestamp, now);
   } finally { db?.close(); await rm(dir, { recursive: true, force: true }); }
+});
+test('cleanup commits bounded cascading deletes, yields to writes, and resumes after interruption', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-cleanup-'));
+  const file = join(dir, 'fleet.sqlite');
+  const cutoff = now - 7 * 86400;
+  let store = new FleetStore(file);
+  try {
+    store.db.prepare(`WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<22000)
+      INSERT INTO events SELECT 'old-' || n, ? + n - 22001, '{}' FROM ids`).run(now - 31 * 86400);
+    store.db.exec(`INSERT INTO event_cars SELECT id, 'nyct:R160:1' FROM events;
+      INSERT INTO event_cars SELECT id, 'nyct:R160:2' FROM events;
+      CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON events WHEN old.id='old-5001'
+      BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END;`);
+
+    const cleanup = async () => store.cleanup(now);
+    const interrupted = assert.rejects(cleanup(), /simulated interruption/);
+    const writer = new DatabaseSync(file);
+    try {
+      assert.equal(writer.prepare('SELECT count(*) AS n FROM events').get()!.n, 17000);
+      writer.prepare('INSERT INTO events VALUES (?, ?, ?)').run('recent', cutoff + 1, '{}');
+      writer.prepare('INSERT INTO event_cars VALUES (?, ?)').run('recent', 'nyct:R160:1');
+    } finally { writer.close(); await interrupted; }
+
+    store.close();
+    store = new FleetStore(file);
+    assert.equal(store.db.prepare('PRAGMA journal_size_limit').get()!.journal_size_limit, 67108864);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM event_cars').get()!.n, 34001);
+    assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+    store.db.exec('DROP TRIGGER interrupt_cleanup');
+    await store.cleanup(now);
+    assert.deepEqual(store.db.prepare('SELECT id FROM events').all().map(event => event.id), ['recent']);
+    assert.deepEqual(store.db.prepare('SELECT event_id FROM event_cars').all().map(link => link.event_id), ['recent']);
+    assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 test('next stop skips the current platform, skipped and passed predictions', () => {
   const train: Train = { key: 't', tripId: 't', route: 'E', feed: 'gtfs-ace', destination: 'End', direction: 'NORTH', timestamp: now, alerts: [],

@@ -154,7 +154,7 @@ test('fleet is lazy, searchable, grouped, and exposes car history without overfl
   await expect(page.locator('.fleet-row')).toHaveCount(1);
   await expect(page.locator('.fleet-row')).toContainText('5 cars');
   await page.locator('.fleet-row').click();
-  await expect(page.getByText('Observed changes · last 30 days', { exact: true })).toBeVisible();
+  await expect(page.getByText('Observed changes · last 7 days', { exact: true })).toBeVisible();
   await expect(page.locator('.fleet-next')).toContainText('Next stop:');
   expect(await page.locator('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.getByRole('button', { name: 'Back to fleet', exact: true }).click();

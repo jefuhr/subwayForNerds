@@ -82,12 +82,21 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
     try { const data = await service.fleet.detail(req.params.id, nowSeconds()); return data ? send(req, reply, data) : reply.code(404).send({ error: 'Car or consist has not been recorded' }); }
     catch { return reply.code(503).send({ error: 'Fleet database unavailable; departures are unaffected' }); }
   });
-  app.get(api + '/fleet/health', () => ({
-    available: !!service.fleet?.initialized && !service.fleet.error, error: service.fleet?.error || null,
-    // Keep the legacy health shape without consulting retired publishers.
-    offline: { available: false, generatedAt: null, error: null },
-    offlineV2: { available: false, error: null },
-  }));
+  app.get(api + '/fleet/health', () => {
+    const fleet = service.fleet;
+    const database = fleet?.databaseHealth;
+    return {
+      available: !!fleet?.initialized && !fleet.error, error: fleet?.error || null,
+      lastCheckpoint: database?.lastCheckpoint ?? null, walSizeBytes: database?.walSizeBytes ?? null,
+      sampledAt: database?.sampledAt ?? null, cleanup: database?.cleanup ?? null,
+      observationError: fleet?.observationError ?? null,
+      droppedSnapshots: fleet?.droppedSnapshots ?? 0, droppedObservations: fleet?.droppedObservations ?? 0,
+      lastDropAt: fleet?.lastDropAt ?? null,
+      // Keep the legacy health shape without consulting retired publishers.
+      offline: { available: false, generatedAt: null, error: null },
+      offlineV2: { available: false, error: null },
+    };
+  });
   registerRetiredFleetRoutes(app, api);
 	app.get(api + '/health', () => {
 		const now = nowSeconds();

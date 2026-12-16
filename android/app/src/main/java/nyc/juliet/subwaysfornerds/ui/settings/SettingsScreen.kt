@@ -87,7 +87,7 @@ fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActi
 		section("brand") {
 			row {
 				Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-					Image(painterResource(R.drawable.kitty), contentDescription = null, modifier = Modifier.size(44.dp))
+					Image(painterResource(R.drawable.commuter_cat), contentDescription = null, modifier = Modifier.size(44.dp))
 					Text("subways for nerds.", style = TextRoles.headline)
 				}
 			}

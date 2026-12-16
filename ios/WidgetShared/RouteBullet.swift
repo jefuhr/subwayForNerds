@@ -8,19 +8,7 @@ struct RouteBullet: View {
 	var diameter: Double?
 	/// Tinted widgets draw every view in one color, so the label is cut out of its badge instead.
 	var knockout = false
-	private var color: Color {
-		switch route {
-		case "1", "2", "3": Color(hex: 0xEE352E)
-		case "4", "5", "6", "6X": Color(hex: 0x00933C)
-		case "7", "7X": Color(hex: 0xB933AD)
-		case "A", "C", "E": Color(hex: 0x0039A6)
-		case "B", "D", "F", "FX", "M": Color(hex: 0xFF6319)
-		case "N", "Q", "R", "W": Color(hex: 0xFCCC0A)
-		case "G": Color(hex: 0x6CBE45)
-		case "J", "Z": Color(hex: 0x996633)
-		default: Color(hex: 0x62666B)
-		}
-	}
+	private var color: Color { Color(hex: TrackMapRoutes.color(route)) }
 	var body: some View {
 		if let diameter { sized(diameter) }
 		else if let regional = Display.regionalRoute(route) {

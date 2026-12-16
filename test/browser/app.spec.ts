@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { startOriginFixture, unusedLoopbackPort } from './origin-fixture';
+import { routeColor } from '../../shared/route-colors';
 
 // A controlling service worker can bypass Playwright request interception.
 // Keep synthetic API responses deterministic; the installed-shell test uses the real worker.
@@ -182,6 +183,19 @@ test('fleet mobile search remains above a simulated keyboard', async ({ page, is
   expect(input!.y + input!.height).toBeLessThan(410);
   expect(await page.getByRole('textbox', { name: 'Search fleet', exact: true }).evaluate(el => getComputedStyle(el).fontSize)).toBe('16px');
   expect(await page.locator('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+test('subway bullets render the official MTA line colors', async ({ page }, testInfo) => {
+  await page.goto('./?station=602');
+  await page.locator('.station-name-button').click();
+  await page.getByRole('textbox', { name: 'Search stations' }).fill('Times Sq');
+  const bullets = page.locator('.station-result .route-bullet:not(.njt-route):not(.path-route)');
+  await expect(bullets.first()).toBeVisible();
+  const rendered = await bullets.evaluateAll(els => els.map(el => ({ route: el.getAttribute('title') || '', fill: getComputedStyle(el).backgroundColor })));
+  const rgb = (hex: string) => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  expect(rendered.length).toBeGreaterThan(8);
+  for (const { route, fill } of rendered) expect(fill, route).toBe(rgb(routeColor(route)));
+  expect(rendered.map(r => r.route)).toEqual(expect.arrayContaining(['1', '7', 'A', 'N', 'S']));
+  await page.locator('.station-results').screenshot({ path: `artifacts/browser/route-bullets-${testInfo.project.name}.png` });
 });
 test('all themes and station context render without overflow', async ({ page }) => {
   await page.goto('./?station=602');

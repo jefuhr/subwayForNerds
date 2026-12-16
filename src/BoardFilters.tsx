@@ -2,15 +2,17 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, MoveVertical } from 'lucide-react';
 import { NJT_LINES } from '../shared/njt';
 import { PATH_ROUTES } from '../shared/path';
+import { routeColor } from '../shared/route-colors';
 import { routeFilterKey } from '../shared/transfer-filters';
 
 /** Station board filter controls, shared by boards and transfer views. */
 export const displayRoute = routeFilterKey;
-const routeColor = (route: string) => /^[123]$/.test(route) ? 'red' : /^[456]/.test(route) ? 'green' : /^7/.test(route) ? 'purple' : /^[ACE]$/.test(route) ? 'blue' : /^(B|D|F|FX|M)$/.test(route) ? 'orange' : /^[NQRW]$/.test(route) ? 'yellow' : route === 'G' ? 'lime' : /^[JZ]$/.test(route) ? 'brown' : 'gray';
+/** Ink only: fills come from the official MTA table in shared/route-colors. */
+const routeInk = (route: string) => /^[NQRW]$/.test(route) ? 'yellow' : route === 'G' ? 'lime' : '';
 export function Bullet({ route, small = false }: { route: string; small?: boolean }) {
   if (NJT_LINES[route]) return <span className={`route-bullet njt-route ${small ? 'small' : ''}`} style={{ background: NJT_LINES[route].color }} title={'NJ Transit ' + NJT_LINES[route].name}>{NJT_LINES[route].label}</span>;
   if (route.startsWith('PATH')) return <span className={`route-bullet path-route ${small ? 'small' : ''}`} style={{ background: PATH_ROUTES[route]?.color }} title={'PATH ' + (PATH_ROUTES[route]?.label || '')}>{PATH_ROUTES[route]?.label || 'PATH'}</span>;
-  return <span className={`route-bullet ${routeColor(route)} ${small ? 'small' : ''}`} title={route}>{displayRoute(route)}</span>;
+  return <span className={`route-bullet ${routeInk(route)} ${small ? 'small' : ''}`} style={{ '--route-bg': routeColor(route) } as React.CSSProperties} title={route}>{displayRoute(route)}</span>;
 }
 export function DirectionFilters({ stationId, direction, setDirection, label = 'Direction filters' }: { stationId: string; direction: string; setDirection: (value: string) => void; label?: string }) {
   return <div className="direction-filters" role="group" aria-label={label}>{(stationId.startsWith('path-') ? [['ALL', 'All directions'], ['TO_NY', 'To New York'], ['TO_NJ', 'To New Jersey']] : [['ALL', 'All directions'], ['NORTH', 'Northbound'], ['SOUTH', 'Southbound']]).map(([id, name]) => <button key={id} aria-label={name} title={name} aria-pressed={direction === id} onClick={() => setDirection(id)}>{id === 'ALL' ? <MoveVertical size={19} /> : (id === 'NORTH' || id === 'TO_NY') ? <ArrowUp size={19} /> : <ArrowDown size={19} />}</button>)}</div>;

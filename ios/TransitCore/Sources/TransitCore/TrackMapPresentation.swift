@@ -181,18 +181,21 @@ public enum TrackMapRoutes {
 		return Set((accepted.trains.map(\.route) + zones).filter(isMapRoute)).sorted { rank[$0]! < rank[$1]! }
 	}
 
-	/// The same colors as the app's route bullets.
+	/// Official MTA line colors (data.ny.gov MTA Colors, 3uhz-sej2), shared by the bullets and the track map.
+	/// Must match shared/route-colors.ts and Android's routeColor; test/route-colors.test.ts checks all three.
 	public static func color(_ route: String) -> UInt32 {
 		switch route {
-		case "1", "2", "3": 0xEE352E
-		case "4", "5", "6", "6X": 0x00933C
-		case "7", "7X": 0xB933AD
-		case "A", "C", "E": 0x0039A6
-		case "B", "D", "F", "FX", "M": 0xFF6319
-		case "N", "Q", "R", "W": 0xFCCC0A
-		case "G": 0x6CBE45
-		case "J", "Z": 0x996633
-		default: 0x62666B
+		case "1", "2", "3": 0xD82233
+		case "4", "4X", "5", "5X", "6", "6X": 0x009952
+		case "7", "7X": 0x9A38A1
+		case "A", "C", "E": 0x0062CF
+		case "B", "D", "F", "FX", "M": 0xEB6800
+		case "N", "Q", "R", "W": 0xF6BC26
+		case "G": 0x799534
+		case "J", "Z": 0x8E5C33
+		case "L", "S", "GS", "FS", "H": 0x7C858C
+		case "SI", "SIR": 0x08179C
+		default: 0x7C858C
 		}
 	}
 

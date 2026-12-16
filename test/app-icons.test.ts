@@ -84,6 +84,16 @@ test("the manifest and service worker list every web icon", () => {
 	assert.match(worker, /const CACHE = 'sfn-shell-icons3-__BUILD_VERSION__';/);
 });
 
+test("the sidebar logo fills its tile with no theme fill behind it", () => {
+	const css = text("src/styles.css");
+	const rule = (selector: string) => css.match(new RegExp(`(?:^|\\})${selector.replace(/[.[\]"]/g, "\\$&")}\\{([^}]*)\\}`))?.[1];
+	// The tile keeps its 43x49 footprint and corner radius; the theme accent no longer shows behind the icon.
+	assert.equal(rule(".logo-mark"), "width:43px;height:49px;display:grid;place-items:center;border-radius:12px;overflow:hidden");
+	// The square icon covers the taller tile without stretching: only lavender margin is cropped at the sides.
+	assert.equal(rule(".logo-mark img"), "display:block;width:100%;height:100%;object-fit:cover");
+	assert.doesNotMatch(css, /\.logo-mark\{[^}]*background/);
+});
+
 test("every launcher icon and in-app logo has its pinned bytes", () => {
 	for (const [name, digest] of Object.entries(pinned)) assert.equal(sha256(bytes(name)), digest, name);
 });

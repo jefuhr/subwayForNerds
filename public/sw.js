@@ -1,4 +1,5 @@
-const CACHE = 'sfn-shell-__BUILD_VERSION__';
+// Bump the icons revision whenever public/ icon art changes so installed PWAs refetch it.
+const CACHE = 'sfn-shell-icons2-__BUILD_VERSION__';
 const scope = new URL(self.registration.scope);
 const assets = [/* __PRECACHE__ */];
 self.addEventListener('install', event => {

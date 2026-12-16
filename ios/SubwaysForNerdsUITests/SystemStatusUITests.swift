@@ -12,6 +12,11 @@ import XCTest
 		XCTAssertTrue(settings.waitForExistence(timeout: 10))
 		settings.tap()
 
+		let offlineSettings = app.buttons["offlineSettings"]
+		reveal(offlineSettings, in: app)
+		XCTAssertTrue(offlineSettings.isHittable)
+		XCTAssertFalse(app.staticTexts["Offline fleet"].exists)
+		capture("Settings with offline boards and trains", in: app)
 		let entry = app.buttons["systemStatusSettings"]
 		reveal(entry, in: app)
 		XCTAssertTrue(entry.isHittable)
@@ -22,24 +27,31 @@ import XCTest
 		// Rows leave the accessibility tree once scrolled away, so each is checked as it appears.
 		let expected = [
 			"systemStatusAppBundleStorage": "App bundle", "systemStatusSettingsStorage": "Settings", "systemStatusCacheStorage": "Cache",
-			// A fresh install has no fleet pack.
-			"systemStatusFleetStorage": "Not downloaded", "systemStatusDeviceFreeStorage": "Available on device",
+			"systemStatusDeviceFreeStorage": "Available on device",
 			"systemStatusNetworkStrength": "Signal & link quality", "systemStatusRamUsed": "App RAM used",
 			"systemStatusThermalState": "Thermal state", "systemStatusLowPowerMode": "Low Power Mode"
 		]
-		for identifier in ["systemStatusAppBundleStorage", "systemStatusSettingsStorage", "systemStatusCacheStorage", "systemStatusFleetStorage", "systemStatusDeviceFreeStorage", "systemStatusNetworkStrength", "systemStatusRamUsed", "systemStatusThermalState", "systemStatusLowPowerMode"] {
+		for identifier in ["systemStatusAppBundleStorage", "systemStatusSettingsStorage", "systemStatusCacheStorage", "systemStatusDeviceFreeStorage", "systemStatusNetworkStrength", "systemStatusRamUsed", "systemStatusThermalState", "systemStatusLowPowerMode"] {
 			let element = app.descendants(matching: .any)[identifier]
 			reveal(element, in: app)
 			XCTAssertTrue(element.exists, "\(identifier) is missing")
 			XCTAssertTrue(element.label.contains(expected[identifier]!), "\(identifier) reads \(element.label)")
+			if identifier == "systemStatusDeviceFreeStorage" {
+				XCTAssertFalse(app.descendants(matching: .any)["systemStatusFleetStorage"].exists)
+				capture("System status storage", in: app)
+			}
 		}
 		let refresh = app.buttons["refreshSystemStatus"]
 		reveal(refresh, in: app)
 		refresh.tap()
 		XCTAssertTrue(app.descendants(matching: .any)["systemStatusLowPowerMode"].waitForExistence(timeout: 5))
 
+		capture("System status diagnostics", in: app)
+	}
+
+	private func capture(_ name: String, in app: XCUIApplication) {
 		let screenshot = XCTAttachment(screenshot: app.screenshot())
-		screenshot.name = "System status"
+		screenshot.name = name
 		screenshot.lifetime = .keepAlways
 		add(screenshot)
 	}

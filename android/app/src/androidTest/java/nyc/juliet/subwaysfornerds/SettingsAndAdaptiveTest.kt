@@ -44,6 +44,8 @@ class SettingsFlowTest {
 	@Test fun offlineSettingsUseDirectControls() {
 		openSettings()
 		compose.onNodeWithTag("settingsScreen").performScrollToNode(hasTestTag("offlineSettings"))
+		compose.onNodeWithTag("fleetPackScope").assertDoesNotExist()
+		compose.onRoot().saveScreenshot("settings-offline-entry")
 		compose.onNodeWithTag("offlineSettings").performClick()
 		compose.waitUntilAtLeastOneExists(hasTestTag("offlineSettingsScreen"), 5_000)
 		compose.onNodeWithTag("offlineDepartures_increment").performClick()
@@ -63,7 +65,9 @@ class SettingsFlowTest {
 		// The installed APK is never empty, so a nonzero total proves the collector ran on the device.
 		compose.waitUntilAtLeastOneExists(hasTestTag("systemStatusAppApkStorage") and !hasText("0 bytes", substring = true), 10_000)
 		compose.onNodeWithTag("systemStatusTotalStorage").assertIsDisplayed()
-		compose.onNodeWithTag("systemStatusFleetStorage").assertTextContains("Not downloaded", substring = true)
+		compose.onNodeWithTag("systemStatusCacheStorage").assertExists()
+		compose.onNodeWithTag("systemStatusFleetStorage").assertDoesNotExist()
+		compose.onRoot().saveScreenshot("settings-storage")
 		compose.onNodeWithTag("systemStatusScreen").performScrollToNode(hasTestTag("systemStatusRamUsed"))
 		compose.onNodeWithTag("systemStatusRamUsed").assertIsDisplayed()
 		compose.onNodeWithTag("systemStatusScreen").performScrollToNode(hasTestTag("refreshSystemStatus"))
@@ -104,7 +108,7 @@ class SettingsFlowTest {
 		openSettings()
 		compose.onNodeWithText("subways for nerds.").assertExists()
 		// Every section still has its rows; only the prose that explains how they work is gone.
-		for (anchor in listOf("combinedStationsSettings", "widgetStationSelectionSettings", "widgetBackgroundLocation", "offlineSettings", "fleetPackScope", "exportSettings", "systemStatusSettings", "createGithubIssue")) {
+		for (anchor in listOf("combinedStationsSettings", "widgetStationSelectionSettings", "widgetBackgroundLocation", "offlineSettings", "exportSettings", "systemStatusSettings", "createGithubIssue")) {
 			compose.onNodeWithTag("settingsScreen").performScrollToNode(hasTestTag(anchor))
 			compose.onNodeWithTag(anchor).assertExists()
 			assertNoText(*SETTINGS_PROSE)
@@ -132,9 +136,9 @@ class SettingsFlowTest {
 			compose.onNodeWithTag("systemStatusScreen").performScrollToNode(hasTestTag(anchor))
 			assertNoText(*SYSTEM_STATUS_PROSE)
 		}
-		// Sizes, counts and status stay: they are data, not explanation.
-		compose.onNodeWithTag("systemStatusScreen").performScrollToNode(hasTestTag("systemStatusFleetStorage"))
-		compose.onNodeWithTag("systemStatusFleetStorage").assertTextContains("Not downloaded", substring = true)
+		// Keep the storage measurements on the screen.
+		compose.onNodeWithTag("systemStatusScreen").performScrollToNode(hasTestTag("systemStatusCacheStorage"))
+		compose.onNodeWithTag("systemStatusCacheStorage").assertIsDisplayed()
 	}
 
 	private fun assertNoText(vararg phrases: String) {
@@ -144,7 +148,7 @@ class SettingsFlowTest {
 	private companion object {
 		val SETTINGS_PROSE = arrayOf(
 			"Know the system. Make your next move.", "Applies to the app and widgets.", "Widgets use your station selection", "Off by default. When on",
-			"Boards you view, nearby boards", "Prepare to see the archive size", "Move combined stations, hidden lines", "App storage breakdown, network signal",
+			"Boards you view, nearby boards", "Move combined stations, hidden lines", "App storage breakdown, network signal",
 			"Use a reachable API base address", "Times are predictions, not promises. Location finds",
 		)
 		val OFFLINE_PROSE = arrayOf(

@@ -17,16 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,12 +38,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import nyc.juliet.subwaysfornerds.R
 import nyc.juliet.subwaysfornerds.core.PRODUCTION_API_BASE
 import nyc.juliet.subwaysfornerds.core.Units
 import nyc.juliet.subwaysfornerds.ui.AppModel
-import nyc.juliet.subwaysfornerds.ui.ByteCounts
 import nyc.juliet.subwaysfornerds.ui.Labels
 import nyc.juliet.subwaysfornerds.ui.account.AccountModel
 import nyc.juliet.subwaysfornerds.ui.components.ActionButton
@@ -54,15 +49,11 @@ import nyc.juliet.subwaysfornerds.ui.components.ChipRow
 import nyc.juliet.subwaysfornerds.ui.components.ChoiceChip
 import nyc.juliet.subwaysfornerds.ui.components.LinkButton
 import nyc.juliet.subwaysfornerds.ui.components.ListScreen
-import nyc.juliet.subwaysfornerds.ui.components.LoadingBar
 import nyc.juliet.subwaysfornerds.ui.components.NavigationRow
 import nyc.juliet.subwaysfornerds.ui.components.Notice
 import nyc.juliet.subwaysfornerds.ui.components.RowContainer
 import nyc.juliet.subwaysfornerds.ui.components.section
-import nyc.juliet.subwaysfornerds.ui.counted
-import nyc.juliet.subwaysfornerds.ui.easternDate
 import nyc.juliet.subwaysfornerds.ui.fleet.SwitchRow
-import nyc.juliet.subwaysfornerds.ui.navigation.AppTab
 import nyc.juliet.subwaysfornerds.ui.navigation.Route
 import nyc.juliet.subwaysfornerds.ui.theme.AppTheme
 import nyc.juliet.subwaysfornerds.ui.theme.TextRoles
@@ -79,10 +70,6 @@ interface SettingsActions {
 
 @Composable
 fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActions, open: (Route) -> Unit, wide: Boolean) {
-	val fleet = model.fleet
-	val scope = rememberCoroutineScope()
-	var confirmDelete by rememberSaveable { mutableStateOf(false) }
-	LaunchedEffect(Unit) { fleet.loadFacets() }
 	ListScreen("Settings", tag = "settingsScreen") {
 		section("brand") {
 			row {
@@ -154,59 +141,6 @@ fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActi
 				)
 			}
 		}
-		section("fleet", header = "Offline fleet") {
-			row { NavigationRow("Download scope", { open(Route.FleetPackScope) }, Modifier.testTag("fleetPackScope"), subtitle = fleet.selection.scopeDescription, enabled = !fleet.isDownloading) }
-			val saved = fleet.offlineManifest
-			if (saved != null) row {
-				RowContainer {
-					Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-						LabeledValue("Saved", easternDate(saved.generatedAt, model.timeFormat))
-						LabeledValue("Saved size", ByteCounts.file(saved.byteLength))
-						Text("${counted(saved.counts.cars)} cars · ${counted(saved.counts.events)} movement events", style = TextRoles.caption)
-						Text("History: ${easternDate(saved.historyStart, model.timeFormat)} – ${easternDate(saved.historyEnd, model.timeFormat)}", style = TextRoles.caption, color = palette.muted)
-						Text(saved.pack?.selection?.scopeDescription ?: "All cars · Previously saved retained history", style = TextRoles.caption, modifier = Modifier.testTag("savedFleetScope"))
-						saved.pack?.let { Text("${counted(it.counts.matchedCars)} selected cars + ${counted(it.counts.linkedCars)} linked cars", style = TextRoles.caption) }
-					}
-				}
-			}
-			fleet.availablePack?.let { pack ->
-				row {
-					RowContainer {
-						Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-							LabeledValue("Archive size", ByteCounts.file(pack.archiveByteLength), Modifier.testTag("fleetPackArchiveSize"))
-							LabeledValue("Saved-size estimate", ByteCounts.file(pack.estimatedSavedByteLength), Modifier.testTag("fleetPackSavedEstimate"))
-							LabeledValue("Linked cars", counted(pack.counts.linkedCars))
-							Text("${counted(pack.counts.matchedCars)} selected cars · ${counted(pack.counts.cars)} cars including linked members · ${counted(pack.counts.events)} movement events", style = TextRoles.caption)
-							Text("Prepared ${easternDate(pack.generatedAt, model.timeFormat)}", style = TextRoles.caption, color = palette.muted)
-						}
-					}
-				}
-			}
-			if (fleet.isDownloading) {
-				row {
-					RowContainer {
-						if (fleet.isPreparing) { val load = fleet.packLoad; LoadingBar("Preparing fleet pack", load.fraction?.toFloat(), load.percentLabel, load.spokenPercent, load.detail, Modifier.testTag("preparingFleetPack")) }
-						else { val load = fleet.downloadLoad; LoadingBar("Downloading fleet pack", load.fraction?.toFloat(), load.percentLabel, load.spokenPercent, load.detail, Modifier.testTag("fleetDownloadProgress")) }
-					}
-				}
-				row { ActionButton(if (fleet.isPreparing) "Cancel preparation" else "Cancel download", { fleet.cancel() }, Modifier.padding(start = 4.dp).testTag("cancelFleetDownload")) }
-			} else row {
-				Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-					if (fleet.availablePack != null) ActionButton(if (saved == null) "Download fleet" else "Update fleet download", { fleet.startDownload() }, Modifier.testTag("downloadFleet"), enabled = fleet.store != null)
-					androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-					ActionButton(if (fleet.availablePack == null) "Prepare download" else "Prepare again", { fleet.prepare() }, Modifier.testTag("checkFleetDownload"), enabled = fleet.store != null && model.connected)
-				}
-			}
-			if (saved != null) row {
-				Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-					ActionButton("Browse saved fleet", { fleet.useSavedFleet = true; model.navigator.select(AppTab.FLEET) }, Modifier.testTag("openSavedFleet"))
-					androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-					if (!fleet.isDownloading) ActionButton("Delete download", { confirmDelete = true }, Modifier.testTag("deleteFleetDownload"), destructive = true)
-				}
-			}
-			if (fleet.store == null) row { RowContainer { Notice("Download storage is unavailable. Try reopening the app.") } }
-			fleet.error?.let { message -> row { RowContainer { Notice(message) } } }
-		}
 		section("transfer", header = "Move your settings") {
 			row { ActionButton("Export settings", { actions.exportSettings() }, Modifier.padding(start = 4.dp).testTag("exportSettings")) }
 			row { ActionButton("Import settings", { actions.importSettings() }, Modifier.padding(start = 4.dp).testTag("importSettings")) }
@@ -231,13 +165,6 @@ fun SettingsScreen(model: AppModel, account: AccountModel, actions: SettingsActi
 			row { LinkButton("Report an issue on GitHub", "https://github.com/jefuhr/subwayForNerds/issues/new", Modifier.padding(start = 4.dp).testTag("createGithubIssue")) }
 		}
 	}
-	if (confirmDelete) AlertDialog(
-		onDismissRequest = { confirmDelete = false },
-		title = { Text("Delete the saved fleet?") },
-		text = { Text("You can download a new copy whenever you are connected.") },
-		confirmButton = { TextButton(onClick = { confirmDelete = false; scope.launch { fleet.delete() } }, modifier = Modifier.testTag("confirmDeleteFleet")) { Text("Delete download", color = palette.danger) } },
-		dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel", color = palette.action) } },
-	)
 }
 
 @Composable

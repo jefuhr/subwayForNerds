@@ -5,14 +5,13 @@ import Foundation
 /// so totals match what the offline store reports for its own entries.
 public struct AppStorageBreakdown: Sendable, Equatable {
 	public enum Category: String, Sendable, Equatable, CaseIterable, Identifiable {
-		case appBundle, settings, cache, fleet
+		case appBundle, settings, cache
 		public var id: String { rawValue }
 		public var title: String {
 			switch self {
 			case .appBundle: "App bundle"
 			case .settings: "Settings"
 			case .cache: "Cache"
-			case .fleet: "Downloaded fleet"
 			}
 		}
 	}
@@ -29,26 +28,28 @@ public struct AppStorageBreakdown: Sendable, Equatable {
 	public var widgetCacheBytes: Int64
 	/// URLCache's on-disk HTTP responses.
 	public var urlCacheBytes: Int64
-	/// The saved fleet pack.
-	public var fleetBytes: Int64
+	/// Readable bytes in the retired fleet cache and its temporary staging directories.
+	public var legacyFleetCacheBytes: Int64
+	public var legacyFleetCleanupPending: Bool
 	public var deviceFreeBytes: Int64?
 	public var deviceTotalBytes: Int64?
 
-	public init(appBundleBytes: Int64 = 0, settingsBytes: Int64 = 0, transitCacheBytes: Int64 = 0, catalogBytes: Int64 = 0, widgetCacheBytes: Int64 = 0, urlCacheBytes: Int64 = 0, fleetBytes: Int64 = 0, deviceFreeBytes: Int64? = nil, deviceTotalBytes: Int64? = nil) {
+	public init(appBundleBytes: Int64 = 0, settingsBytes: Int64 = 0, transitCacheBytes: Int64 = 0, catalogBytes: Int64 = 0, widgetCacheBytes: Int64 = 0, urlCacheBytes: Int64 = 0, legacyFleetCacheBytes: Int64 = 0, legacyFleetCleanupPending: Bool = false, deviceFreeBytes: Int64? = nil, deviceTotalBytes: Int64? = nil) {
 		self.appBundleBytes = appBundleBytes
 		self.settingsBytes = settingsBytes
 		self.transitCacheBytes = transitCacheBytes
 		self.catalogBytes = catalogBytes
 		self.widgetCacheBytes = widgetCacheBytes
 		self.urlCacheBytes = urlCacheBytes
-		self.fleetBytes = fleetBytes
+		self.legacyFleetCacheBytes = legacyFleetCacheBytes
+		self.legacyFleetCleanupPending = legacyFleetCleanupPending
 		self.deviceFreeBytes = deviceFreeBytes
 		self.deviceTotalBytes = deviceTotalBytes
 	}
 
-	public var cacheBytes: Int64 { transitCacheBytes + catalogBytes + widgetCacheBytes + urlCacheBytes }
+	public var cacheBytes: Int64 { transitCacheBytes + catalogBytes + widgetCacheBytes + urlCacheBytes + legacyFleetCacheBytes }
 	/// Everything the app wrote after installation.
-	public var userDataBytes: Int64 { settingsBytes + cacheBytes + fleetBytes }
+	public var userDataBytes: Int64 { settingsBytes + cacheBytes }
 	public var totalAppBytes: Int64 { appBundleBytes + userDataBytes }
 
 	public func bytes(_ category: Category) -> Int64 {
@@ -56,7 +57,6 @@ public struct AppStorageBreakdown: Sendable, Equatable {
 		case .appBundle: appBundleBytes
 		case .settings: settingsBytes
 		case .cache: cacheBytes
-		case .fleet: fleetBytes
 		}
 	}
 
@@ -229,7 +229,7 @@ public enum StorageMeasure {
 
 	public static func bytes(at urls: [URL]) -> Int64 { urls.reduce(0) { $0 + bytes(at: $1) } }
 
-	/// Free space counts what iOS would purge for an important write, like a fleet download.
+	/// Free space includes what iOS would purge for an important write.
 	public static func volume(containing url: URL) -> (free: Int64?, total: Int64?) {
 		let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey])
 		let important = values?.volumeAvailableCapacityForImportantUsage.flatMap { $0 > 0 ? $0 : nil }

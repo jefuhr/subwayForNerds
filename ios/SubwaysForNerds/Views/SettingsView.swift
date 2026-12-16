@@ -11,7 +11,7 @@ struct SettingsView: View {
 		List {
 			Section {
 				HStack(spacing: 12) {
-					Image("Kitty").resizable().scaledToFit().frame(width: 44, height: 44).accessibilityHidden(true)
+					Image("CommuterCat").resizable().scaledToFit().frame(width: 44, height: 44).accessibilityHidden(true)
 					Text("subways for nerds.").font(.headline)
 				}
 				.listRowInsets(.vertical, 8)

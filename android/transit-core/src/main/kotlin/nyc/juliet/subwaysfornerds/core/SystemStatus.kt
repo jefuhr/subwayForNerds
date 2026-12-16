@@ -13,18 +13,18 @@ data class AppStorageBreakdown(
 	val widgetCacheBytes: Long = 0,
 	/** The system-managed cache directory, which Android may clear. */
 	val httpCacheBytes: Long = 0,
-	val fleetBytes: Long = 0,
+	/** Previous fleet downloads still awaiting removal. */
+	val retiredFleetBytes: Long = 0,
 	val deviceFreeBytes: Long? = null,
 	val deviceTotalBytes: Long? = null,
 ) {
-	val cacheBytes: Long get() = transitCacheBytes + widgetCacheBytes + httpCacheBytes
-	val userDataBytes: Long get() = settingsBytes + cacheBytes + fleetBytes
+	val cacheBytes: Long get() = transitCacheBytes + widgetCacheBytes + httpCacheBytes + retiredFleetBytes
+	val userDataBytes: Long get() = settingsBytes + cacheBytes
 	val totalAppBytes: Long get() = appApkBytes + userDataBytes
 
 	val appFraction: Double get() = fraction(appApkBytes)
 	val settingsFraction: Double get() = fraction(settingsBytes)
 	val cacheFraction: Double get() = fraction(cacheBytes)
-	val fleetFraction: Double get() = fraction(fleetBytes)
 
 	/** One category's share of the app's total, 0 when nothing was measured. */
 	fun fraction(bytes: Long): Double = if (totalAppBytes > 0) (bytes.toDouble() / totalAppBytes).coerceIn(0.0, 1.0) else 0.0

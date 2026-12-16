@@ -18,7 +18,7 @@ fi
 
 set +e
 ./android/gradlew -p android --console=plain \
-	:transit-core:test :fleet-offline:testDebugUnitTest :app:testDebugUnitTest \
+	:transit-core:test :app:testDebugUnitTest \
 	:app:lintDebug :app:assembleDebug :app:assembleRelease :app:assembleOptimized "$@" \
 	2>&1 | tee "$sfn_result_dir/gradle.log"
 sfn_gradle_status=${PIPESTATUS[0]}
@@ -38,7 +38,7 @@ from pathlib import Path
 import hashlib, json, shutil, sys
 out = Path(sys.argv[1])
 artifacts = []
-for module in ['app', 'transit-core', 'fleet-offline']:
+for module in ['app', 'transit-core']:
     reports = Path('android') / module / 'build/reports'
     if reports.is_dir():
         shutil.copytree(reports, out / module, dirs_exist_ok=True)

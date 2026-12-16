@@ -6,4 +6,4 @@ dependencyResolutionManagement {
 	repositories { google(); mavenCentral() }
 }
 rootProject.name = "SubwaysForNerds"
-include(":app", ":transit-core", ":fleet-offline")
+include(":app", ":transit-core")

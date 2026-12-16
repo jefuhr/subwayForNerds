@@ -38,16 +38,15 @@ Open `android/` in Android Studio if desired. Android Studio is optional for com
 ## Architecture and Data
 
 - `transit-core` owns Kotlin HTTP contracts, ETags, transit/display rules, portable settings, and account logic.
-- The legacy `fleet-offline` module remains in older app builds and native tests until the separate app migration.
 - `app` owns Compose navigation, local storage adapters, location, lifecycle, settings, and Glance widgets.
 
 The production API is `https://subwaysfornerds.juliet.nyc/api/v1/`. The known legacy `https://juliet.nyc/subwaysForNerds/api/v1/` alias is normalized to this origin; unrelated development endpoints remain separate. Source timestamps, arrival times, fetch success, and vehicle positions remain distinct. Times display in `America/New_York`. Cached predictions and car reports retain their provenance; offline history never establishes a current assignment.
 
 The native app covers stations and favorite paging, MTA/SIR/PATH/NJT boards, train details and connections, service changes, station context, fleet history, combined stations, line visibility, and all ten themes. On wide windows, list/detail layouts adapt to the available space.
 
-Settings transfer through the same validated `.nerds` v4 format as web and iOS, including v1–v3 migrations. Imports show a replacement preview before changing saved preferences. Location, credentials, cached transit data, active rides, and downloaded fleet files remain device-local.
+Settings transfer through the same validated `.nerds` v4 format as web and iOS, including v1–v3 migrations. Imports show a replacement preview before changing saved preferences. Location, credentials, cached transit data, and active rides remain device-local.
 
-Offline cache quotas and retention protect manually saved trips and the active ride. Fleet downloads are retired on the server. Older builds may still have the download controls and can browse previously installed fleet data, but preparations and new downloads fail. The native removal and local cleanup are separate from the server change.
+Offline cache quotas and retention protect manually saved trips and the active ride. The Fleet tab requires a connection to search and load car and consist details. Upgrading removes fleet packs and partial downloads from this device. Automatic board and trip saving, manually saved trips, active rides, widgets, favorites, and settings continue to work.
 
 ## Local Track Map Resources
 

@@ -322,7 +322,6 @@ class NativeNetworkAcceptanceRule : TestRule {
 				settingsStore = DeviceSettingsStorage(AndroidSettingsStore(app)),
 				cache = { value -> AndroidTransitCache(app, value) },
 				transit = { value -> ClientTransitService(TransitClient(value, http)) },
-				fleet = null,
 				location = NoDeviceLocation(),
 				widgets = widgets,
 				clock = if (now != null) ({ now }) else ({ System.currentTimeMillis() / 1000.0 }),

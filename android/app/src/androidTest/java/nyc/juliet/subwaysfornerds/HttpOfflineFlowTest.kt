@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToLog
 import androidx.compose.ui.test.swipeUp
@@ -32,6 +33,7 @@ import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.OfflineIdentity
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.TripDetail
+import nyc.juliet.subwaysfornerds.data.AndroidSettingsStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -151,11 +153,55 @@ class HttpOfflineFlowTest {
 			network.screenshot("09-reopened-saved-offline")
 
 			assertEquals("No request may succeed after connectivity loss: ${network.gate.passed.drop(passedBeforeLoss)}", passedBeforeLoss, network.gate.passed.size)
+			assertNoRetiredFleetRequests()
 			assertTrue("Requests left the fixture origin: ${network.gate.foreign}", network.gate.foreign.isEmpty())
 			evidence.note("after loss: ${network.gate.refused.size} requests refused by the gate, ${network.gate.failed.size} failed at the socket, none succeeded")
 		} finally {
 			scenario.close()
 		}
+	}
+
+	@Test
+	fun liveFleetSearchDetailAndFavoritesUseOnlyLiveRoutes() {
+		val server = network.requireRecordedServer()
+		val query = "4145"
+		val car = network.io { network.client().fleet(mapOf("q" to query, "view" to "cars")).rows }
+			.first { it.kind == "car" && it.cars.single().number == query }
+		network.persist(Settings(), server.station)
+		network.installApp()
+		val preflight = network.gate.passed.size
+
+		ActivityScenario.launch(MainActivity::class.java).use {
+			await("the board") { exists("boardScreen") }
+			node("tab_fleet").performClick()
+			await("the fleet browser") { exists("fleetSearch") }
+			assertTrue(scrollIn("fleetBrowser", hasText("Individual cars")))
+			compose.onNode(hasText("Individual cars")).performClick()
+			node("fleetSearch").performTextReplacement(query)
+			await("the live fleet search request") {
+				network.gate.passed.drop(preflight).any { it.contains("/fleet?") && it.contains("q=$query") && it.contains("view=cars") }
+			}
+			await("the fleet results to render") { !exists("fleetLoading") }
+			assertTrue("The matching car is visible", scrollIn("fleetBrowser", hasTestTag("fleet_${car.id}")))
+			network.screenshot("fleet-live-search")
+			node("fleet_${car.id}").performClick()
+			await("the live car detail request") { network.gate.passed.drop(preflight).any { it.contains("/fleet/cars/") } }
+			tapInScreen("fleetDetails", "favoriteCar_${car.id}")
+			await("the car favorite to persist") {
+				network.io { AndroidSettingsStore(network.context).load() }.trainFavorites.cars == listOf(car.id)
+			}
+			network.screenshot("fleet-live-car-details")
+			assertTrue("The fleet history heading should work with any server retention window", scrollIn("fleetDetails", hasText("Observed changes")))
+			network.screenshot("fleet-live-observed-changes")
+			assertNoRetiredFleetRequests()
+		}
+	}
+
+	private fun assertNoRetiredFleetRequests() {
+		val retired = (network.gate.passed + network.gate.failed + network.gate.refused + network.gate.foreign)
+			.filter { it.contains("/fleet/offline/") }
+		assertTrue("Retired fleet requests were attempted: $retired", retired.isEmpty())
+		network.evidence.note("Retired fleet request count: ${retired.size}")
 	}
 
 	// MARK: Recorded data

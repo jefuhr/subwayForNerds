@@ -28,8 +28,6 @@ import nyc.juliet.subwaysfornerds.core.AndroidAuthPending
 import nyc.juliet.subwaysfornerds.core.AuthConfig
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.PRODUCTION_API_BASE
 import nyc.juliet.subwaysfornerds.core.Settings
@@ -120,8 +118,6 @@ class FixtureTransitService(var online: Boolean = true) : TransitService {
 		respond("fleetDetail:$kind:$id", progress)
 		return TransitJson.decodeFromString(FleetDetail.serializer(), asset("fleet-detail.json"))
 	}
-	override suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob = throw IOException("Fleet packs are not recorded.")
-	override suspend fun fleetPackStatus(jobID: String): FleetPackJob = throw IOException("Fleet packs are not recorded.")
 }
 
 class FixtureLocation(var permission: LocationPermission = LocationPermission.NOT_REQUESTED, var location: StationLocation? = null) : LocationSource {
@@ -189,7 +185,6 @@ object FixtureEnvironment {
 				settingsStore = settingsStorage(DeviceSettingsStorage(AndroidSettingsStore(app))),
 				cache = { endpoint -> cache(app, endpoint) },
 				transit = { transit },
-				fleet = null,
 				location = location,
 				widgets = widgets,
 				clock = { FIXTURE_NOW },

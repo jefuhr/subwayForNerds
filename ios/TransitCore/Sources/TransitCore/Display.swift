@@ -8,6 +8,16 @@ public struct Countdown: Sendable, Equatable {
 	public init(value: String, unit: String) { self.value = value; self.unit = unit }
 }
 
+/// How an MTA route symbol is drawn (issue #38): a circle, or a diamond for
+/// express service, with black letters only on the yellow N/Q/R/W.
+public struct RouteSymbol: Sendable, Equatable {
+	public let label: String
+	public let express: Bool
+	public let darkInk: Bool
+	public init(label: String, express: Bool, darkInk: Bool) { self.label = label; self.express = express; self.darkInk = darkInk }
+	public var accessibilityName: String { "Line \(label)\(express ? " express" : "")" }
+}
+
 public struct RegionalRoute: Sendable, Equatable {
 	public let label: String
 	public let name: String
@@ -197,6 +207,14 @@ public enum Display {
 
 	public static func displayRoute(_ route: String) -> String {
 		["GS": "S", "FS": "S", "H": "S", "SI": "SIR"][route] ?? route
+	}
+
+	/// The MTA route symbol for a subway route; nil for PATH and NJ Transit, which use name badges.
+	public static func routeSymbol(_ route: String) -> RouteSymbol? {
+		guard regionalRoute(route) == nil, !route.hasPrefix("NJT-") else { return nil }
+		let express = route.count == 2 && route.hasSuffix("X")
+		let label = express ? String(route.prefix(1)) : displayRoute(route)
+		return RouteSymbol(label: label, express: express, darkInk: ["N", "Q", "R", "W"].contains(label))
 	}
 
 	public static func regionalRoute(_ route: String) -> RegionalRoute? {

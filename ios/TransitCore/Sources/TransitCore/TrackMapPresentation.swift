@@ -199,7 +199,7 @@ public enum TrackMapRoutes {
 		}
 	}
 
-	public static func darkInk(_ route: String) -> Bool { ["N", "Q", "R", "W", "G", "B", "D", "F", "FX", "M"].contains(route) }
+	public static func darkInk(_ route: String) -> Bool { Display.routeSymbol(route)?.darkInk ?? false }
 }
 
 /// How often the map overlay redraws: per frame only while a train in view is moving,

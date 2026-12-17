@@ -1,0 +1,7 @@
+texgyreheros-bold.otf (also shipped in the Android app as res/font/tex_gyre_heros_bold.otf)
+is the unmodified TeX Gyre Heros Bold, version 2.004, from the TeX Gyre collection
+by GUST e-foundry. It is distributed under the GUST Font License (LaTeX Project
+Public License 1.3c), included here as GUST-FONT-LICENSE.txt.
+
+The complete TeX Gyre Heros distribution is available from CTAN:
+https://ctan.org/pkg/tex-gyre-heros

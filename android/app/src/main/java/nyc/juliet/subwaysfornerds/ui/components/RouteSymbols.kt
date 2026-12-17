@@ -1,0 +1,80 @@
+package nyc.juliet.subwaysfornerds.ui.components
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.content.res.ResourcesCompat
+import nyc.juliet.subwaysfornerds.R
+import nyc.juliet.subwaysfornerds.core.Display
+import nyc.juliet.subwaysfornerds.core.RouteSymbol
+
+/**
+ * Subway bullets are drawn to match the MTA route symbols (issue #38): Helvetica Bold
+ * letters (TeX Gyre Heros, a GUST-licensed Helvetica clone, since Android has no Helvetica),
+ * a diamond for express service, and black letters only on the yellow N/Q/R/W.
+ */
+val RouteFont = FontFamily(Font(R.font.tex_gyre_heros_bold, FontWeight.Bold))
+
+fun routeSymbolFor(route: String): RouteSymbol = Display.routeSymbol(route) ?: RouteSymbol(Display.displayRoute(route), express = false, darkInk = false)
+
+object RouteSymbolGeometry {
+	/** Letters fill about half the circle, like the MTA's; diamonds and three-letter names use less. */
+	fun labelSize(symbol: RouteSymbol, side: Float): Float =
+		side * 0.62f * (if (symbol.express) 0.78f else 1f) * (if (symbol.label.length > 1) 0.56f else 1f)
+
+	/** A square standing on its corner, drawn slightly outside its frame so it reads at the same weight as the round bullets. */
+	fun diamond(width: Float, height: Float = width): List<Pair<Float, Float>> {
+		val dx = width * 0.09f; val dy = height * 0.09f
+		return listOf(width / 2 to -dy, width + dx to height / 2, width / 2 to height + dy, -dx to height / 2)
+	}
+}
+
+object RouteDiamondShape : Shape {
+	override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+		val points = RouteSymbolGeometry.diamond(size.width, size.height)
+		return Outline.Generic(Path().apply {
+			moveTo(points[0].first, points[0].second)
+			points.drop(1).forEach { (x, y) -> lineTo(x, y) }
+			close()
+		})
+	}
+}
+
+/** The bullet as a bitmap, for widgets: Glance can neither load a bundled font nor clip to a diamond. */
+fun routeSymbolBitmap(context: Context, route: String, sizePx: Int): Bitmap {
+	val symbol = routeSymbolFor(route)
+	val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+	val canvas = Canvas(bitmap)
+	val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = routeColor(route).toArgb() }
+	// The diamond reaches 9% past its frame, so shrink the frame until it fits the bitmap.
+	val frame = if (symbol.express) sizePx / 1.18f else sizePx.toFloat()
+	val offset = (sizePx - frame) / 2
+	if (symbol.express) {
+		val points = RouteSymbolGeometry.diamond(frame)
+		val path = android.graphics.Path().apply {
+			moveTo(points[0].first + offset, points[0].second + offset)
+			points.drop(1).forEach { (x, y) -> lineTo(x + offset, y + offset) }
+			close()
+		}
+		canvas.drawPath(path, fill)
+	} else canvas.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, fill)
+	val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+		color = routeInk(route).toArgb()
+		typeface = ResourcesCompat.getFont(context, R.font.tex_gyre_heros_bold)
+		textSize = RouteSymbolGeometry.labelSize(symbol, frame)
+		textAlign = Paint.Align.CENTER
+	}
+	canvas.drawText(symbol.label, sizePx / 2f, sizePx / 2f - (ink.ascent() + ink.descent()) / 2, ink)
+	return bitmap
+}

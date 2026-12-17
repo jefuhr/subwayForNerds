@@ -184,18 +184,38 @@ test('fleet mobile search remains above a simulated keyboard', async ({ page, is
   expect(await page.getByRole('textbox', { name: 'Search fleet', exact: true }).evaluate(el => getComputedStyle(el).fontSize)).toBe('16px');
   expect(await page.locator('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
-test('subway bullets render the official MTA line colors', async ({ page }, testInfo) => {
+mockedTest('subway bullets match the MTA route symbols', async ({ page }, testInfo) => {
+  // Issue #38: official colors, Helvetica Bold, express diamonds, and black letters only on N/Q/R/W.
+  const routes = ['1', '6', '6X', '7X', 'A', 'FX', 'G', 'L', 'N', 'Q', 'GS', 'SI'];
+  await page.route('**/api/v1/stations/602/board', async route => {
+    const response = await route.fetch(), board = await response.json();
+    const seed = board.departures[0];
+    board.departures = routes.map((line, i) => ({ ...seed, key: `NORTH-${line}`, direction: 'NORTH', route: line, time: 1788656500 + i * 60 }));
+    await route.fulfill({ response, json: board });
+  });
   await page.goto('./?station=602');
-  await page.locator('.station-name-button').click();
-  await page.getByRole('textbox', { name: 'Search stations' }).fill('Times Sq');
-  const bullets = page.locator('.station-result .route-bullet:not(.njt-route):not(.path-route)');
+  const bullets = page.locator('.train-row .route-bullet');
   await expect(bullets.first()).toBeVisible();
-  const rendered = await bullets.evaluateAll(els => els.map(el => ({ route: el.getAttribute('title') || '', fill: getComputedStyle(el).backgroundColor })));
+  await page.locator('.more-trains').click();
+  await expect(bullets).toHaveCount(routes.length);
+  await page.evaluate(() => document.fonts.ready);
+  const rendered = await bullets.evaluateAll(els => els.map(el => {
+    const style = getComputedStyle(el);
+    return { route: el.getAttribute('title') || '', label: el.textContent, name: el.getAttribute('aria-label'), fill: style.backgroundColor, ink: style.color, shape: style.clipPath === 'none' ? 'circle' : 'diamond', font: style.fontFamily, weight: style.fontWeight };
+  }));
   const rgb = (hex: string) => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
-  expect(rendered.length).toBeGreaterThan(8);
-  for (const { route, fill } of rendered) expect(fill, route).toBe(rgb(routeColor(route)));
-  expect(rendered.map(r => r.route)).toEqual(expect.arrayContaining(['1', '7', 'A', 'N', 'S']));
-  await page.locator('.station-results').screenshot({ path: `artifacts/browser/route-bullets-${testInfo.project.name}.png` });
+  const express = new Set(['6X', '7X', 'FX']);
+  for (const bullet of rendered) {
+    const label = express.has(bullet.route) ? bullet.route[0] : ({ GS: 'S', SI: 'SIR' } as Record<string, string>)[bullet.route] ?? bullet.route;
+    expect(bullet, bullet.route).toMatchObject({
+      label, name: `Line ${label}${express.has(bullet.route) ? ' express' : ''}`,
+      fill: rgb(routeColor(bullet.route)), ink: /^[NQRW]$/.test(label) ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)',
+      shape: express.has(bullet.route) ? 'diamond' : 'circle', weight: '700',
+    });
+    expect(bullet.font, bullet.route).toMatch(/^"?TeX Gyre Heros"?, Helvetica/);
+  }
+  expect(await page.evaluate(() => document.fonts.check('700 16px "TeX Gyre Heros"'))).toBe(true);
+  await page.locator('.platform-groups').screenshot({ path: `artifacts/browser/route-bullets-${testInfo.project.name}.png` });
 });
 test('all themes and station context render without overflow', async ({ page }) => {
   await page.goto('./?station=602');

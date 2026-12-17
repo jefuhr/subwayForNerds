@@ -9,6 +9,10 @@ import kotlin.math.*
 enum class Freshness(val id: String) { LIVE("live"), STALE("stale"), EXPIRED("expired"), UNAVAILABLE("unavailable") }
 data class Countdown(val value: String, val unit: String)
 data class RegionalRoute(val label: String, val name: String, val colors: List<Long>)
+/** How an MTA route symbol is drawn (issue #38): a circle, or a diamond for express service, with black letters only on the yellow N/Q/R/W. */
+data class RouteSymbol(val label: String, val express: Boolean, val darkInk: Boolean) {
+	val accessibilityName: String get() = "Line $label" + if (express) " express" else ""
+}
 data class VehiclePositionDisplay(val location: String, val age: String, val lastKnown: Boolean)
 object TransitLinks {
 	const val njtDepartures = "https://www.njtransit.com/dv-to"
@@ -101,6 +105,13 @@ open class DisplayRules {
 		return ranges.joinToString(", ")
 	}
 	fun displayRoute(route: String): String = mapOf("GS" to "S", "FS" to "S", "H" to "S", "SI" to "SIR")[route] ?: route
+	/** The MTA route symbol for a subway route; null for PATH and NJ Transit, which use name badges. */
+	fun routeSymbol(route: String): RouteSymbol? {
+		if (regionalRoute(route) != null || route.startsWith("NJT-")) return null
+		val express = route.length == 2 && route.endsWith("X")
+		val label = if (express) route.take(1) else displayRoute(route)
+		return RouteSymbol(label, express, label in setOf("N", "Q", "R", "W"))
+	}
 	fun regionalRoute(route: String): RegionalRoute? = when (route) {
 		"NJT-HBLR" -> RegionalRoute("HBLR", "NJ Transit Hudson–Bergen Light Rail", listOf(0x70452B))
 		"NJT-NLR" -> RegionalRoute("NLR", "NJ Transit Newark Light Rail", listOf(0x2767AD))

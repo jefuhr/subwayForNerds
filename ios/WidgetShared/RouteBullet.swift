@@ -21,16 +21,28 @@ struct RouteBullet: View {
 				.clipShape(RoundedRectangle(cornerRadius: 7))
 				.accessibilityLabel(regional.name)
 		} else {
-			Text(Display.displayRoute(route))
-			.font(.system(small ? .caption : .body, design: .default, weight: .black))
-			.foregroundStyle(lineInk)
-			.frame(minWidth: small ? 25 : 34, minHeight: small ? 25 : 34)
-			.background(color, in: Circle())
-			.accessibilityLabel("Line \(Display.displayRoute(route))")
+			let symbol = self.symbol
+			let side: Double = small ? 25 : 34
+			Text(symbol.label)
+				.font(.custom(Self.face, size: Self.labelSize(symbol, side: side), relativeTo: small ? .caption : .body))
+				.foregroundStyle(lineInk)
+				.lineLimit(1)
+				.frame(minWidth: side, minHeight: side)
+				.background(color, in: shape)
+				.accessibilityLabel(symbol.accessibilityName)
 		}
 	}
+	/// Drawn to match the MTA route symbols (issue #38): Helvetica Bold, a diamond
+	/// for express service, and black letters only on the yellow N/Q/R/W.
+	private static let face = "Helvetica-Bold"
+	private var symbol: RouteSymbol { Display.routeSymbol(route) ?? RouteSymbol(label: Display.displayRoute(route), express: false, darkInk: false) }
+	private var shape: AnyShape { symbol.express ? AnyShape(RouteDiamond()) : AnyShape(Circle()) }
+	/// Letters fill about half the circle, like the MTA's; diamonds and three-letter names use less.
+	private static func labelSize(_ symbol: RouteSymbol, side: Double) -> Double {
+		side * 0.62 * (symbol.express ? 0.78 : 1) * (symbol.label.count > 1 ? 0.56 : 1)
+	}
 	private var regionalInk: Color { route.hasPrefix("PATH-") && route != "PATH-NWK-WTC" ? .black : .white }
-	private var lineInk: Color { ["N", "Q", "R", "W", "G", "B", "D", "F", "FX", "M"].contains(route) ? .black : .white }
+	private var lineInk: Color { symbol.darkInk ? .black : .white }
 	@ViewBuilder private func regionalFill(_ regional: RegionalRoute) -> some View {
 		if regional.colors.count == 2 {
 			LinearGradient(stops: [.init(color: Color(hex: regional.colors[0]), location: 0), .init(color: Color(hex: regional.colors[0]), location: 0.5), .init(color: Color(hex: regional.colors[1]), location: 0.5), .init(color: Color(hex: regional.colors[1]), location: 1)], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -52,14 +64,29 @@ struct RouteBullet: View {
 			.accessibilityElement(children: .ignore)
 			.accessibilityLabel(regional.name)
 		} else {
-			cutout(Text(Display.displayRoute(route)).font(.system(size: diameter * (Display.displayRoute(route).count > 1 ? 0.44 : 0.6), weight: .heavy)).foregroundStyle(lineInk).lineLimit(1).minimumScaleFactor(0.6))
+			cutout(Text(symbol.label).font(.custom(Self.face, fixedSize: Self.labelSize(symbol, side: diameter))).foregroundStyle(lineInk).lineLimit(1).minimumScaleFactor(0.6))
 				.frame(width: diameter, height: diameter)
-				.background(knockout ? Color.white : color, in: Circle())
+				.background(knockout ? Color.white : color, in: shape)
 				.compositingGroup()
-				.accessibilityLabel("Line \(Display.displayRoute(route))")
+				.accessibilityLabel(symbol.accessibilityName)
 		}
 	}
 	@ViewBuilder private func cutout(_ label: some View) -> some View {
 		if knockout { label.blendMode(.destinationOut) } else { label }
+	}
+}
+
+/// The MTA express symbol: a square standing on its corner. It is drawn slightly
+/// larger than its frame so it reads at the same weight as the round bullets.
+struct RouteDiamond: Shape {
+	func path(in rect: CGRect) -> Path {
+		let r = rect.insetBy(dx: -rect.width * 0.09, dy: -rect.height * 0.09)
+		var path = Path()
+		path.move(to: CGPoint(x: r.midX, y: r.minY))
+		path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+		path.addLine(to: CGPoint(x: r.midX, y: r.maxY))
+		path.addLine(to: CGPoint(x: r.minX, y: r.midY))
+		path.closeSubpath()
+		return path
 	}
 }

@@ -59,5 +59,5 @@ test('iOS bullets, the iOS track map and Android all use the same official color
 test('the web stylesheet no longer hard-codes per-line fills', () => {
 	const css = read('src/styles.css');
 	assert.doesNotMatch(css, /\.route-bullet\.(red|green|purple|blue|orange|yellow|lime|brown)\{[^}]*--route-bg/);
-	assert.match(read('src/BoardFilters.tsx'), /routeColor\(route\)/);
+	assert.match(read('src/BoardFilters.tsx'), /routeSymbol\(route\)/);
 });

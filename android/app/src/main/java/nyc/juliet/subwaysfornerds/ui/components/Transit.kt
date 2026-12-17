@@ -81,8 +81,8 @@ fun routeColor(route: String): Color = when (route) {
 	else -> Color(0xFF7C858C)
 }
 
-/** Yellow, orange and light green bullets carry black letters, as on station signs. */
-fun routeInk(route: String): Color = if (route in setOf("N", "Q", "R", "W", "G", "B", "D", "F", "FX", "M")) Color.Black else Color.White
+/** Only the yellow N/Q/R/W bullets carry black letters, as on the MTA route symbols. */
+fun routeInk(route: String): Color = if (Display.routeSymbol(route)?.darkInk == true) Color.Black else Color.White
 fun regionalInk(route: String): Color = if (route.startsWith("PATH-") && route != "PATH-NWK-WTC") Color.Black else Color.White
 
 /** A subway bullet, or a PATH/light rail name badge. Text scales with the rider's font size. */
@@ -104,19 +104,19 @@ fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = f
 				.clearAndSetSemantics { contentDescription = regional.name },
 		)
 	} else {
-		val label = Display.displayRoute(route)
+		val symbol = routeSymbolFor(route)
 		val size = if (small) 26.dp else 34.dp
 		Box(
 			modifier
 				.defaultMinSize(minWidth = size, minHeight = size)
-				.background(routeColor(route), CircleShape)
-				.clearAndSetSemantics { contentDescription = "Line $label" },
+				.background(routeColor(route), if (symbol.express) RouteDiamondShape else CircleShape)
+				.clearAndSetSemantics { contentDescription = symbol.accessibilityName },
 			contentAlignment = Alignment.Center,
 		) {
 			Text(
-				label,
+				symbol.label,
 				color = routeInk(route),
-				style = (if (small) TextRoles.caption else TextRoles.subheadline).copy(fontWeight = FontWeight.Black, fontSize = if (label.length > 1) (if (small) 10.sp else 13.sp) else (if (small) 13.sp else 17.sp)),
+				style = (if (small) TextRoles.caption else TextRoles.subheadline).copy(fontFamily = RouteFont, fontWeight = FontWeight.Bold, fontSize = RouteSymbolGeometry.labelSize(symbol, size.value).sp),
 				maxLines = 1,
 				modifier = Modifier.padding(horizontal = 3.dp),
 			)

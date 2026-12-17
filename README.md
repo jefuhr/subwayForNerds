@@ -234,6 +234,10 @@ below 200ms. Actual results and platform limitations belong in `docs/validation.
 - [Transit Lab subway slow zones](https://docs.transitlab.nyc/datasets/subway-slow-zones/)
   (CC BY 4.0), estimated from MTA realtime data and not endorsed by the MTA.
 - The user's `~/leet/mta_realtime_investigation` supplied immutable binary fixtures.
+- [MTA Colors](https://data.ny.gov/d/3uhz-sej2) supplies the official subway line colors.
+- Subway bullets use [TeX Gyre Heros](https://ctan.org/pkg/tex-gyre-heros) Bold, a Helvetica
+  clone by GUST e-foundry (GUST Font License), on Android and on web browsers without Helvetica;
+  see `public/fonts/texgyreheros-NOTICE.txt`. iOS uses the system's Helvetica.
 - Theme palettes and local Lato/Flame font assets were adapted from the user's
   `~/DiD_Open` mobile branch. The interface and transit service are new.
 

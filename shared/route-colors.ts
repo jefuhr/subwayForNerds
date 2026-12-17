@@ -23,3 +23,16 @@ export const MTA_LINE_COLORS: Readonly<Record<string, string>> = {
 
 /** A subway route's official color; anything unrecognized gets the shuttle gray. */
 export const routeColor = (route: string): string => MTA_LINE_COLORS[route] ?? GRAY;
+
+/** How an MTA route symbol is drawn: a circle, or a diamond for express service, with black letters only on the yellow lines. */
+export interface RouteSymbol { label: string; express: boolean; darkInk: boolean; color: string; accessibilityName: string }
+
+const DISPLAY: Record<string, string> = { GS: 'S', FS: 'S', H: 'S', SI: 'SIR' };
+
+/** The MTA route symbol for a subway route, or undefined for PATH and NJ Transit, which use name badges. */
+export function routeSymbol(route: string): RouteSymbol | undefined {
+	if (route.startsWith('PATH') || route.startsWith('NJT-')) return undefined;
+	const express = /^[0-9A-Z]X$/.test(route);
+	const label = express ? route[0] : DISPLAY[route] ?? route;
+	return { label, express, darkInk: /^[NQRW]$/.test(label), color: routeColor(route), accessibilityName: `Line ${label}${express ? ' express' : ''}` };
+}

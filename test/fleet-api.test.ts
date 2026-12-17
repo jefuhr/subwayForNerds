@@ -338,9 +338,9 @@ test('fleet health stays responsive under a write lock and clears the cleanup er
     lock.exec('BEGIN IMMEDIATE');
     await assert.rejects(fleet.call('cleanup', cleanupNow), /database is locked/);
     const observation = fleet.call('observe', [], cleanupNow).catch(() => {});
-    const start = performance.now();
-    const failed = await health();
-    assert.ok(performance.now() - start < 1000, 'health must not wait for the worker busy timeout');
+    const workerCall = t.mock.method(fleet, 'call');
+    const failed = await health().finally(() => workerCall.mock.restore());
+    assert.equal(workerCall.mock.callCount(), 0, 'health must use cached state without calling the worker');
     assert.equal(failed.available, true);
     assert.equal(failed.error, null);
     assert.equal(failed.cleanup.state, 'failed');

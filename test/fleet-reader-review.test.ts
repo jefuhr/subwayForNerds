@@ -113,6 +113,93 @@ for (const stop of ['abort', 'deadline'] as const) test(`active fleet ${stop} st
   assert.equal((await app.inject(`${api}?q=900001`)).statusCode, 200);
 });
 
+test('repeated query deadlines do not open the reader cooldown', async t => {
+  const { fleet, app, probe, health } = await fixture(t, 'hold', { readDeadlineMs: 500 });
+  await fleet.call('observe', [sample(1000)], 1000);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const response = await app.inject(url(car));
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.headers['retry-after'], '1');
+    assert.equal(probe.isStopped(attempt), true);
+    await until(() => fleet.readAvailable, `reader should recover after deadline ${attempt + 1}`);
+    assert.equal((await health()).error, null);
+  }
+  assert.equal((await app.inject(`${api}?q=900001`)).statusCode, 200);
+});
+
+test('a fast HTTP detail queued behind a timed-out list runs on the replacement reader', async t => {
+  const { fleet, app, probe } = await fixture(t, 'slow-list', { readDeadlineMs: 750 });
+  await fleet.call('observe', [sample(1000)], 1000);
+  const list = app.inject(`${api}?q=900001`).then(response => response);
+  await probe.waitFor('list');
+  const detail = fleet.detail.bind(fleet);
+  let markQueued!: () => void;
+  const queued = new Promise<void>(resolve => { markQueued = resolve; });
+  fleet.detail = (...args) => { const read = detail(...args); markQueued(); return read; };
+  const waiting = app.inject(url(car)).then(response => response);
+  await queued;
+  const failed = await list;
+  assert.equal(failed.statusCode, 503);
+  assert.equal(failed.headers['retry-after'], '1');
+  assert.equal(probe.isStopped(0), true);
+  const result = await waiting;
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.json().cars[0].id, car);
+  assert.equal((await probe.waitFor('history')).reader, 2);
+});
+
+test('a reader process that repeatedly crashes still opens the cooldown', async t => {
+  const { fleet, app, probe, health } = await fixture(t, 'opening');
+  await probe.waitFor('opening');
+  probe.release();
+  for (let crash = 0; crash < 4; crash++) {
+    await until(() => fleet.readAvailable, `reader should open before crash ${crash + 1}`);
+    await probe.stopReader(crash);
+  }
+  assert.equal((await health()).available, false);
+  assert.match((await health()).error, /reader process exited/);
+  assert.ok(fleet['retryReaderAfter'] - performance.now() > 25000);
+  assert.equal((await app.inject(api)).statusCode, 503);
+  assert.equal(probe.steps.filter(step => step.step === 'opening').length, 4);
+});
+
+test('fleet validates the configured reader deadline and retains the 3000 ms default', async t => {
+  for (const [value, expected] of [
+    [undefined, 3000], ['15000', 15000], ['1000', 1000], ['30000', 30000],
+    ['', 3000], ['999', 3000], ['30001', 3000], ['-1000', 3000],
+    ['15e3', 3000], ['15000.5', 3000], ['15000ms', 3000], ['15000\n', 3000], ['NaN', 3000],
+  ] as const) await t.test(String(value), async subtest => {
+    const previous = process.env.SFN_FLEET_READ_DEADLINE_MS;
+    if (value === undefined) delete process.env.SFN_FLEET_READ_DEADLINE_MS;
+    else process.env.SFN_FLEET_READ_DEADLINE_MS = value;
+    try {
+      const { fleet } = await fixture(subtest, 'slow');
+      assert.equal(fleet['limits'].readDeadlineMs, expected);
+    } finally {
+      if (previous === undefined) delete process.env.SFN_FLEET_READ_DEADLINE_MS;
+      else process.env.SFN_FLEET_READ_DEADLINE_MS = previous;
+    }
+  });
+});
+
+test('the environment deadline governs a dispatched read without an options override', async t => {
+  const previous = process.env.SFN_FLEET_READ_DEADLINE_MS;
+  process.env.SFN_FLEET_READ_DEADLINE_MS = '1000';
+  try {
+    const { fleet, app, probe } = await fixture(t, 'native');
+    await fleet.call('observe', [sample(1000)], 1000);
+    const read = app.inject(url(car)).then(response => response);
+    await probe.waitFor('history');
+    const started = performance.now();
+    assert.equal((await read).statusCode, 503);
+    assert.equal(probe.isStopped(0), true);
+    assert.ok(performance.now() - started < 2300, 'configured deadline should retire the reader before the default');
+  } finally {
+    if (previous === undefined) delete process.env.SFN_FLEET_READ_DEADLINE_MS;
+    else process.env.SFN_FLEET_READ_DEADLINE_MS = previous;
+  }
+});
+
 for (const phase of ['queued', 'retry'] as const) test(`${phase} HTTP detail takes its clock from the established snapshot`, async t => {
   let clock = 1000;
   t.mock.method(Date, 'now', () => clock * 1000);

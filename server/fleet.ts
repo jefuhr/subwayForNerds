@@ -78,6 +78,9 @@ class FleetWorker {
 const waitingReadLimit = 4;
 const readSnapshotAttempts = 3;
 const readerHandshakeMs = 3000;
+const defaultReadDeadlineMs = 3000;
+const minReadDeadlineMs = 1000;
+const maxReadDeadlineMs = 30000;
 const readerRestartLimit = 3;
 const readerRetryCooldownMs = 30000;
 const checkpointRetryMs = 250;
@@ -98,6 +101,15 @@ type FleetReadOptions = {
 export class FleetReadBusy extends Error {
   constructor(reason?: string) { super(reason ? `Fleet reads are busy: ${reason}` : 'Fleet reads are busy; please retry shortly'); }
 }
+class FleetReadDeadline extends FleetReadBusy {}
+
+function configuredReadDeadlineMs() {
+  const value = process.env.SFN_FLEET_READ_DEADLINE_MS ?? '';
+  if (!value || /[^0-9]/.test(value)) return defaultReadDeadlineMs;
+  const ms = Number(value);
+  return ms >= minReadDeadlineMs && ms <= maxReadDeadlineMs ? ms : defaultReadDeadlineMs;
+}
+
 type ReadValue = FleetPage | FleetDetail | undefined;
 type ReadSubscriber = { resolve: (value: ReadValue) => void; reject: (error: unknown) => void };
 type FleetRead = {
@@ -145,7 +157,7 @@ export class FleetService {
   private readonly stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   constructor(private readonly file: string, private readonly options: FleetReadOptions = {}) {
     this.limits = {
-      readDeadlineMs: options.readDeadlineMs ?? 3000,
+      readDeadlineMs: options.readDeadlineMs ?? configuredReadDeadlineMs(),
       readSubscriberLimit: options.readSubscriberLimit ?? 32,
       walReadLimitBytes: options.walReadLimitBytes ?? 16 * 1024 ** 2,
     };
@@ -193,7 +205,7 @@ export class FleetService {
   private restartReader(error: Error) {
     if (this.closing || this.error) return;
     let delay = 250;
-    if (error.name !== 'AbortError' && !(error instanceof FleetReaderRecycle)) {
+    if (error.name !== 'AbortError' && !(error instanceof FleetReaderRecycle) && !(error instanceof FleetReadDeadline)) {
       this.readError = error.message;
       this.rejectWaiting(error);
       // After three failed restarts the next request after cooldown may retry.
@@ -348,7 +360,7 @@ export class FleetService {
       if (!read.subscribers.size) return;
       if (this.walPressure) throw new FleetReadBusy(this.walReadError);
       const timeout = schedule(() => reader.stop(read.subscribers.size
-        ? new FleetReadBusy() : new DOMException('Fleet read abandoned', 'AbortError')), this.limits.readDeadlineMs);
+        ? new FleetReadDeadline() : new DOMException('Fleet read abandoned', 'AbortError')), this.limits.readDeadlineMs);
       try {
         const pinnedAt = await reader.call<number>('pin');
         read.reader = reader;

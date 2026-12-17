@@ -31,6 +31,10 @@ if (config) {
     process.memoryUsage.rss = () => reader === 1 && histories ? 65 * 1024 ** 2 : rss();
   }
   DatabaseSync.prototype.prepare = function (sql) {
+    if (mode === 'slow-list' && reader === 1 && sql.startsWith('SELECT id,') && sql.includes('FROM cars ORDER BY rowid')) {
+      probe('list');
+      hold();
+    }
     if (/^SELECT (DISTINCT )?e\.id,e\.data,e\.timestamp FROM events/.test(sql)) {
       histories++;
       probe('history');

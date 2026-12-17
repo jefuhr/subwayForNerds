@@ -15,7 +15,7 @@ export async function until(condition: () => boolean, message: string) {
   assert.ok(condition(), message);
 }
 
-export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial' | 'opening' | 'failed-open' | 'native' | 'memory') {
+export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial' | 'opening' | 'failed-open' | 'native' | 'memory' | 'slow-list') {
   const journal = join(dir, 'probe.jsonl');
   const releaseFile = join(dir, 'probe-release');
   const require = createRequire(import.meta.url);

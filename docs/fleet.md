@@ -124,7 +124,7 @@ reused regardless of its allocated size. Deleted events free pages inside
 database file size.
 
 `/api/v1/fleet/health` reports database initialization/errors independently of
-train-feed health. `lastCheckpoint` gives the latest cleanup checkpoint result
+train-feed health. `lastCheckpoint` gives the latest checkpoint result
 in this process, with `busy` (1 when blocked), `logFrames`, `checkpointedFrames`,
 and an ISO 8601 `ranAt` timestamp. It is null when the worker is unavailable or
 has yet to record a checkpoint result. `walSizeBytes` is the last sampled WAL
@@ -164,8 +164,13 @@ temporary databases, never the production state directory.
 
 These endpoints live under the existing `/subwaysForNerds/api/v1` prefix. None
 fetch upstream data on request. Fleet inventory and detail share one read-only
-worker with up to four distinct reads waiting. On saturation, fleet reads return
-`503` with `Retry-After: 1`. The deprecated `Departure.onward` payload remains
+process with one active read, four distinct waiting reads and at most 32 live
+subscribers. Saturation, the three-second active read deadline and WAL pressure
+return `503` with `Retry-After: 1`. At 16 MiB of WAL, reads pause while the writer
+attempts a nonblocking checkpoint subject to its disk headroom guard. Reader
+readiness is reflected in fleet health. After three failed restarts, the next
+request after a 30-second cooldown can reopen the reader. The deprecated
+`Departure.onward` payload remains
 for existing clients; the comparison UI and ranking logic are removed.
 
 No deployment is part of this change.

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, MoveVertical } from 'lucide-react';
 import { NJT_LINES } from '../shared/njt';
 import { PATH_ROUTES } from '../shared/path';
-import { routeSymbol } from '../shared/route-colors';
+import { routeColor, routeSymbol } from '../shared/route-colors';
 import { routeFilterKey } from '../shared/transfer-filters';
 
 /** Station board filter controls, shared by boards and transfer views. */
@@ -10,7 +10,14 @@ export const displayRoute = routeFilterKey;
 export function Bullet({ route, small = false }: { route: string; small?: boolean }) {
   if (NJT_LINES[route]) return <span className={`route-bullet njt-route ${small ? 'small' : ''}`} style={{ background: NJT_LINES[route].color }} title={'NJ Transit ' + NJT_LINES[route].name}>{NJT_LINES[route].label}</span>;
   if (route.startsWith('PATH')) return <span className={`route-bullet path-route ${small ? 'small' : ''}`} style={{ background: PATH_ROUTES[route]?.color }} title={'PATH ' + (PATH_ROUTES[route]?.label || '')}>{PATH_ROUTES[route]?.label || 'PATH'}</span>;
-  const symbol = routeSymbol(route)!;
+  const label = displayRoute(route);
+  const symbol = routeSymbol(route) ?? {
+    label,
+    express: false,
+    darkInk: false,
+    color: routeColor(route),
+    accessibilityName: `Line ${label}`,
+  };
   // Drawn to match the MTA route symbols: official color, Helvetica Bold, express diamonds, black letters only on N/Q/R/W.
   return <span className={`route-bullet subway ${symbol.express ? 'express' : ''} ${symbol.darkInk ? 'dark-ink' : ''} ${symbol.label.length > 1 ? 'long' : ''} ${small ? 'small' : ''}`} style={{ '--route-bg': symbol.color } as React.CSSProperties} title={route} role="img" aria-label={symbol.accessibilityName}><span>{symbol.label}</span></span>;
 }

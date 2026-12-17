@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { routeSymbol } from '../shared/route-colors';
+import { Bullet } from '../src/BoardFilters';
 
 // The drawn bullets must match the MTA's route symbols (issue #38).
 test('express routes are diamonds labeled without the X', () => {
@@ -23,4 +26,12 @@ test('only the Broadway lines use black letters', () => {
 test('regional routes are not subway symbols', () => {
 	assert.equal(routeSymbol('PATH-HOB-33'), undefined);
 	assert.equal(routeSymbol('NJT-HBLR'), undefined);
+});
+
+test('an unknown NJ Transit route renders a plain fallback bullet', () => {
+	const markup = renderToStaticMarkup(createElement(Bullet, { route: 'NJT-FUTURE', small: true }));
+	assert.match(markup, /class="route-bullet subway +long small"/);
+	assert.match(markup, /style="--route-bg:#7C858C"/);
+	assert.match(markup, /aria-label="Line NJT-FUTURE"/);
+	assert.match(markup, /<span>NJT-FUTURE<\/span>/);
 });

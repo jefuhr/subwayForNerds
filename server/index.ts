@@ -102,7 +102,7 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
     const fleet = service.fleet;
     const database = fleet?.databaseHealth;
     return {
-      available: fleet?.readAvailable ?? false, error: fleet?.error || fleet?.readError || null,
+      available: fleet?.readAvailable ?? false, error: fleet?.error || fleet?.readError || fleet?.walReadError || null,
       lastCheckpoint: database?.lastCheckpoint ?? null, walSizeBytes: database?.walSizeBytes ?? null,
       sampledAt: database?.sampledAt ?? null, cleanup: database?.cleanup ?? null,
       observationError: fleet?.observationError ?? null,

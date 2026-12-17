@@ -3,10 +3,10 @@ import { setTimeout } from 'node:timers/promises';
 import { setTimeout as schedule, clearTimeout as cancelTimer } from 'node:timers';
 import type { FleetDetail, FleetPage, FleetSnapshot } from '../shared/fleet';
 import type { Train } from '../shared/types';
-import type { FleetDatabaseHealth } from './fleet-store.mjs';
+import type { FleetDatabaseHealth, FleetReadWalStatus } from './fleet-store.mjs';
 import { currentConsist } from '../shared/consist';
 import { locationFor } from './transit';
-import { FleetReaderProcess } from './fleet-reader-process';
+import { FleetReaderProcess, FleetReaderRecycle } from './fleet-reader-process';
 
 const pendingObservationLimit = 8;
 const observationRetryDelayMs = 250;
@@ -81,6 +81,14 @@ const readerHandshakeMs = 3000;
 const readerRestartLimit = 3;
 const readerRetryCooldownMs = 30000;
 const checkpointRetryMs = 250;
+const checkpointMaxRetryMs = 8000;
+const walReasons = {
+  'wal-pressure': 'WAL frames need checkpointing',
+  'wal-size-unavailable': 'WAL size is unavailable',
+  'checkpoint-low-space': 'WAL checkpoint deferred for disk reserve',
+  'checkpoint-busy': 'WAL checkpoint blocked by another connection',
+  'checkpoint-failed': 'WAL checkpoint failed',
+};
 type FleetReadOptions = {
   clock?: () => number;
   readDeadlineMs?: number;
@@ -88,7 +96,7 @@ type FleetReadOptions = {
   walReadLimitBytes?: number;
 };
 export class FleetReadBusy extends Error {
-  constructor() { super('Fleet reads are busy; please retry shortly'); }
+  constructor(reason?: string) { super(reason ? `Fleet reads are busy: ${reason}` : 'Fleet reads are busy; please retry shortly'); }
 }
 type ReadValue = FleetPage | FleetDetail | undefined;
 type ReadSubscriber = { resolve: (value: ReadValue) => void; reject: (error: unknown) => void };
@@ -119,6 +127,8 @@ export class FleetService {
   private readerFailures = 0;
   private retryReaderAfter = 0;
   private walPressure = false;
+  private walReason: keyof typeof walReasons = 'wal-pressure';
+  private checkpointDelay = checkpointRetryMs;
   private checkpointTimer?: NodeJS.Timeout;
   private checkpointRunning = false;
   private readSubscribers = 0;
@@ -137,11 +147,11 @@ export class FleetService {
     this.limits = {
       readDeadlineMs: options.readDeadlineMs ?? 3000,
       readSubscriberLimit: options.readSubscriberLimit ?? 32,
-      // Total allocated WAL bytes also bound the uncheckpointed portion.
       walReadLimitBytes: options.walReadLimitBytes ?? 16 * 1024 ** 2,
     };
     this.worker = new Worker(new URL('./fleet-worker.mjs', import.meta.url), { workerData: {
       file, stopBuffer: this.stop.buffer, deferCleanup: process.env.SFN_FLEET_DEFER_CLEANUP === '1',
+      walReadLimitBytes: this.limits.walReadLimitBytes,
     } });
     this.writer = new FleetWorker(this.worker, error => {
       this.error = error.message;
@@ -158,6 +168,7 @@ export class FleetService {
   get readAvailable() {
     return !!this.reader?.usable && this.readerConnected && !this.walPressure && !this.error && !this.closing;
   }
+  get walReadError() { return this.walPressure ? walReasons[this.walReason] : ''; }
   private openReader() {
     if (this.closing || this.error) return;
     let reader;
@@ -181,16 +192,17 @@ export class FleetService {
   }
   private restartReader(error: Error) {
     if (this.closing || this.error) return;
-    this.readError = error.message;
-    if (error.name !== 'AbortError') this.rejectWaiting(error);
-    // Back off even when clients repeatedly abandon active work. After three
-    // restarts without a result, the next request after cooldown may retry.
-    if (this.readerFailures >= readerRestartLimit) {
-      this.rejectWaiting(new FleetReadBusy());
-      this.retryReaderAfter = performance.now() + readerRetryCooldownMs;
-      return;
+    let delay = 250;
+    if (error.name !== 'AbortError' && !(error instanceof FleetReaderRecycle)) {
+      this.readError = error.message;
+      this.rejectWaiting(error);
+      // After three failed restarts the next request after cooldown may retry.
+      if (this.readerFailures >= readerRestartLimit) {
+        this.retryReaderAfter = performance.now() + readerRetryCooldownMs;
+        return;
+      }
+      delay *= 2 ** this.readerFailures++;
     }
-    const delay = 250 * 2 ** this.readerFailures++;
     this.readerRestart = schedule(() => {
       this.readerRestart = undefined;
       this.openReader();
@@ -198,11 +210,20 @@ export class FleetService {
   }
   private updateDatabaseHealth(health: FleetDatabaseHealth) {
     this.databaseHealth = health;
-    if (health.walSizeBytes !== null) this.walPressure = health.walSizeBytes >= this.limits.walReadLimitBytes;
-    if (this.walPressure) {
-      this.rejectWaiting(new FleetReadBusy());
+    const status = health.readWalStatus;
+    const wasPaused = this.walPressure;
+    if (status !== 'below-limit' && status !== 'reusable') {
+      this.walPressure = true;
+      if (!wasPaused || status === 'wal-size-unavailable' || status === 'checkpoint-failed') this.walReason = status ?? 'wal-pressure';
+      this.rejectWaiting(new FleetReadBusy(this.walReadError));
       this.queueCheckpoint();
-    } else this.startNextRead();
+    } else {
+      this.walPressure = false;
+      this.checkpointDelay = checkpointRetryMs;
+      cancelTimer(this.checkpointTimer);
+      this.checkpointTimer = undefined;
+      this.startNextRead();
+    }
   }
   private queueCheckpoint() {
     if (!this.walPressure || this.activeRead || this.checkpointTimer || this.checkpointRunning || this.closing || this.error) return;
@@ -210,11 +231,16 @@ export class FleetService {
       this.checkpointTimer = undefined;
       if (!this.walPressure || this.closing || this.error) return;
       this.checkpointRunning = true;
-      void this.writer.call('checkpointForReads').catch(() => {}).finally(() => {
+      void this.writer.call<FleetReadWalStatus>('checkpointForReads').catch(() => 'checkpoint-failed' as const).then(status => {
+        if (this.walPressure) {
+          if (status !== 'below-limit' && status !== 'reusable') this.walReason = status;
+          this.checkpointDelay = Math.min(checkpointMaxRetryMs, this.checkpointDelay * 2);
+        }
+      }).finally(() => {
         this.checkpointRunning = false;
         this.queueCheckpoint();
       });
-    }, checkpointRetryMs);
+    }, this.checkpointDelay);
   }
   private rejectWaiting(error: Error) {
     for (const read of this.reads.values()) {
@@ -242,7 +268,8 @@ export class FleetService {
   private read<T extends ReadValue>(action: FleetRead['action'], input: FleetRead['input'], asOf?: number, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.closing || this.error) return Promise.reject(new Error('Fleet database unavailable'));
-    if (this.walPressure || this.readSubscribers >= this.limits.readSubscriberLimit) return Promise.reject(new FleetReadBusy());
+    if (this.walPressure) return Promise.reject(new FleetReadBusy(this.walReadError));
+    if (this.readSubscribers >= this.limits.readSubscriberLimit) return Promise.reject(new FleetReadBusy());
     if (this.readError) {
       if (this.retryReaderAfter && performance.now() >= this.retryReaderAfter) {
         this.retryReaderAfter = 0;
@@ -251,7 +278,10 @@ export class FleetService {
       }
       return Promise.reject(new FleetReadBusy());
     }
-    const key = JSON.stringify([this.writeSequence, action, input, asOf]);
+    // Live subscribers must arrive in the same second. The child still samples
+    // the snapshot clock when it pins the database, including on retries.
+    const liveSecond = asOf === undefined ? (this.options.clock?.() ?? Math.floor(Date.now() / 1000)) : null;
+    const key = JSON.stringify([this.writeSequence, action, input, asOf, liveSecond]);
     let entry = this.reads.get(key);
     if (!entry) {
       const activeCount = this.activeRead && this.reads.get(this.activeRead.key) === this.activeRead ? 1 : 0;
@@ -288,7 +318,6 @@ export class FleetService {
     const read = this.reads.values().next().value;
     if (!read) return;
     this.activeRead = read;
-    read.reader = reader;
     const finish = (notify: (subscriber: ReadSubscriber) => void) => {
       if (this.reads.get(read.key) === read) this.reads.delete(read.key);
       this.activeRead = undefined;
@@ -302,7 +331,6 @@ export class FleetService {
     );
   }
   private async runRead(read: FleetRead, reader: FleetReaderProcess): Promise<ReadValue> {
-    const timeout = schedule(() => reader.stop(new FleetReadBusy()), this.limits.readDeadlineMs);
     let onExit!: () => void;
     const exited = new Promise<never>((_resolve, reject) => {
       onExit = () => reject(reader.signal.reason);
@@ -310,29 +338,40 @@ export class FleetService {
     });
     try { return await Promise.race([exited, this.readSnapshot(read, reader)]); }
     finally {
-      cancelTimer(timeout);
       reader.signal.removeEventListener('abort', onExit);
     }
   }
   private async readSnapshot(read: FleetRead, reader: FleetReaderProcess): Promise<ReadValue> {
     for (let attempt = 0; attempt < readSnapshotAttempts; attempt++) {
+      if (!read.subscribers.size) return;
       const snapshot = await this.writer.call<{ current: Map<string, string>; version: bigint }>('current');
-      if (this.walPressure) throw new FleetReadBusy();
-      const pinnedAt = await reader.call<number>('pin');
-      let now, version;
+      if (!read.subscribers.size) return;
+      if (this.walPressure) throw new FleetReadBusy(this.walReadError);
+      const timeout = schedule(() => reader.stop(read.subscribers.size
+        ? new FleetReadBusy() : new DOMException('Fleet read abandoned', 'AbortError')), this.limits.readDeadlineMs);
       try {
-        now = read.asOf ?? this.options.clock?.() ?? pinnedAt;
+        const pinnedAt = await reader.call<number>('pin');
+        read.reader = reader;
+        if (!read.subscribers.size) { await reader.call('release'); return; }
+        const now = read.asOf ?? this.options.clock?.() ?? pinnedAt;
         // Both writer RPCs run between commits and their map updates. The same
         // generation on either side of pinning proves the SQL and map agree.
-        version = await this.writer.call<bigint>('membershipVersion');
+        const version = await this.writer.call<bigint>('membershipVersion');
+        if (version === snapshot.version && read.subscribers.size) {
+          return await reader.call<ReadValue>(read.action, read.input, now, snapshot.current);
+        }
+        await reader.call('release');
       } catch (error) {
-        // Never reuse a child that may still hold a snapshot after an IPC failure.
-        reader.stop(error as Error);
-        await reader.stopped;
+        if (read.reader && reader.usable) {
+          // A failed writer RPC can leave the SQL transaction pinned.
+          reader.stop(error as Error);
+          await reader.stopped;
+        }
         throw error;
+      } finally {
+        read.reader = undefined;
+        cancelTimer(timeout);
       }
-      if (version === snapshot.version) return reader.call<ReadValue>(read.action, read.input, now, snapshot.current);
-      await reader.call('release');
     }
     throw new FleetReadBusy();
   }

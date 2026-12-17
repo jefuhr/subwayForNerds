@@ -15,7 +15,7 @@ export async function until(condition: () => boolean, message: string) {
   assert.ok(condition(), message);
 }
 
-export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial' | 'opening' | 'failed-open' | 'native') {
+export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial' | 'opening' | 'failed-open' | 'native' | 'memory') {
   const journal = join(dir, 'probe.jsonl');
   const releaseFile = join(dir, 'probe-release');
   const require = createRequire(import.meta.url);
@@ -36,7 +36,7 @@ export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial
   };
   processes.fork = (file: string | URL, args: string[], options: Parameters<typeof fork>[2]) => {
     if (!String(file).endsWith('/fleet-reader.mjs')) return originalFork(file, args, options);
-    const child = originalFork(file, args, { ...options, execArgv: [preload], env: { ...options?.env, SFN_TEST_READER_PROBE: JSON.stringify(config()) } });
+    const child = originalFork(file, args, { ...options, execArgv: [...(options?.execArgv ?? []), preload], env: { ...options?.env, SFN_TEST_READER_PROBE: JSON.stringify(config()) } });
     readers.push(child);
     return child;
   };

@@ -196,3 +196,145 @@ for (const mode of ['opening', 'failed-open'] as const) test(`fleet health waits
   }
   assert.equal((await fleet.detail(car, 1000))?.cars[0].last?.timestamp, 1000);
 });
+
+test('four reads abandoned before pin dispatch keep the reader and queued clients available', async t => {
+  const { fleet, probe, app } = await fixture(t, 'opening', { readDeadlineMs: 200 });
+  await probe.waitFor('opening');
+  probe.release();
+  await until(() => fleet.readAvailable, 'reader must be ready');
+  await fleet.call('observe', [sample(1000)], 1000);
+  const send = fleet.worker.postMessage.bind(fleet.worker);
+  const held: (() => void)[] = [];
+  let blocking = true;
+  fleet.worker.postMessage = (message, transfer) => {
+    if (blocking && message.action === 'current') held.push(() => send(message, transfer));
+    else send(message, transfer);
+  };
+  try {
+    for (let i = 0; i < 4; i++) {
+      const controller = new AbortController();
+      const abandoned = assert.rejects(fleet.detail(car, 1000 + i, controller.signal), { name: 'AbortError' });
+      controller.abort();
+      await abandoned;
+    }
+    const unrelated = app.inject(`${api}?q=900001`).then(response => response);
+    await until(() => held.length > 0, 'writer capture should be held');
+    await delay(320);
+    assert.equal(probe.isStopped(0), false, 'no pin RPC was sent and the idle reader must survive');
+    assert.equal(fleet.readAvailable, true);
+    blocking = false;
+    for (const deliver of held.splice(0)) deliver();
+    assert.equal((await unrelated).statusCode, 200);
+    assert.equal(probe.steps.filter(step => step.step === 'opening').length, 1);
+  } finally {
+    blocking = false;
+    for (const deliver of held) deliver();
+  }
+});
+
+test('four pinned aborts recycle the child without opening the failure circuit', async t => {
+  const { fleet, probe } = await fixture(t, 'hold');
+  await fleet.call('observe', [sample(1000)], 1000);
+  for (let n = 0; n < 4; n++) {
+    const controller = new AbortController();
+    const read = assert.rejects(fleet.detail(car, 1000, controller.signal), { name: 'AbortError' });
+    await probe.waitFor('history', n + 1);
+    controller.abort();
+    await read;
+    await until(() => probe.isStopped(n), 'pinned reader must exit');
+    await until(() => fleet.readAvailable, 'abandoned reads must not open the failure circuit');
+  }
+  assert.equal((await fleet.list({ q: '900001' }, 1000)).rows.length, 1);
+});
+
+test('conditional detail does not coalesce across the 90-second reporting boundary', async t => {
+  let clock = 1000;
+  const { fleet, probe, app } = await fixture(t, 'serial', { clock: () => clock });
+  await fleet.call('observe', [sample(910)], 1000);
+  probe.release(1);
+  const old = await app.inject(url(car));
+  assert.equal(old.statusCode, 200);
+  assert.equal(old.json().cars[0].reporting, true);
+  const held = app.inject(url(car)).then(response => response);
+  await probe.waitFor('history', 2);
+
+  clock = 1001;
+  const detail = fleet.detail.bind(fleet);
+  let markAdmission!: () => void;
+  const admitted = new Promise<void>(resolve => { markAdmission = resolve; });
+  fleet.detail = (...args) => { const read = detail(...args); markAdmission(); return read; };
+  const conditional = app.inject({ url: url(car), headers: { 'if-none-match': old.headers.etag } }).then(response => response);
+  await admitted;
+  probe.release(3);
+  assert.equal((await held).headers.etag, old.headers.etag);
+  const later = await conditional;
+  assert.equal(later.statusCode, 200);
+  assert.notEqual(later.headers.etag, old.headers.etag);
+  assert.equal(later.json().generatedAt, 1001);
+  assert.equal(later.json().cars[0].reporting, false);
+});
+
+test('checkpoint recovery distinguishes reusable WAL and a blocked low-space checkpoint', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-review-wal-'));
+  const file = join(dir, 'synthetic.sqlite');
+  const store = new FleetStore(file);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  store.db.exec('PRAGMA wal_autocheckpoint=0');
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    reader.exec('BEGIN');
+    reader.prepare('SELECT count(*) FROM events').get();
+    for (let i = 0; i < 10; i++) store.observe([sample(1000 + i)], 1000 + i);
+    store.freeDiskBytes = () => 0;
+    assert.equal(store.checkpointForReads(32 * 1024), 'checkpoint-low-space');
+  } finally { reader.close(); }
+  store.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
+  const size = (await stat(file + '-wal')).size;
+  assert.ok(size > 32 * 1024);
+  assert.equal(store.checkpointForReads(32 * 1024), 'reusable');
+  assert.equal((await stat(file + '-wal')).size, size);
+});
+
+test('an over-budget idle reader is recycled before giving its slot to queued work', async t => {
+  const { fleet, probe } = await fixture(t, 'memory');
+  await fleet.call('observe', [sample(1000)], 1000);
+  const detail = fleet.detail(car, 1000);
+  const list = fleet.list({ q: '900001' }, 1000);
+  assert.equal((await detail)?.cars[0].reporting, true);
+  assert.equal((await list).rows[0].reporting, true);
+  assert.equal(probe.isStopped(0), true);
+  assert.equal(fleet.readAvailable, true);
+});
+
+test('WAL checkpoint blockage backs off while large commits continue', async t => {
+  const { fleet, file, app, health } = await fixture(t, 'slow', { walReadLimitBytes: 512 * 1024 });
+  await fleet.call('observe', [sample(1000)], 1000);
+  const pin = new DatabaseSync(file, { readOnly: true });
+  const post = fleet.worker.postMessage.bind(fleet.worker);
+  const attempts: number[] = [];
+  fleet.worker.postMessage = (message, transfer) => {
+    if (message.action === 'checkpointForReads') attempts.push(performance.now());
+    post(message, transfer);
+  };
+  try {
+    pin.exec('BEGIN');
+    pin.prepare('SELECT count(*) FROM events').get();
+    const loads = Array.from({ length: 320 }, (_, i) => sample(1001, `nyct:R160:${910000 + i}`));
+    const writes: number[] = [];
+    for (let n = 0; n < 4; n++) {
+      for (const load of loads) {
+        load.observation.timestamp = 1001 + n;
+        load.observation.location = `${n} ` + 'Synthetic checkpoint pressure '.repeat(80);
+      }
+      const started = performance.now();
+      await fleet.call('observe', loads, 1001 + n);
+      writes.push(performance.now() - started);
+      assert.equal((await app.inject(api)).statusCode, 503);
+    }
+    await until(() => attempts.length >= 2, 'pressure should retry the blocked checkpoint');
+    assert.ok(attempts[1] - attempts[0] >= 400, 'a failed checkpoint must increase the retry delay');
+    assert.match((await health()).error, /checkpoint blocked/);
+    assert.ok(Math.max(...writes) < 1000, 'synthetic commits should keep completing under checkpoint pressure');
+    t.diagnostic(`large commit acknowledgements in ms: ${writes.map(ms => ms.toFixed(1)).join(', ')}`);
+  } finally { pin.close(); }
+});

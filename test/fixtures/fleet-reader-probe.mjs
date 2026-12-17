@@ -26,12 +26,17 @@ if (config) {
   const prepare = DatabaseSync.prototype.prepare;
   let held = false;
   let histories = 0;
+  if (mode === 'memory') {
+    const rss = process.memoryUsage.rss;
+    process.memoryUsage.rss = () => reader === 1 && histories ? 65 * 1024 ** 2 : rss();
+  }
   DatabaseSync.prototype.prepare = function (sql) {
-    if (sql.startsWith('SELECT DISTINCT e.id,e.data,e.timestamp FROM events')) {
+    if (/^SELECT (DISTINCT )?e\.id,e\.data,e\.timestamp FROM events/.test(sql)) {
+      histories++;
       probe('history');
       if (mode === 'slow') Atomics.wait(sleep, 0, 0, 500);
       if (mode === 'hold' && !held) { held = true; hold(); }
-      if (mode === 'serial') hold(++histories);
+      if (mode === 'serial') hold(histories);
       if (mode === 'native' && reader === 1) {
         // Enter a synchronous SQLite statement which cannot return for 4.5 s.
         this.function('synthetic_delay', () => { Atomics.wait(sleep, 0, 0, 4500); return 1; });

@@ -14,8 +14,17 @@ try {
   store.importSupplement(JSON.parse(await readFile(new URL('../data/fleet-supplement.json', import.meta.url), 'utf8')));
   const stop = new Int32Array(workerData.stopBuffer);
   let membershipVersion = 0n;
-  const publish = () => parentPort.postMessage({ health: store.health() });
-  parentPort.postMessage({ id: 0, value: true, health: store.health() });
+  const readWalLimit = workerData.walReadLimitBytes ?? 16 * 1024 ** 2;
+  const health = () => {
+    const sample = store.health();
+    // A failed stats probe must not turn a committed observation into a failed write.
+    let readWalStatus;
+    try { readWalStatus = store.readWalStatus(readWalLimit, sample.walSizeBytes); }
+    catch { readWalStatus = 'checkpoint-failed'; }
+    return { ...sample, readWalStatus };
+  };
+  const publish = () => parentPort.postMessage({ health: health() });
+  parentPort.postMessage({ id: 0, value: true, health: health() });
   let cleanupDone = Promise.resolve();
   parentPort.on('message', async ({ id, action, args }) => {
     try {
@@ -39,7 +48,7 @@ try {
         membershipVersion++;
         if (action === 'observe') publish();
       } else if (action === 'checkpointForReads') {
-        try { store.checkpointForReads(); }
+        try { value = store.checkpointForReads(readWalLimit); }
         finally { publish(); }
       } else if (['importRoster', 'backup', 'close'].includes(action)) {
         if (action === 'close') await cleanupDone;

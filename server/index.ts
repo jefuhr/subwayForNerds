@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import { accountOptions, registerAccounts } from './accounts';
 import compress from '@fastify/compress';
 import staticFiles from '@fastify/static';
@@ -13,6 +13,7 @@ import { nowSeconds } from './transit';
 import { transfers } from './transfers';
 import { registerRetiredFleetRoutes } from './fleet-retirement-routes';
 import { registerAnalytics } from './analytics';
+import { FleetReadBusy } from './fleet';
 
 export async function createServer(service = new TransitService({ fixtureDir: process.env.FIXTURE_DIR }), { exemptLoopbackRateLimits = false } = {}) {
   const app = Fastify({ trustProxy: process.env.SFN_TRUST_PROXY ? process.env.SFN_TRUST_PROXY.split(',') : false, logger: process.env.NODE_ENV === 'production' ? { serializers: { req: req => ({ method: req.method, url: req.url?.split('?')[0] }) } } : false });
@@ -71,22 +72,37 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
     if (!key || !stopId || (sequence != null && !/^\d+$/.test(sequence))) return reply.code(400).send({ error: 'Trip and valid stop identity required' });
     return send(req, reply, transfers(service.details.get(key)?.train, service.boards, stopId, sequence == null ? undefined : Number(sequence), nowSeconds()));
   });
-  app.get<{ Querystring: Record<string, string> }>(api + '/fleet', async (req, reply) => {
-    if (!service.fleet) return reply.code(503).send({ error: 'Fleet database is starting or unavailable' });
+  const readFleet = async <T>(reply: FastifyReply, read: (signal: AbortSignal) => Promise<T>, respond: (data: T) => FastifyReply) => {
+    const disconnected = new AbortController();
+    const abort = () => disconnected.abort();
+    reply.raw.once('close', abort);
+    if (reply.raw.destroyed) abort();
+    try {
+      const data = await read(disconnected.signal);
+      return disconnected.signal.aborted ? reply.hijack() : respond(data);
+    } catch (error) {
+      if (disconnected.signal.aborted) return reply.hijack();
+      if (error instanceof FleetReadBusy) return reply.header('Retry-After', '1').code(503).send({ error: error.message });
+      return reply.code(503).send({ error: 'Fleet database unavailable; departures are unaffected' });
+    } finally { reply.raw.removeListener('close', abort); }
+  };
+  app.get<{ Querystring: Record<string, string> }>(api + '/fleet', (req, reply) => {
+    const fleet = service.fleet;
+    if (!fleet) return reply.code(503).send({ error: 'Fleet database is starting or unavailable' });
     if (Object.values(req.query).some(v => typeof v !== 'string' || v.length > 200) || (req.query.page && !/^[1-9]\d{0,5}$/.test(req.query.page))) return reply.code(400).send({ error: 'Invalid fleet filter' });
-    try { return send(req, reply, await service.fleet.list(req.query, nowSeconds())); }
-    catch { return reply.code(503).send({ error: 'Fleet database unavailable; departures are unaffected' }); }
+    return readFleet(reply, signal => fleet.list(req.query, nowSeconds(), signal), data => send(req, reply, data));
   });
-  for (const kind of ['cars', 'consists']) app.get<{ Params: { id: string } }>(api + '/fleet/' + kind + '/:id', async (req, reply) => {
-    if (!service.fleet) return reply.code(503).send({ error: 'Fleet database unavailable' });
-    try { const data = await service.fleet.detail(req.params.id, nowSeconds()); return data ? send(req, reply, data) : reply.code(404).send({ error: 'Car or consist has not been recorded' }); }
-    catch { return reply.code(503).send({ error: 'Fleet database unavailable; departures are unaffected' }); }
+  for (const kind of ['cars', 'consists']) app.get<{ Params: { id: string } }>(api + '/fleet/' + kind + '/:id', (req, reply) => {
+    const fleet = service.fleet;
+    if (!fleet) return reply.code(503).send({ error: 'Fleet database unavailable' });
+    return readFleet(reply, signal => fleet.detail(req.params.id, nowSeconds(), signal), data =>
+      data ? send(req, reply, data) : reply.code(404).send({ error: 'Car or consist has not been recorded' }));
   });
   app.get(api + '/fleet/health', () => {
     const fleet = service.fleet;
     const database = fleet?.databaseHealth;
     return {
-      available: !!fleet?.initialized && !fleet.error, error: fleet?.error || null,
+      available: !!fleet?.initialized && !fleet.error && !fleet.readError, error: fleet?.error || fleet?.readError || null,
       lastCheckpoint: database?.lastCheckpoint ?? null, walSizeBytes: database?.walSizeBytes ?? null,
       sampledAt: database?.sampledAt ?? null, cleanup: database?.cleanup ?? null,
       observationError: fleet?.observationError ?? null,

@@ -163,7 +163,9 @@ temporary databases, never the production state directory.
   raw gaps, and freshness. An ambiguous or removed visit returns an explanation.
 
 These endpoints live under the existing `/subwaysForNerds/api/v1` prefix. None
-fetch upstream data on request. The deprecated `Departure.onward` payload remains
+fetch upstream data on request. Fleet inventory and detail share one read-only
+worker with up to four distinct reads waiting. On saturation, fleet reads return
+`503` with `Retry-After: 1`. The deprecated `Departure.onward` payload remains
 for existing clients; the comparison UI and ranking logic are removed.
 
 No deployment is part of this change.

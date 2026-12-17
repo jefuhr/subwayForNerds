@@ -21,6 +21,7 @@ export class FleetStore {
   importRoster(rows: unknown, date: string, minimum?: number): number;
   importSupplement(supplement: { cars: FleetCar[]; sources: unknown[]; yardRules?: unknown[] }): void;
   observe(snapshots: FleetSnapshot[], now: number): void;
+  clearCurrent(): void;
   list(query: Record<string, string>, now: number): FleetPage;
   detail(id: string, now: number): FleetDetail | undefined;
   all(now: number): FleetCar[];

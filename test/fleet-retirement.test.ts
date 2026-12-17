@@ -185,7 +185,7 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
       } finally { await app.close(); }
       hook.disable();
       assert.deepEqual(await inventory(), original);
-      assert.equal(workers, 1, 'Only the live fleet worker should start during service startup');
+      assert.equal(workers, 2, 'Only the fleet writer and reader should start during service startup');
     }
     // A fresh state root must not create the retired directories either.
     const clean = join(dir, 'clean');

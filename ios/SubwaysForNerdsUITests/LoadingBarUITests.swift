@@ -24,45 +24,6 @@ import XCTest
 		XCTAssertTrue(app.descendants(matching: .any)["trainDetails"].firstMatch.exists)
 	}
 
-	func testFleetPackShowsServerBuildStepsThenDownloadStages() {
-		let app = launch()
-		XCTAssertTrue(app.descendants(matching: .any)["boardLoading"].firstMatch.waitForNonExistence(timeout: 30))
-		tab("Settings", in: app).tap()
-		// Thirty days of history is a scope no other test prepares, so the server builds it fresh.
-		let scope = app.buttons["fleetPackScope"]
-		scrollTo(scope, in: app)
-		scope.tap()
-		let history = app.segmentedControls["fleetPackHistory"].buttons["30 days"]
-		XCTAssertTrue(history.waitForExistence(timeout: 10))
-		history.tap()
-		app.navigationBars.buttons.element(boundBy: 0).tap()
-		let prepare = app.buttons["checkFleetDownload"]
-		scrollTo(prepare, in: app)
-		keepClearOfTabBar(prepare, in: app)
-		prepare.tap()
-		let preparing = app.descendants(matching: .any)["preparingFleetPack"].firstMatch
-		let appeared = preparing.waitForExistence(timeout: 10)
-		if !appeared { screenshot("Fleet pack preparing bar missing", app: app) }
-		XCTAssertTrue(appeared)
-		XCTAssertEqual(preparing.label, "Preparing fleet pack")
-		// Server build progress weighs stages by estimate, so it reads as approximate.
-		waitForValue(of: preparing, matching: #"^about \d{1,3} percent\. Step \d of \d · .+$"#)
-		screenshot("Fleet pack build progress", app: app)
-		let download = app.buttons["downloadFleet"]
-		XCTAssertTrue(download.waitForExistence(timeout: 60))
-		scrollTo(download, in: app)
-		download.tap()
-		let downloading = app.descendants(matching: .any)["fleetDownloadProgress"].firstMatch
-		XCTAssertTrue(downloading.waitForExistence(timeout: 10))
-		XCTAssertEqual(downloading.label, "Downloading fleet pack")
-		waitForValue(of: downloading, matching: #"^about \d{1,3} percent\. Step 1 of 5 · Downloading the fleet pack · .+ of .+$"#)
-		screenshot("Fleet pack download progress", app: app)
-		XCTAssertTrue(downloading.waitForNonExistence(timeout: 60), "The fleet download should finish")
-		let openSavedFleet = app.buttons["openSavedFleet"]
-		scrollTo(openSavedFleet, in: app)
-		XCTAssertTrue(openSavedFleet.exists && openSavedFleet.isHittable, "Browse saved fleet should be visible and hittable")
-	}
-
 	private func launch() -> XCUIApplication {
 		continueAfterFailure = false
 		let app = XCUIApplication()
@@ -88,24 +49,12 @@ import XCTest
 		XCTFail("Value never matched \(pattern). Last value: \(last)")
 	}
 
-	private func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {
-		app.tabBars.buttons[name].exists ? app.tabBars.buttons[name] : app.buttons[name].firstMatch
-	}
-
 	private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) {
 		for _ in 0..<12 {
 			if element.exists && element.isHittable { return }
 			app.swipeUp()
 		}
 		XCTAssertTrue(element.waitForExistence(timeout: 10))
-	}
-
-	/// A row that is technically hittable can still sit under the floating tab bar, so nudge it up first.
-	private func keepClearOfTabBar(_ element: XCUIElement, in app: XCUIApplication) {
-		for _ in 0..<4 where element.frame.midY > app.frame.height * 0.7 {
-			let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
-			from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)))
-		}
 	}
 
 	private func screenshot(_ name: String, app: XCUIApplication) {

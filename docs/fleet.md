@@ -56,9 +56,25 @@ stop,” not “at.”
 
 Changes of station/status, route, order or trip generate events. Repeated polls
 update the latest report without duplicating unchanged history. Events are shared
-between member cars and kept for 30 days; latest reports and source assertions
-are retained indefinitely. Detail responses show the latest 200 matching events.
+between member cars and kept for seven days. Latest reports and source assertions
+are retained indefinitely. Detail responses show up to 200 matching events from
+the previous seven days, including events at the cutoff.
 Historical formations remain queryable after their members change assignments.
+At startup and daily, cleanup deletes older events and their car links in
+independent batches of up to 1,000 events. If a batch takes more than 250 ms,
+the next batch uses half as many events, down to one event. The worker yields
+between commits and processes queued observations in order. Fleet history is
+best effort while the database is unavailable. The service retries SQLite busy,
+locked and full errors up to three total attempts. Other write errors and
+exhausted retries discard the affected snapshot. The service holds at most
+eight pending snapshots in addition to one in-flight write. At capacity it
+drops the oldest pending snapshot to keep the newest state. Feed and board
+processing continue without waiting for fleet writes. Empty refreshes clear
+current reporting in memory without entering the write queue.
+Batch sizing limits the amount of work per commit. Synchronous storage
+operations can still take longer than the target. An initial purge of about
+7 million expired events requires at least about 7,000 delete commits. Each
+batch-size reduction increases the total number of commits.
 
 ## Storage, backup and recovery
 
@@ -81,9 +97,58 @@ and use the backup command with the snapshot as input and a fresh database path
 in a new state directory. Point `STATE_DIR` there and restart. Do not overwrite or
 delete the original database/WAL files. Existing JSON feed caches are optional.
 
+Before each delete, cleanup checks free space on the state filesystem. It
+preserves the 2 GiB state reserve plus 256 MiB for ingest and at least 64 MiB
+for the next batch. The batch allowance grows when measured WAL growth warrants
+it. Cleanup defers when free space falls to that threshold, a growing WAL stops
+making checkpoint progress, or checkpoint work is already backed up. Before
+backfill, it also checks for projected growth of the main database file. A
+checkpoint that would draw into reserved headroom reports `checkpoint-low-space`,
+including on runs with zero expired events. The next scheduled cleanup rechecks
+these conditions and can resume from the oldest remaining expired event.
+
+Set `SFN_FLEET_DEFER_CLEANUP=1` before starting the service to defer both the
+startup cleanup and scheduled runs for that process. Fleet ingest and the fleet
+API continue running. Graceful shutdown stops the purge at a commit boundary
+and drains queued observations. Remove the flag and restart when the purge can
+resume. Confirm a pre-trim backup before deploying or re-enabling cleanup.
+
+The fleet connection configures a 64 MiB journal size limit for WAL reuse and
+attempts a `TRUNCATE` checkpoint after cleanup when there is headroom. SQLite
+3.51 or later can sample active WAL frames without backfill. A passive
+checkpoint reports frame progress on older SQLite builds and can clear a
+backlog once a reader releases its snapshot. More than 16 MiB of frames still
+pending after that attempt defers the purge. A fully checkpointed WAL can be
+reused regardless of its allocated size. Deleted events free pages inside
+`fleet.sqlite` for reuse. A separate compaction is required to reduce the main
+database file size.
+
 `/api/v1/fleet/health` reports database initialization/errors independently of
-train-feed health. API failures are isolated to fleet requests. Work queued for
-the database is drained on graceful shutdown. Migration and backup tests use
+train-feed health. `lastCheckpoint` gives the latest cleanup checkpoint result
+in this process, with `busy` (1 when blocked), `logFrames`, `checkpointedFrames`,
+and an ISO 8601 `ranAt` timestamp. It is null when the worker is unavailable or
+has yet to record a checkpoint result. `walSizeBytes` is the last sampled WAL
+file size, with zero for a missing WAL and null when unavailable. `sampledAt`
+dates the cached worker sample. The probe serves that sample immediately even
+if a database operation is in progress. `cleanup` gives its current or latest
+state, the reason for a deferral, batch progress as `deletedEvents`, and the
+oldest remaining expired Unix timestamp as `oldestExpiredAt`. `trimFinished`
+indicates whether the latest check found zero events older than the run's
+cutoff. It is null until that check returns. `walTruncated` is true when the
+run's truncate checkpoint succeeds, false when the checkpoint returns without
+truncating, and null if the run has no checkpoint result. A `completed` cleanup can
+have `trimFinished: true` and `walTruncated: false` when a reader blocks
+truncation. `walSizeBytes` can rise again after a successful truncate as new
+writes arrive. A failed cleanup sets `cleanup.error` and a subsequent
+successful run clears it. A failed queued
+observation sets `observationError` until a subsequent observation succeeds.
+`droppedSnapshots` counts non-empty submitted batches discarded in this process.
+`droppedObservations` counts the individual train or consist observations
+within those batches. Empty refreshes do not increment either counter.
+`lastDropAt` gives the latest drop time in UTC. Drops can occur on failed
+writes, queue overflow, or when a worker failure or shutdown leaves the queue
+unwritable.
+API failures are isolated to fleet requests. Migration and backup tests use
 temporary databases, never the production state directory.
 
 ## Interfaces
@@ -92,7 +157,7 @@ temporary databases, never the production state directory.
   `equipment`, `route`, `yard`, `retired=true`, `page`. Pages contain at most 100
   groups, with all member car identities searchable. Unknown categories match none.
 - `GET fleet/cars/:id` and `GET fleet/consists/:id`: URL-encoded stable identity,
-  provenance, latest reports and 30-day history. Missing identity returns 404.
+  provenance, latest reports and seven-day history. Missing identity returns 404.
 - `GET trips/transfers?key=…&stopId=…&sequence=…`: unique stop visit, incoming
   arrival (explicit departure fallback), connections in the following 30 minutes,
   raw gaps, and freshness. An ambiguous or removed visit returns an explanation.

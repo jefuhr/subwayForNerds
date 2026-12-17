@@ -7,12 +7,11 @@ struct SettingsView: View {
 	@Environment(\.dynamicTypeSize) private var dynamicType
 	@State private var endpoint = ""
 	@State private var endpointError: String?
-	@State private var confirmDelete = false
 	var body: some View {
 		List {
 			Section {
 				HStack(spacing: 12) {
-					Image("Kitty").resizable().scaledToFit().frame(width: 44, height: 44).accessibilityHidden(true)
+					Image("CommuterCat").resizable().scaledToFit().frame(width: 44, height: 44).accessibilityHidden(true)
 					Text("subways for nerds.").font(.headline)
 				}
 				.listRowInsets(.vertical, 8)
@@ -70,7 +69,6 @@ struct SettingsView: View {
 					LabeledContent("Offline boards and trains", value: app.savedTrips.isEmpty ? "\(app.offlinePreferences.departuresPerLineDirection) per line" : "\(app.savedTrips.count) saved")
 				}.accessibilityIdentifier("offlineSettings")
 			} header: { ListHeader("Offline") }
-			offlineSection
 			SettingsTransferSection()
 			AccountSettingsSection()
 			Section {
@@ -109,7 +107,7 @@ struct SettingsView: View {
 				.font(.subheadline).actionStyle()
 			} header: { ListHeader("About") }
 		}.themedList().navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
-			.task { endpoint = app.endpoint; await app.loadFleetPackFacets() }
+			.task { endpoint = app.endpoint }
 	}
 
 	private func themeTile(_ theme: AppTheme) -> some View {
@@ -150,140 +148,6 @@ struct SettingsView: View {
 		.scrollIndicators(.hidden)
 		.accessibilityElement(children: .contain)
 		.accessibilityLabel(title)
-	}
-
-	private var offlineSection: some View {
-		Section {
-			NavigationLink { FleetPackSelectionView() } label: {
-				VStack(alignment: .leading, spacing: 3) {
-					Text("Download scope")
-					Text(app.fleetPackSelection.scopeDescription).font(.caption).foregroundStyle(.secondary)
-				}
-			}.accessibilityIdentifier("fleetPackScope").disabled(app.isDownloading)
-			if let saved = app.offlineManifest {
-				VStack(alignment: .leading, spacing: 2) {
-					LabeledContent("Saved", value: easternDate(saved.generatedAt, timeFormat: app.units.time)).font(.subheadline)
-					LabeledContent("Saved size", value: ByteCountFormatter.string(fromByteCount: saved.byteLength, countStyle: .file)).font(.subheadline)
-					Text("\(saved.counts.cars.formatted()) cars · \(saved.counts.events.formatted()) movement events").font(.caption)
-					Text("History: \(easternDate(saved.historyStart, timeFormat: app.units.time)) – \(easternDate(saved.historyEnd, timeFormat: app.units.time))").font(.caption).foregroundStyle(.secondary)
-					Text(saved.pack?.selection.scopeDescription ?? "All cars · Previously saved retained history")
-						.font(.caption).accessibilityIdentifier("savedFleetScope")
-					if let pack = saved.pack {
-						Text("\(pack.counts.matchedCars.formatted()) selected cars + \(pack.counts.linkedCars.formatted()) linked cars").font(.caption)
-					}
-				}
-			}
-			if let available = app.availablePack {
-				VStack(alignment: .leading, spacing: 2) {
-					LabeledContent("Archive size", value: ByteCountFormatter.string(fromByteCount: available.archiveByteLength, countStyle: .file))
-						.font(.subheadline).accessibilityIdentifier("fleetPackArchiveSize")
-					LabeledContent("Saved-size estimate", value: ByteCountFormatter.string(fromByteCount: available.estimatedSavedByteLength, countStyle: .file))
-						.font(.subheadline).accessibilityIdentifier("fleetPackSavedEstimate")
-					LabeledContent("Linked cars", value: available.counts.linkedCars.formatted()).font(.subheadline)
-					Text("\(available.counts.matchedCars.formatted()) selected cars · \(available.counts.cars.formatted()) cars including linked members · \(available.counts.events.formatted()) movement events").font(.caption)
-					Text("Prepared \(easternDate(available.generatedAt, timeFormat: app.units.time))")
-						.font(.caption).foregroundStyle(.secondary)
-				}
-			}
-			if app.isDownloading {
-				if app.isPreparingFleetPack {
-					LoadingBar(title: "Preparing fleet pack", progress: app.fleetPackLoad).accessibilityIdentifier("preparingFleetPack")
-				} else {
-					LoadingBar(title: "Downloading fleet pack", progress: app.fleetDownloadLoad).accessibilityIdentifier("fleetDownloadProgress")
-				}
-				Button(app.isPreparingFleetPack ? "Cancel preparation" : "Cancel download", role: .cancel) { app.cancelDownload() }
-					.actionStyle().accessibilityIdentifier("cancelFleetDownload")
-			}
-			if !app.isDownloading {
-				HStack {
-					if app.availablePack != nil {
-						Button(app.offlineManifest == nil ? "Download fleet" : "Update fleet download") { app.startDownload() }
-							.disabled(app.offlineStore == nil).accessibilityIdentifier("downloadFleet")
-						Spacer()
-					}
-					Button(app.availablePack == nil ? "Prepare download" : "Prepare again") { Task { await app.checkDownload() } }
-						.disabled(app.offlineStore == nil).accessibilityIdentifier("checkFleetDownload")
-				}
-				.buttonStyle(.borderless).actionStyle().font(.subheadline).frame(minHeight: 44)
-			}
-			if app.offlineManifest != nil {
-				HStack {
-					Button("Browse saved fleet") { app.useSavedFleet = true; app.selectedTab = 1 }
-						.actionStyle().accessibilityIdentifier("openSavedFleet")
-					Spacer()
-					if !app.isDownloading {
-						Button("Delete download", role: .destructive) { confirmDelete = true }
-							.foregroundStyle(.red).accessibilityIdentifier("deleteFleetDownload")
-							// Attached to the button so iPad's popover points at it.
-							.confirmationDialog("Delete the saved fleet?", isPresented: $confirmDelete, titleVisibility: .visible) {
-								Button("Delete download", role: .destructive) { Task { await app.deleteDownload() } }
-								Button("Cancel", role: .cancel) {}
-							} message: { Text("You can download a new copy whenever you are connected.") }
-					}
-				}
-				.buttonStyle(.borderless).font(.subheadline).frame(minHeight: 44)
-			}
-			if app.offlineStore == nil { Notice(text: "Download storage is unavailable. Try reopening the app.") }
-			if let error = app.downloadError { Notice(text: error) }
-		} header: { ListHeader("Offline fleet") }
-	}
-}
-
-private struct FleetPackSelectionView: View {
-	@Environment(AppModel.self) private var app
-	var body: some View {
-		List {
-			Section {
-				Picker("Movement history", selection: Binding(get: { app.fleetPackSelection.historyDays }, set: { days in
-					var selection = app.fleetPackSelection; selection.historyDays = days; app.setFleetPackSelection(selection)
-				})) {
-					Text("7 days").tag(7)
-					Text("30 days").tag(30)
-				}.pickerStyle(.segmented).accessibilityIdentifier("fleetPackHistory")
-				Button("Everything") {
-					app.setFleetPackSelection(FleetPackSelection(historyDays: app.fleetPackSelection.historyDays))
-				}.actionStyle().accessibilityIdentifier("fleetPackEverything")
-			}
-			Section {
-				choice("All car types", selected: app.fleetPackSelection.equipment.isEmpty, id: "fleetPackAllEquipment") { update(equipment: []) }
-				ForEach(Array(Set(app.fleetPackFacets.equipment + app.fleetPackSelection.equipment)).filter { !$0.isEmpty }.sorted(), id: \.self) { equipment in
-					choice(equipment, selected: app.fleetPackSelection.equipment.contains(equipment), id: "fleetPackEquipment_\(equipment)") {
-						update(equipment: toggled(equipment, in: app.fleetPackSelection.equipment))
-					}
-				}
-			} header: { ListHeader("Car types") }
-			Section {
-				choice("All estimated home yards", selected: app.fleetPackSelection.yards.isEmpty, id: "fleetPackAllYards") { update(yards: []) }
-				ForEach(Array(Set(app.fleetPackFacets.yard + app.fleetPackSelection.yards + ["unknown"])).filter { !$0.isEmpty }.sorted(), id: \.self) { yard in
-					choice(yard == "unknown" ? "Unknown / unreported" : yard, selected: app.fleetPackSelection.yards.contains(yard), id: "fleetPackYard_\(yard)") {
-						update(yards: toggled(yard, in: app.fleetPackSelection.yards))
-					}
-				}
-			} header: { ListHeader("Estimated home yards") }
-			if let error = app.fleetPackFacetsError { Section { Notice(text: error) } }
-			Section { Button("Reload car types and yards") { Task { await app.loadFleetPackFacets() } }.actionStyle().disabled(!app.connected) }
-		}
-		.themedList().navigationTitle("Fleet download scope").navigationBarTitleDisplayMode(.inline)
-		.disabled(app.isDownloading)
-		.task { await app.loadFleetPackFacets() }
-	}
-	private func choice(_ title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
-		Button(action: action) {
-			HStack {
-				Text(title).foregroundStyle(app.theme.ink)
-				Spacer()
-				if selected { Image(systemName: "checkmark").foregroundStyle(app.theme.selection) }
-			}.frame(minHeight: 32).contentShape(Rectangle())
-		}.buttonStyle(.plain).accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected : [])
-	}
-	private func toggled(_ value: String, in values: [String]) -> [String] {
-		values.contains(value) ? values.filter { $0 != value } : (values + [value]).sorted()
-	}
-	private func update(equipment: [String]? = nil, yards: [String]? = nil) {
-		var selection = app.fleetPackSelection
-		if let equipment { selection.equipment = equipment }
-		if let yards { selection.yards = yards }
-		app.setFleetPackSelection(selection)
 	}
 }
 

@@ -34,7 +34,6 @@ struct SystemStatusView: View {
 		case .appBundle: 1.0
 		case .settings: 0.75
 		case .cache: 0.5
-		case .fleet: 0.28
 		}
 		return app.theme.accent.opacity(opacity)
 	}
@@ -48,7 +47,9 @@ struct SystemStatusView: View {
 				storageRow(.appBundle, storage, identifier: "systemStatusAppBundleStorage")
 				storageRow(.settings, storage, identifier: "systemStatusSettingsStorage")
 				storageRow(.cache, storage, identifier: "systemStatusCacheStorage", detail: cacheDetail(storage))
-				storageRow(.fleet, storage, identifier: "systemStatusFleetStorage", detail: fleetDetail)
+				if storage.legacyFleetCleanupPending {
+					Notice(text: "Cleanup of old fleet files is pending. The total may omit files that are unavailable.")
+				}
 				LabeledContent("Available on device", value: storage.deviceFreeBytes.map { free in
 					bytes(free) + (storage.deviceTotalBytes.map { " of \(bytes($0))" } ?? "")
 				} ?? "Unknown").font(.subheadline).accessibilityIdentifier("systemStatusDeviceFreeStorage")
@@ -75,7 +76,7 @@ struct SystemStatusView: View {
 		.accessibilityLabel(AppStorageBreakdown.Category.allCases.map { "\($0.title) \(Int((storage.fraction($0) * 100).rounded())) percent" }.joined(separator: ", "))
 	}
 
-	/// Rows with sizes to break down, such as the cache and the fleet download, carry a detail line.
+	/// The cache row also shows its component sizes.
 	private func storageRow(_ category: AppStorageBreakdown.Category, _ storage: AppStorageBreakdown, identifier: String, detail: String? = nil) -> some View {
 		VStack(alignment: .leading, spacing: 2) {
 			HStack(spacing: 8) {
@@ -90,12 +91,8 @@ struct SystemStatusView: View {
 
 	private func cacheDetail(_ storage: AppStorageBreakdown) -> String {
 		let usage = app.offlineUsage.map { " (\($0.boardCount) boards, \($0.tripCount) trips)" } ?? ""
-		return "Offline boards and trips \(bytes(storage.transitCacheBytes))\(usage) · station catalog \(bytes(storage.catalogBytes)) · widget and HTTP cache \(bytes(storage.widgetCacheBytes + storage.urlCacheBytes))"
-	}
-
-	private var fleetDetail: String {
-		guard let saved = app.offlineManifest else { return "Not downloaded" }
-		return "\(saved.counts.cars.formatted()) cars · \(saved.counts.events.formatted()) movement events · saved \(easternDate(saved.generatedAt, timeFormat: app.units.time))"
+		let legacy = storage.legacyFleetCacheBytes > 0 ? " · remaining fleet files \(bytes(storage.legacyFleetCacheBytes))" : ""
+		return "Offline boards and trips \(bytes(storage.transitCacheBytes))\(usage) · station catalog \(bytes(storage.catalogBytes)) · widget and HTTP cache \(bytes(storage.widgetCacheBytes + storage.urlCacheBytes))\(legacy)"
 	}
 
 	private func networkSection(_ status: SystemStatusSnapshot?) -> some View {

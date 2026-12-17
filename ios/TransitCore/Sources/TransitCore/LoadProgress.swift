@@ -81,23 +81,3 @@ public struct TransferProgress: Sendable, Equatable {
 }
 
 public typealias TransferProgressHandler = @Sendable (TransferProgress) async -> Void
-
-/// Server-side build progress of a preparing fleet pack. Counts are exact within a stage;
-/// the overall fraction weighs stages by their estimated share of build time.
-public struct FleetPackBuildProgress: Codable, Sendable, Equatable {
-	public var stage: String
-	public var label: String
-	public var step: Int
-	public var steps: Int
-	public var done: Int
-	public var total: Int
-	public var fraction: Double
-	public init(stage: String, label: String, step: Int, steps: Int, done: Int, total: Int, fraction: Double) {
-		self.stage = stage; self.label = label; self.step = step; self.steps = steps; self.done = done; self.total = total; self.fraction = fraction
-	}
-
-	public var load: LoadProgress {
-		let counts = total > 0 ? " · \(min(done, total).formatted()) of \(total.formatted())" : ""
-		return LoadProgress(fraction: fraction, detail: "Step \(step) of \(steps) · \(label)\(counts)", estimated: true)
-	}
-}

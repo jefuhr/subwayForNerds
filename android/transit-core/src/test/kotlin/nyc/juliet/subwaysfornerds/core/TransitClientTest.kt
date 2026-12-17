@@ -6,7 +6,6 @@ import kotlinx.serialization.json.*
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.Buffer
 import okio.GzipSink
 import okio.buffer
@@ -98,9 +97,6 @@ class TransitClientTest {
 		body("context.json"); api.context("328")
 		body("fleet-page.json"); api.fleet(mapOf("page" to "1"))
 		body("fleet-detail.json"); api.fleetDetail("car", "nyct:R160:001")
-		body("offline-manifest.json"); val manifest = api.offlineManifest()
-		assertEquals(s.hostName, api.downloadInfo(manifest).url.toHttpUrl().host)
-		for (url in listOf("https://evil.test/db", "//evil.test/db", "\\\\evil.test/db")) assertThrows(TransitException.UnsafeDownload::class.java) { api.downloadInfo(manifest.copy(downloadURL = url)) }
 	} }
 	@Test fun receivingUnknownLengthDoesNotInventPercentages() = server { s -> runBlocking {
 		s.enqueue(MockResponse().setChunkedBody(fixture("catalog.json"), 32_768))

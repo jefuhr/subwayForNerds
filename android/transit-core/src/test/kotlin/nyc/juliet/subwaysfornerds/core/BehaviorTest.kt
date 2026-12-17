@@ -75,7 +75,7 @@ class BehaviorTest {
 		for (name in listOf("board.json", "edge-board.json")) TransitJson.decodeFromString(Board.serializer(), text(name))
 		for (name in listOf("trip.json", "edge-trip.json")) TransitJson.decodeFromString(TripDetail.serializer(), text(name))
 		TransitJson.decodeFromString(TransferResult.serializer(), text("transfers.json")); TransitJson.decodeFromString(StationContext.serializer(), text("context.json"))
-		TransitJson.decodeFromString(FleetPage.serializer(), text("fleet-page.json")); TransitJson.decodeFromString(FleetDetail.serializer(), text("fleet-detail.json")); TransitJson.decodeFromString(FleetOfflineManifest.serializer(), text("offline-manifest.json"))
+		TransitJson.decodeFromString(FleetPage.serializer(), text("fleet-page.json")); TransitJson.decodeFromString(FleetDetail.serializer(), text("fleet-detail.json"))
 		for (name in listOf("settings.nerds", "favorites.nerds", "offline.nerds", "combined-stations.nerds")) { val file = NerdsCodec.decode(text(name)); assertEquals(file.settings, NerdsCodec.decode(NerdsCodec.encode(file.settings, file.lastStation)).settings) }
 	}
 }

@@ -51,14 +51,12 @@ sfn_cleanup() {
 	adb -s "$sfn_device" logcat -d -v threadtime > "$sfn_result_dir/logcat.txt" 2>/dev/null || true
 	adb -s "$sfn_device" pull /sdcard/Android/data/nyc.juliet.subwaysfornerds.debug/files/screenshots \
 		"$sfn_result_dir/screenshots" > "$sfn_result_dir/screenshot-pull.log" 2>&1 || true
-	for sfn_module in app fleet-offline; do
-		if [[ -d "android/$sfn_module/build/reports/androidTests" ]]; then
-			cp -R "android/$sfn_module/build/reports/androidTests" "$sfn_result_dir/$sfn_module-reports"
-		fi
-		if [[ -d "android/$sfn_module/build/outputs/androidTest-results" ]]; then
-			cp -R "android/$sfn_module/build/outputs/androidTest-results" "$sfn_result_dir/$sfn_module-results"
-		fi
-	done
+	if [[ -d "android/app/build/reports/androidTests" ]]; then
+		cp -R "android/app/build/reports/androidTests" "$sfn_result_dir/app-reports"
+	fi
+	if [[ -d "android/app/build/outputs/androidTest-results" ]]; then
+		cp -R "android/app/build/outputs/androidTest-results" "$sfn_result_dir/app-results"
+	fi
 }
 trap sfn_cleanup EXIT INT TERM
 
@@ -80,7 +78,7 @@ sfn_fixture_now="$(node --import tsx --input-type=module -e "import { fixtureNow
 export ANDROID_SERIAL="$sfn_device"
 
 ./android/gradlew -p android --console=plain \
-	:app:connectedDebugAndroidTest :fleet-offline:connectedDebugAndroidTest \
+	:app:connectedDebugAndroidTest \
 	-Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
 	"-Pandroid.testInstrumentationRunnerArguments.SFN_DEDICATED_AVD=$sfn_expected_avd" \
 	"-Pandroid.testInstrumentationRunnerArguments.SFN_API_BASE_URL=http://10.0.2.2:$sfn_api_port/subwaysForNerds/api/v1/" \

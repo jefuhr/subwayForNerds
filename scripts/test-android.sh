@@ -16,13 +16,31 @@ if [[ -z "${ANDROID_HOME:-}" || ! -d "$ANDROID_HOME/platforms/android-37.0" ]]; 
 	exit 1
 fi
 
-set +e
-./android/gradlew -p android --console=plain \
-	:transit-core:test :app:testDebugUnitTest \
-	:app:lintDebug :app:assembleDebug :app:assembleRelease :app:assembleOptimized "$@" \
-	2>&1 | tee "$sfn_result_dir/gradle.log"
-sfn_gradle_status=${PIPESTATUS[0]}
-set -e
+sfn_gradle_log="$sfn_result_dir/gradle.log"
+for sfn_attempt in 1 2; do
+	set +e
+	./android/gradlew -p android --console=plain \
+		:transit-core:test :app:testDebugUnitTest \
+		:app:lintDebug :app:assembleDebug :app:assembleRelease :app:assembleOptimized "$@" \
+		2>&1 | tee "$sfn_gradle_log"
+	sfn_gradle_status=${PIPESTATUS[0]}
+	set -e
+
+	if [[ "$sfn_gradle_status" -eq 0 || "$sfn_attempt" -eq 2 ]]; then
+		break
+	fi
+
+	# Match Gradle's resolution errors in the failure summary only. A build
+	# reporting multiple failures could also have a compile, lint or test error.
+	if grep -qE '^FAILURE: Build (completed|failed) with [0-9]+ failures' "$sfn_gradle_log" ||
+		! sed -n '/^\* What went wrong:/,/^\* Try:/p' "$sfn_gradle_log" |
+			grep -iE '^(> +)?could not resolve |^- Plugin Repositories \(could not resolve ' >/dev/null; then
+		break
+	fi
+
+	printf '%s\n' 'Gradle dependency resolution failed. Retrying once.' >&2
+	sfn_gradle_log="$sfn_result_dir/gradle-retry.log"
+done
 
 sfn_validation_status="$sfn_gradle_status"
 if [[ "$sfn_gradle_status" -eq 0 ]]; then

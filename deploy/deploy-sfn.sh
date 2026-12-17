@@ -110,7 +110,7 @@ elif ! compgen -G "$REPO/test/*.test.ts" >/dev/null; then
 else
   say "running tests"
   (
-    TEST_LOG=$(mktemp -t sfn-tests) || exit 1
+    TEST_LOG=$(mktemp "${TMPDIR:-/tmp}/sfn-tests.XXXXXX") || exit 1
     trap 'rm -f -- "$TEST_LOG"' EXIT
     cd "$REPO" || exit 1
     if npm test >"$TEST_LOG" 2>&1; then

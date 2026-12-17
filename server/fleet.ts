@@ -1,10 +1,12 @@
 import { Worker } from 'node:worker_threads';
 import { setTimeout } from 'node:timers/promises';
+import { setTimeout as schedule, clearTimeout as cancelTimer } from 'node:timers';
 import type { FleetDetail, FleetPage, FleetSnapshot } from '../shared/fleet';
 import type { Train } from '../shared/types';
 import type { FleetDatabaseHealth } from './fleet-store.mjs';
 import { currentConsist } from '../shared/consist';
 import { locationFor } from './transit';
+import { FleetReaderProcess } from './fleet-reader-process';
 
 const pendingObservationLimit = 8;
 const observationRetryDelayMs = 250;
@@ -75,6 +77,16 @@ class FleetWorker {
 
 const waitingReadLimit = 4;
 const readSnapshotAttempts = 3;
+const readerHandshakeMs = 3000;
+const readerRestartLimit = 3;
+const readerRetryCooldownMs = 30000;
+const checkpointRetryMs = 250;
+type FleetReadOptions = {
+  clock?: () => number;
+  readDeadlineMs?: number;
+  readSubscriberLimit?: number;
+  walReadLimitBytes?: number;
+};
 export class FleetReadBusy extends Error {
   constructor() { super('Fleet reads are busy; please retry shortly'); }
 }
@@ -83,7 +95,9 @@ type ReadSubscriber = { resolve: (value: ReadValue) => void; reject: (error: unk
 type FleetRead = {
   key: string;
   action: 'list' | 'detail';
-  args: [Record<string, string> | string, number];
+  input: Record<string, string> | string;
+  asOf?: number;
+  reader?: FleetReaderProcess;
   subscribers: Set<ReadSubscriber>;
 };
 
@@ -99,7 +113,16 @@ export class FleetService {
   lastDropAt: string | null = null;
   databaseHealth: FleetDatabaseHealth | null = null;
   private readonly writer: FleetWorker;
-  private readonly readerReady: Promise<FleetWorker>;
+  private reader?: FleetReaderProcess;
+  private readerConnected = false;
+  private readerRestart?: NodeJS.Timeout;
+  private readerFailures = 0;
+  private retryReaderAfter = 0;
+  private walPressure = false;
+  private checkpointTimer?: NodeJS.Timeout;
+  private checkpointRunning = false;
+  private readSubscribers = 0;
+  private readonly limits: Required<Omit<FleetReadOptions, 'clock'>>;
   private readonly reads = new Map<string, FleetRead>();
   private activeRead?: FleetRead;
   private writeSequence = 0;
@@ -110,26 +133,96 @@ export class FleetService {
   private writeDone: Promise<void> = Promise.resolve();
   private closing = false;
   private readonly stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-  constructor(file: string) {
-    const membershipVersion = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT);
+  constructor(private readonly file: string, private readonly options: FleetReadOptions = {}) {
+    this.limits = {
+      readDeadlineMs: options.readDeadlineMs ?? 3000,
+      readSubscriberLimit: options.readSubscriberLimit ?? 32,
+      // Total allocated WAL bytes also bound the uncheckpointed portion.
+      walReadLimitBytes: options.walReadLimitBytes ?? 16 * 1024 ** 2,
+    };
     this.worker = new Worker(new URL('./fleet-worker.mjs', import.meta.url), { workerData: {
-      file, membershipVersion, stopBuffer: this.stop.buffer, deferCleanup: process.env.SFN_FLEET_DEFER_CLEANUP === '1',
+      file, stopBuffer: this.stop.buffer, deferCleanup: process.env.SFN_FLEET_DEFER_CLEANUP === '1',
     } });
     this.writer = new FleetWorker(this.worker, error => {
       this.error = error.message;
       this.databaseHealth = null;
-    }, health => { this.databaseHealth = health; });
+      this.reader?.stop(error);
+      this.rejectWaiting(error);
+    }, health => this.updateDatabaseHealth(health));
     this.ready = this.writer.ready;
-    this.readerReady = this.ready.then(() => {
+    void this.ready.then(() => {
       this.initialized = true;
-      if (this.closing) throw new Error('Fleet service is closing');
-      return new FleetWorker(new Worker(new URL('./fleet-reader.mjs', import.meta.url), { workerData: {
-        file, membershipVersion,
-      } }), error => { if (!this.closing) this.readError = error.message; });
+      this.openReader();
+    }).catch(() => {});
+  }
+  get readAvailable() {
+    return !!this.reader?.usable && this.readerConnected && !this.walPressure && !this.error && !this.closing;
+  }
+  private openReader() {
+    if (this.closing || this.error) return;
+    let reader;
+    try { reader = new FleetReaderProcess(this.file); }
+    catch (error) { this.restartReader(error as Error); return; }
+    this.reader = reader;
+    const handshake = schedule(() => reader.stop(new Error('Fleet reader handshake timed out')), readerHandshakeMs);
+    void reader.ready.then(() => {
+      cancelTimer(handshake);
+      if (this.closing || !reader.usable) return;
+      this.readerConnected = true;
+      this.readError = '';
+      this.startNextRead();
+    }, error => reader.stop(error));
+    void reader.stopped.then(error => {
+      cancelTimer(handshake);
+      this.reader = undefined;
+      this.readerConnected = false;
+      this.restartReader(error);
     });
-    void this.readerReady.then(reader => reader.ready).catch(error => {
-      if (!this.closing && !this.error) this.readError = String(error);
-    });
+  }
+  private restartReader(error: Error) {
+    if (this.closing || this.error) return;
+    this.readError = error.message;
+    if (error.name !== 'AbortError') this.rejectWaiting(error);
+    // Back off even when clients repeatedly abandon active work. After three
+    // restarts without a result, the next request after cooldown may retry.
+    if (this.readerFailures >= readerRestartLimit) {
+      this.rejectWaiting(new FleetReadBusy());
+      this.retryReaderAfter = performance.now() + readerRetryCooldownMs;
+      return;
+    }
+    const delay = 250 * 2 ** this.readerFailures++;
+    this.readerRestart = schedule(() => {
+      this.readerRestart = undefined;
+      this.openReader();
+    }, delay);
+  }
+  private updateDatabaseHealth(health: FleetDatabaseHealth) {
+    this.databaseHealth = health;
+    if (health.walSizeBytes !== null) this.walPressure = health.walSizeBytes >= this.limits.walReadLimitBytes;
+    if (this.walPressure) {
+      this.rejectWaiting(new FleetReadBusy());
+      this.queueCheckpoint();
+    } else this.startNextRead();
+  }
+  private queueCheckpoint() {
+    if (!this.walPressure || this.activeRead || this.checkpointTimer || this.checkpointRunning || this.closing || this.error) return;
+    this.checkpointTimer = schedule(() => {
+      this.checkpointTimer = undefined;
+      if (!this.walPressure || this.closing || this.error) return;
+      this.checkpointRunning = true;
+      void this.writer.call('checkpointForReads').catch(() => {}).finally(() => {
+        this.checkpointRunning = false;
+        this.queueCheckpoint();
+      });
+    }, checkpointRetryMs);
+  }
+  private rejectWaiting(error: Error) {
+    for (const read of this.reads.values()) {
+      if (read === this.activeRead) continue;
+      this.reads.delete(read.key);
+      for (const subscriber of read.subscribers) subscriber.reject(error);
+      read.subscribers.clear();
+    }
   }
   call<T>(action: string, ...args: unknown[]): Promise<T> {
     // Keep the internal benchmark and callers on the same bounded read path.
@@ -139,67 +232,107 @@ export class FleetService {
     this.writeSequence++;
     return this.writer.call<T>(action, ...args);
   }
-  list(query: Record<string, string>, now: number, signal?: AbortSignal) {
+  list(query: Record<string, string>, asOf?: number, signal?: AbortSignal) {
     const filters = Object.fromEntries(Object.entries(query).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-    return this.read<FleetPage>('list', filters, now, signal);
+    return this.read<FleetPage>('list', filters, asOf, signal);
   }
-  detail(id: string, now: number, signal?: AbortSignal) {
-    return this.read<FleetDetail | undefined>('detail', id, now, signal);
+  detail(id: string, asOf?: number, signal?: AbortSignal) {
+    return this.read<FleetDetail | undefined>('detail', id, asOf, signal);
   }
-  private read<T extends ReadValue>(action: FleetRead['action'], input: FleetRead['args'][0], now: number, signal?: AbortSignal): Promise<T> {
+  private read<T extends ReadValue>(action: FleetRead['action'], input: FleetRead['input'], asOf?: number, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    if (this.closing || this.error || this.readError) return Promise.reject(new Error('Fleet database unavailable'));
-    const key = JSON.stringify([this.writeSequence, action, input, now]);
+    if (this.closing || this.error) return Promise.reject(new Error('Fleet database unavailable'));
+    if (this.walPressure || this.readSubscribers >= this.limits.readSubscriberLimit) return Promise.reject(new FleetReadBusy());
+    if (this.readError) {
+      if (this.retryReaderAfter && performance.now() >= this.retryReaderAfter) {
+        this.retryReaderAfter = 0;
+        this.readerFailures = 0;
+        this.openReader();
+      }
+      return Promise.reject(new FleetReadBusy());
+    }
+    const key = JSON.stringify([this.writeSequence, action, input, asOf]);
     let entry = this.reads.get(key);
     if (!entry) {
-      if (this.reads.size >= 1 + waitingReadLimit) return Promise.reject(new FleetReadBusy());
-      entry = { key, action, args: [input, now], subscribers: new Set() };
+      const activeCount = this.activeRead && this.reads.get(this.activeRead.key) === this.activeRead ? 1 : 0;
+      if (this.reads.size - activeCount >= waitingReadLimit) return Promise.reject(new FleetReadBusy());
+      entry = { key, action, input, asOf, subscribers: new Set() };
       this.reads.set(key, entry);
     }
     const read = entry;
     return new Promise((resolve, reject) => {
       const onAbort = () => {
-        read.subscribers.delete(subscriber);
-        if (read !== this.activeRead && !read.subscribers.size) this.reads.delete(key);
         subscriber.reject(signal?.reason);
+        if (!read.subscribers.size) {
+          this.reads.delete(key);
+          read.reader?.stop(new DOMException('Fleet read abandoned', 'AbortError'));
+        }
+      };
+      const release = () => {
+        signal?.removeEventListener('abort', onAbort);
+        if (read.subscribers.delete(subscriber)) this.readSubscribers--;
       };
       const subscriber: ReadSubscriber = {
-        resolve: value => { signal?.removeEventListener('abort', onAbort); resolve(value as T); },
-        reject: error => { signal?.removeEventListener('abort', onAbort); reject(error); },
+        resolve: value => { release(); resolve(value as T); },
+        reject: error => { release(); reject(error); },
       };
       read.subscribers.add(subscriber);
+      this.readSubscribers++;
       signal?.addEventListener('abort', onAbort, { once: true });
       this.startNextRead();
     });
   }
   private startNextRead() {
-    if (this.activeRead || this.closing) return;
+    const reader = this.reader;
+    if (!reader || this.activeRead || !this.readAvailable) return;
     const read = this.reads.values().next().value;
     if (!read) return;
     this.activeRead = read;
+    read.reader = reader;
     const finish = (notify: (subscriber: ReadSubscriber) => void) => {
-      this.reads.delete(read.key);
+      if (this.reads.get(read.key) === read) this.reads.delete(read.key);
       this.activeRead = undefined;
       for (const subscriber of read.subscribers) notify(subscriber);
-      read.subscribers.clear();
+      this.queueCheckpoint();
       this.startNextRead();
     };
-    void this.runRead(read).then(
-      value => finish(subscriber => subscriber.resolve(value)),
+    void this.runRead(read, reader).then(
+      value => { this.readerFailures = 0; finish(subscriber => subscriber.resolve(value)); },
       error => finish(subscriber => subscriber.reject(error)),
     );
   }
-  private async runRead(read: FleetRead): Promise<ReadValue> {
+  private async runRead(read: FleetRead, reader: FleetReaderProcess): Promise<ReadValue> {
+    const timeout = schedule(() => reader.stop(new FleetReadBusy()), this.limits.readDeadlineMs);
+    let onExit!: () => void;
+    const exited = new Promise<never>((_resolve, reject) => {
+      onExit = () => reject(reader.signal.reason);
+      reader.signal.addEventListener('abort', onExit, { once: true });
+    });
+    try { return await Promise.race([exited, this.readSnapshot(read, reader)]); }
+    finally {
+      cancelTimer(timeout);
+      reader.signal.removeEventListener('abort', onExit);
+    }
+  }
+  private async readSnapshot(read: FleetRead, reader: FleetReaderProcess): Promise<ReadValue> {
     for (let attempt = 0; attempt < readSnapshotAttempts; attempt++) {
-      if (!read.subscribers.size) return;
-      // Take the writer's current map on demand. The writer never waits for the reader.
       const snapshot = await this.writer.call<{ current: Map<string, string>; version: bigint }>('current');
-      const reader = await this.readerReady;
-      if (!read.subscribers.size) return;
-      const result = await reader.call<{ value?: ReadValue; retry?: true }>(
-        read.action, read.args, snapshot.current, snapshot.version,
-      );
-      if (!result.retry) return result.value;
+      if (this.walPressure) throw new FleetReadBusy();
+      const pinnedAt = await reader.call<number>('pin');
+      let now, version;
+      try {
+        now = read.asOf ?? this.options.clock?.() ?? pinnedAt;
+        // Both writer RPCs run between commits and their map updates. The same
+        // generation on either side of pinning proves the SQL and map agree.
+        version = await this.writer.call<bigint>('membershipVersion');
+      } catch (error) {
+        // Never reuse a child that may still hold a snapshot after an IPC failure.
+        reader.stop(error as Error);
+        await reader.stopped;
+        throw error;
+      }
+      if (version === snapshot.version) return reader.call<ReadValue>(read.action, read.input, now, snapshot.current);
+      await reader.call('release');
     }
     throw new FleetReadBusy();
   }
@@ -267,13 +400,16 @@ export class FleetService {
   async close() {
     this.closing = true;
     Atomics.store(this.stop, 0, 1);
-    for (const read of this.reads.values()) {
-      for (const subscriber of read.subscribers) subscriber.reject(new Error('Fleet service is closing'));
-      read.subscribers.clear();
-    }
-    this.reads.clear();
-    const readerClose = this.readerReady.then(reader => reader.close()).catch(() => {});
-    try { await this.writeDone; await this.writer.close(); }
-    finally { await readerClose; }
+    cancelTimer(this.readerRestart);
+    cancelTimer(this.checkpointTimer);
+    const error = new Error('Fleet service is closing');
+    this.rejectWaiting(error);
+    const reader = this.reader;
+    reader?.stop(error);
+    try {
+      await reader?.stopped;
+      await this.writeDone;
+      await this.writer.close();
+    } finally { await this.worker.terminate(); }
   }
 }

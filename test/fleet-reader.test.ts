@@ -3,17 +3,15 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { randomUUID } from 'node:crypto';
 import { get } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { BroadcastChannel, Worker } from 'node:worker_threads';
 import { FleetReadBusy, FleetService } from '../server/fleet';
 import { TransitService } from '../server/service';
 import { createServer } from '../server/index';
 import { FleetStore } from '../server/fleet-store.mjs';
 import type { FleetSnapshot } from '../shared/fleet';
+import { readerProbe } from './fixtures/fleet-reader-probe';
 
 const now = 1800000000;
 const car = 'nyct:R160:900001';
@@ -23,43 +21,10 @@ function snapshot(position: number, number = '900001'): FleetSnapshot {
   } };
 }
 
-function readerProbe(mode: 'slow' | 'hold' | 'pin') {
-  const channel = randomUUID();
-  const probe = new BroadcastChannel(channel);
-  const steps: { step: string; threadId: number; errcode?: number }[] = [];
-  probe.onmessage = ({ data }) => steps.push(data);
-  const preload = '--import=' + new URL('./fixtures/fleet-reader-probe.mjs', import.meta.url).href;
-  const threads = createRequire(import.meta.url)('node:worker_threads');
-  const OriginalWorker = Worker;
-  const readers: Worker[] = [];
-  threads.Worker = class extends OriginalWorker {
-    constructor(file: URL, options: ConstructorParameters<typeof Worker>[1]) {
-      const isFleet = /\/fleet-(worker|reader)\.mjs$/.test(String(file));
-      super(file, isFleet ? { ...options, execArgv: [preload], workerData: {
-        ...options?.workerData, fleetProbe: { mode, channel },
-      } } : options);
-      if (String(file).endsWith('/fleet-reader.mjs')) readers.push(this);
-    }
-  };
-  syncBuiltinESMExports();
-  return {
-    steps, readers,
-    async waitFor(step: string) {
-      const deadline = performance.now() + 2500;
-      while (!steps.some(entry => entry.step === step) && performance.now() < deadline) await delay(5);
-      const entry = steps.find(entry => entry.step === step);
-      assert.ok(entry, `expected worker probe step ${step}`);
-      return entry;
-    },
-    release() { probe.postMessage('release'); },
-    close() { threads.Worker = OriginalWorker; syncBuiltinESMExports(); probe.close(); },
-  };
-}
-
 test('a slow history read does not delay fleet write acknowledgements or evict a burst', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-reader-'));
   const file = join(dir, 'synthetic.sqlite');
-  const probe = readerProbe('slow');
+  const probe = readerProbe(dir, 'slow');
   let fleet: FleetService | undefined;
   try {
     fleet = new FleetService(file);
@@ -104,7 +69,7 @@ test('a slow history read does not delay fleet write acknowledgements or evict a
 
 test('fleet overload sheds distinct reads, and disconnects free waiting capacity', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-admission-'));
-  const probe = readerProbe('hold');
+  const probe = readerProbe(dir, 'hold');
   const originalState = process.env.STATE_DIR;
   process.env.STATE_DIR = dir;
   let app: Awaited<ReturnType<typeof createServer>> | undefined;
@@ -172,7 +137,7 @@ test('fleet overload sheds distinct reads, and disconnects free waiting capacity
     assert.equal(writeProbe.threadId, history[0].threadId);
     assert.equal(Number(writeProbe.errcode) & 0xff, 8, 'reader DDL must fail with SQLITE_READONLY');
 
-    await probe.readers[0].terminate();
+    await probe.stopReader(0);
     assert.equal((await server.inject({ url: api })).statusCode, 503);
     assert.equal((await server.inject({ url: api + '/health' })).json().available, false);
     fleet.observe([snapshot(1)], now + 1);
@@ -193,7 +158,7 @@ test('fleet overload sheds distinct reads, and disconnects free waiting capacity
 
 test('a commit between membership capture and the SQLite snapshot forces a retry', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-generation-'));
-  const probe = readerProbe('pin');
+  const probe = readerProbe(dir, 'pin');
   const fleet = new FleetService(join(dir, 'synthetic.sqlite'));
   try {
     await fleet.call('observe', [snapshot(0)], now);

@@ -76,7 +76,7 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
     if (originalDefer === undefined) delete process.env.SFN_FLEET_DEFER_CLEANUP; else process.env.SFN_FLEET_DEFER_CLEANUP = originalDefer;
     await rm(dir, { recursive: true, force: true });
   });
-  const now = 1788656380;
+  const now = Math.floor(Date.now() / 1000);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: now * 1000 });
   const source = join(dir, 'fleet.sqlite');
   const store = new FleetStore(source);
@@ -110,8 +110,11 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
     return result;
   };
   const original = await inventory();
-  let workers = 0;
-  const hook = createHook({ init(_id, type) { if (type === 'WORKER') workers++; } });
+  let workers = 0, readers = 0;
+  const hook = createHook({ init(_id, type) {
+    if (type === 'WORKER') workers++;
+    if (type === 'PROCESSWRAP') readers++;
+  } });
   try {
     for (let start = 0; start < 2; start++) {
       const deferred = start === 0;
@@ -136,7 +139,7 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
       t.mock.method(service, 'refreshSchedules', async () => {});
       const app = await createServer(service);
       // The API also has an unrelated analytics worker, started by createServer.
-      workers = 0;
+      workers = 0; readers = 0;
       hook.enable();
       try {
         await service.start();
@@ -185,7 +188,8 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
       } finally { await app.close(); }
       hook.disable();
       assert.deepEqual(await inventory(), original);
-      assert.equal(workers, 2, 'Only the fleet writer and reader should start during service startup');
+      assert.equal(workers, 1, 'Only the fleet writer thread should start during service startup');
+      assert.equal(readers, 1, 'Only the fleet reader process should start during service startup');
     }
     // A fresh state root must not create the retired directories either.
     const clean = join(dir, 'clean');

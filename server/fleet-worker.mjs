@@ -13,7 +13,7 @@ try {
   }
   store.importSupplement(JSON.parse(await readFile(new URL('../data/fleet-supplement.json', import.meta.url), 'utf8')));
   const stop = new Int32Array(workerData.stopBuffer);
-  const membershipVersion = new BigInt64Array(workerData.membershipVersion);
+  let membershipVersion = 0n;
   const publish = () => parentPort.postMessage({ health: store.health() });
   parentPort.postMessage({ id: 0, value: true, health: store.health() });
   let cleanupDone = Promise.resolve();
@@ -30,14 +30,17 @@ try {
         cleanupDone = cleanup.catch(() => {});
         await cleanup;
       } else if (action === 'current') {
-        value = { version: Atomics.load(membershipVersion, 0), current: store.current };
+        value = { version: membershipVersion, current: store.current };
+      } else if (action === 'membershipVersion') {
+        value = membershipVersion;
       } else if (action === 'observe' || action === 'clearCurrent') {
-        // Odd while a commit may change the DB without the corresponding map.
-        // A failed transaction preserves the old map and advances the fence too.
-        Atomics.add(membershipVersion, 0, 1n);
-        try { store[action](...args); }
-        finally { Atomics.add(membershipVersion, 0, 1n); }
+        // Both actions finish synchronously before another message can sample the generation.
+        store[action](...args);
+        membershipVersion++;
         if (action === 'observe') publish();
+      } else if (action === 'checkpointForReads') {
+        try { store.checkpointForReads(); }
+        finally { publish(); }
       } else if (['importRoster', 'backup', 'close'].includes(action)) {
         if (action === 'close') await cleanupDone;
         value = store[action](...args);

@@ -90,19 +90,19 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
     const fleet = service.fleet;
     if (!fleet) return reply.code(503).send({ error: 'Fleet database is starting or unavailable' });
     if (Object.values(req.query).some(v => typeof v !== 'string' || v.length > 200) || (req.query.page && !/^[1-9]\d{0,5}$/.test(req.query.page))) return reply.code(400).send({ error: 'Invalid fleet filter' });
-    return readFleet(reply, signal => fleet.list(req.query, nowSeconds(), signal), data => send(req, reply, data));
+    return readFleet(reply, signal => fleet.list(req.query, undefined, signal), data => send(req, reply, data));
   });
   for (const kind of ['cars', 'consists']) app.get<{ Params: { id: string } }>(api + '/fleet/' + kind + '/:id', (req, reply) => {
     const fleet = service.fleet;
     if (!fleet) return reply.code(503).send({ error: 'Fleet database unavailable' });
-    return readFleet(reply, signal => fleet.detail(req.params.id, nowSeconds(), signal), data =>
+    return readFleet(reply, signal => fleet.detail(req.params.id, undefined, signal), data =>
       data ? send(req, reply, data) : reply.code(404).send({ error: 'Car or consist has not been recorded' }));
   });
   app.get(api + '/fleet/health', () => {
     const fleet = service.fleet;
     const database = fleet?.databaseHealth;
     return {
-      available: !!fleet?.initialized && !fleet.error && !fleet.readError, error: fleet?.error || fleet?.readError || null,
+      available: fleet?.readAvailable ?? false, error: fleet?.error || fleet?.readError || null,
       lastCheckpoint: database?.lastCheckpoint ?? null, walSizeBytes: database?.walSizeBytes ?? null,
       sampledAt: database?.sampledAt ?? null, cleanup: database?.cleanup ?? null,
       observationError: fleet?.observationError ?? null,

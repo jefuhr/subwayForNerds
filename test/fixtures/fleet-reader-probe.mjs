@@ -1,30 +1,45 @@
 import { DatabaseSync } from 'node:sqlite';
-import { BroadcastChannel, receiveMessageOnPort, threadId, workerData } from 'node:worker_threads';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { threadId, workerData } from 'node:worker_threads';
 
-// Widen the synchronous history query window without creating a large database.
-if (workerData?.fleetProbe) {
-  const { channel, mode } = workerData.fleetProbe;
-  const probe = new BroadcastChannel(channel);
-  probe.unref();
+const config = workerData?.fleetProbe || JSON.parse(process.env.SFN_TEST_READER_PROBE || 'null');
+if (config) {
+  const { journal, releaseFile, mode, reader } = config;
+  const probe = (step, fields) => appendFileSync(journal, JSON.stringify({ step, threadId: threadId || process.pid, reader, ...fields }) + '\n');
   const sleep = new Int32Array(new SharedArrayBuffer(4));
-  const hold = () => {
-    const deadline = performance.now() + 4000;
+  const hold = (target = 1) => {
+    const deadline = performance.now() + 4500;
     while (performance.now() < deadline) {
-      if (receiveMessageOnPort(probe)?.message === 'release') return;
+      if (existsSync(releaseFile) && Number(readFileSync(releaseFile, 'utf8')) >= target) return;
       Atomics.wait(sleep, 0, 0, 5);
     }
     throw new Error('Timed out waiting to release fleet reader probe');
   };
+  if (mode === 'opening' || mode === 'failed-open') {
+    probe('opening');
+    if (reader === 1) {
+      hold();
+      if (mode === 'failed-open') throw new Error('Synthetic reader handshake failure');
+    }
+    if (mode === 'failed-open' && reader === 2) hold(2);
+  }
   const prepare = DatabaseSync.prototype.prepare;
   let held = false;
+  let histories = 0;
   DatabaseSync.prototype.prepare = function (sql) {
     if (sql.startsWith('SELECT DISTINCT e.id,e.data,e.timestamp FROM events')) {
-      probe.postMessage({ step: 'history', threadId });
+      probe('history');
       if (mode === 'slow') Atomics.wait(sleep, 0, 0, 500);
       if (mode === 'hold' && !held) { held = true; hold(); }
+      if (mode === 'serial') hold(++histories);
+      if (mode === 'native' && reader === 1) {
+        // Enter a synchronous SQLite statement which cannot return for 4.5 s.
+        this.function('synthetic_delay', () => { Atomics.wait(sleep, 0, 0, 4500); return 1; });
+        prepare.call(this, 'SELECT synthetic_delay()').get();
+      }
     }
     if (mode === 'pin' && sql === "SELECT data FROM meta WHERE key='observedAt'") {
-      probe.postMessage({ step: 'pin', threadId });
+      probe('pin');
       if (!held) { held = true; hold(); }
     }
     return prepare.call(this, sql);
@@ -40,7 +55,7 @@ if (workerData?.fleetProbe) {
         try { exec.call(this, 'CREATE TABLE read_only_probe(id)'); }
         catch (error) { errcode = error.errcode; }
         finally { exec.call(this, 'ROLLBACK'); }
-        probe.postMessage({ step: 'write-probe', threadId, errcode });
+        probe('write-probe', { errcode });
       }
       return exec.call(this, sql);
     };

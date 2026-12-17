@@ -71,19 +71,26 @@ export class FleetReader extends FleetQueries {
     this.db.exec('PRAGMA cache_size=-2048; PRAGMA busy_timeout=0');
   }
 
-  read(action, args, current, version, membershipVersion) {
+  pin() {
     this.db.exec('BEGIN');
     try {
-      // BEGIN is deferred. Bracket a real SELECT so the WAL snapshot and the
-      // copied membership map must belong to the same stable generation.
-      if (Atomics.load(membershipVersion, 0) !== version) return { retry: true };
+      // BEGIN is deferred until this SELECT establishes the WAL snapshot.
       this.db.prepare("SELECT data FROM meta WHERE key='observedAt'").get();
-      if (Atomics.load(membershipVersion, 0) !== version) return { retry: true };
-      this.current = current;
-      return { value: this[action](...args) };
-    } finally {
+      return Math.floor(Date.now() / 1000);
+    } catch (error) {
+      this.release();
+      throw error;
+    }
+  }
+
+  release() { this.db.exec('ROLLBACK'); }
+
+  read(action, input, now, current) {
+    this.current = current;
+    try { return this[action](input, now); }
+    finally {
       this.current = new Map();
-      this.db.exec('ROLLBACK');
+      this.release();
     }
   }
 }
@@ -268,9 +275,7 @@ export class FleetStore extends FleetQueries {
           if (this.freeDiskBytes() <= stateDiskReserve + ingestHeadroom + batchHeadroom + this.checkpointGrowthBytes()) {
             return update('deferred', 'checkpoint-low-space');
           }
-          const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get());
-          this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
-          walTruncated = busy === 0 && log === 0 && checkpointed === 0;
+          walTruncated = this.checkpointTruncate();
           return update('completed');
         }
 
@@ -286,6 +291,16 @@ export class FleetStore extends FleetQueries {
       update('failed', null, String(error));
       throw error;
     }
+  }
+  checkpointForReads() {
+    const reserve = stateDiskReserve + ingestHeadroom + journalSizeLimit;
+    if (this.freeDiskBytes() <= reserve + this.checkpointGrowthBytes()) return;
+    this.checkpointTruncate();
+  }
+  checkpointTruncate() {
+    const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get());
+    this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
+    return busy === 0 && log === 0 && checkpointed === 0;
   }
   withoutBusyWait(fn) {
     this.db.exec('PRAGMA busy_timeout=0');

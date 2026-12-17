@@ -1,19 +1,20 @@
-import { parentPort, workerData } from 'node:worker_threads';
 import { FleetReader } from './fleet-store.mjs';
 
+const respond = (message) => process.send(message, error => { if (error) process.exit(1); });
 try {
-  const reader = new FleetReader(workerData.file);
-  const membershipVersion = new BigInt64Array(workerData.membershipVersion);
-  parentPort.postMessage({ id: 0, value: true });
-  parentPort.on('message', ({ id, action, args }) => {
+  const reader = new FleetReader(process.argv[2]);
+  process.on('disconnect', () => reader.close());
+  process.on('message', ({ id, action, args }) => {
     try {
-      if (action === 'close') {
-        reader.close();
-        parentPort.postMessage({ id });
-        parentPort.close();
-      } else if (action === 'list' || action === 'detail') {
-        parentPort.postMessage({ id, value: reader.read(action, ...args, membershipVersion) });
-      } else throw new Error('Unknown fleet read operation');
-    } catch (error) { parentPort.postMessage({ id, error: String(error), errcode: error?.errcode }); }
+      let value;
+      if (action === 'pin') value = reader.pin();
+      else if (action === 'release') reader.release();
+      else if (action === 'list' || action === 'detail') value = reader.read(action, ...args);
+      else throw new Error('Unknown fleet read operation');
+      respond({ id, value });
+    } catch (error) { respond({ id, error: String(error) }); }
   });
-} catch (error) { parentPort.postMessage({ id: 0, error: String(error) }); parentPort.close(); }
+  respond({ id: 0, value: true });
+} catch (error) {
+  process.send({ id: 0, error: String(error) }, () => process.exit(1));
+}

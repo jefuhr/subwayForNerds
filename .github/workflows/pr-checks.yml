@@ -44,6 +44,8 @@ jobs:
           PY
       - name: Verify native contract fixtures
         run: node --import tsx --test test/native-fixtures.test.ts
+      - name: Test Gradle dependency retry
+        run: python3 test/android-gradle-retry.test.py
       - name: Build and test Android
         run: npm run test:android
       - name: Save Android reports and development APK

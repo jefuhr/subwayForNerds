@@ -27,7 +27,33 @@ if name == 'sleep': finish()
 if name == 'npm':
 	action = args[-1]
 	event('npm', action=action)
-	if action == 'test': finish(1 if fail == 'tests' else 0)
+	if action == 'test':
+		if fail == 'test-diagnostics':
+			print('TAP version 13')
+			print('not ok 1 - a failing fixture')
+			print('  ---')
+			print('  failureType: \'testCodeFailure\'')
+			print('  error: \'fixture assertion failed\'')
+			print('  actual: \'private assertion value\'')
+			print('  stack: |-')
+			print('    private stack details')
+			print('  ...')
+			print('    not ok 1 - a failing subtest')
+			print('      ---')
+			print('      error: |-')
+			print('        fixture error summary')
+			print('        private multiline assertion details')
+			print('      ...')
+			print('# private test output')
+			print('ok 2 - a passing fixture')
+			print('  ---')
+			print('  duration_ms: 1')
+			print('  ...')
+			print('1..2')
+			print('# tests 2\n# suites 0\n# pass 1\n# fail 1')
+			print('# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2')
+			finish(1)
+		finish(1 if fail == 'tests' else 0)
 	if action == 'build':
 		event('build', code=pathlib.Path('source.txt').read_text(), base=os.environ.get('APP_BASE'))
 		if fail == 'build': finish(1)
@@ -207,6 +233,19 @@ class DeploymentTests(unittest.TestCase):
 		result = self.run_script(fail='tests')
 		self.assertNotEqual(result.returncode, 0)
 		self.assertFalse(any(event['kind'] in ('backup', 'sync', 'marker') for event in self.events()))
+
+	def test_test_failure_logs_failing_tap_results_and_summary_only(self):
+		result = self.run_script(fail='test-diagnostics')
+		output = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 1, output)
+		for line in ('not ok 1 - a failing fixture', 'fixture assertion failed',
+					 'not ok 1 - a failing subtest', 'fixture error summary', '# fail 1'):
+			self.assertIn(line, output)
+		self.assertNotIn('private', output)
+		self.assertNotIn('ok 2 - a passing fixture', output)
+		self.assertEqual([event['action'] for event in self.events() if event['kind'] == 'npm'], ['test'])
+		self.assertTrue(all(event['kind'] in ('ssh', 'npm') for event in self.events()))
+		self.assertFalse(self.backups.exists())
 
 	def test_backup_failure_prevents_sync_and_leaves_no_partial_archive(self):
 		result = self.run_script(fail='backup')

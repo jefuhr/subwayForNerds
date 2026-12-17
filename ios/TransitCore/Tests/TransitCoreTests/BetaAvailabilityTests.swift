@@ -94,14 +94,6 @@ struct BetaAvailabilityTests {
 		#expect(detail.history.first?.cars == ["nyct:car"])
 	}
 
-	@Test func installedPackScopeDoesNotDisplayUnsupportedLabels() {
-		let mixed = FleetPackSelection(equipment: ["R211A", "NJT-LRV"], yards: ["207 St", "NJT-Yard"], historyDays: 30)
-		#expect(mixed.scopeDescription == "R211A · 207 St · 30 days of history")
-		let hidden = FleetPackSelection(equipment: ["NJT-LRV"], yards: ["NJT-Yard"])
-		#expect(!hidden.scopeDescription.contains("NJT") && !hidden.scopeDescription.contains("All"))
-		#expect(mixed.equipment == ["R211A", "NJT-LRV"] && mixed.yards == ["207 St", "NJT-Yard"])
-	}
-
 	@Test func removedStopsDropAnnotationsAndSurvivorsUseProjectedIndices() throws {
 		let stops = [
 			StopPrediction(id: "602", name: "602", stationId: "602"),

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": 1788656380,
+  "historyStart": 1786064380,
+  "historyEnd": 1788656380,
+  "counts": {
+    "cars": 5,
+    "consists": 1,
+    "events": 1,
+    "assertions": 5
+  },
+  "observedAt": 1788656380,
+  "byteLength": 81920,
+  "sha256": "0067e9c8f01ab65f54eba69699749450bd840047d01c9fac7b891c98c41bd082",
+  "compression": "gzip",
+  "compressedByteLength": 2406,
+  "compressedSha256": "4eca6f4743b8743253e72d884def732eeaf1e98c0fe337eb05335aa911137b08",
+  "id": "0067e9c8f01ab65f54eba69699749450bd840047d01c9fac7b891c98c41bd082",
+  "downloadURL": "/subwaysForNerds/api/v1/fleet/offline/snapshots/0067e9c8f01ab65f54eba69699749450bd840047d01c9fac7b891c98c41bd082.sqlite.gz"
+}

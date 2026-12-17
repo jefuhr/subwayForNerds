@@ -20,14 +20,14 @@ const categories: Record<string, RegExp> = {
 };
 
 const targets = {
-	app: { manifest: 'ios/SubwaysForNerds/PrivacyInfo.xcprivacy', sources: ['ios/SubwaysForNerds', 'ios/WidgetShared', 'ios/TransitCore/Sources', 'ios/FleetOffline/Sources'] },
+	app: { manifest: 'ios/SubwaysForNerds/PrivacyInfo.xcprivacy', sources: ['ios/SubwaysForNerds', 'ios/WidgetShared', 'ios/TransitCore/Sources'] },
 	widget: { manifest: 'ios/SubwayWidgets/PrivacyInfo.xcprivacy', sources: ['ios/SubwayWidgets', 'ios/WidgetShared', 'ios/TransitCore/Sources'] },
 };
 
 // Each reason is checked by hand against the call sites, so a new API use needs a person to pick its reason.
 const expected = {
 	app: {
-		NSPrivacyAccessedAPICategoryDiskSpace: ['E174.1', '85F4.1'], // fleet download space check; storage shown in System status
+		NSPrivacyAccessedAPICategoryDiskSpace: ['85F4.1'], // storage shown in System status
 		NSPrivacyAccessedAPICategoryFileTimestamp: ['C617.1'], // offline cache files in the app and App Group containers
 		NSPrivacyAccessedAPICategorySystemBootTime: ['35F9.1'], // track map throttles accessibility updates by elapsed time
 	},

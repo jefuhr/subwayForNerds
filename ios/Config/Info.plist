@@ -19,10 +19,6 @@
 			</array>
 		</dict>
 	</array>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).fleet-download.*</string>
-	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Subway Nerds</string>
 	<key>CFBundleExecutable</key>

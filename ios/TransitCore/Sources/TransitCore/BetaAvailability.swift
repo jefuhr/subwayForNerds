@@ -264,23 +264,6 @@ public enum BetaAvailability {
 	private static func fleetLabelAllowed(_ value: String) -> Bool {
 		allows(value) && !mentionsNJT(value)
 	}
-	/// A missing array is "all"; an explicit selection that loses every
-	/// value must be reselected rather than silently broadening its scope.
-	public static func packSelection(_ value: FleetPackSelection) -> FleetPackSelection? {
-		var result = value
-		result.equipment = value.equipment.filter(fleetLabelAllowed)
-		result.yards = value.yards.filter(fleetLabelAllowed)
-		guard value.equipment.isEmpty || !result.equipment.isEmpty,
-			value.yards.isEmpty || !result.yards.isEmpty else { return nil }
-		return result
-	}
-	public static func packScopeDescription(_ value: FleetPackSelection) -> String {
-		let equipment = value.equipment.filter(fleetLabelAllowed)
-		let yards = value.yards.filter(fleetLabelAllowed)
-		let types = value.equipment.isEmpty ? "All car types" : equipment.isEmpty ? "Unavailable car types" : equipment.joined(separator: ", ")
-		let homeYards = value.yards.isEmpty ? "All estimated home yards" : yards.isEmpty ? "Unavailable home yards" : yards.map { $0 == "unknown" ? "Unknown home yard" : $0 }.joined(separator: ", ")
-		return "\(types) · \(homeYards) · \(value.historyDays) days of history"
-	}
 	private static func observation(_ value: FleetObservation, excludedIDs: Set<String>) -> FleetObservation? {
 		guard allows(value.route), allows(value.tripKey) else { return nil }
 		var result = value

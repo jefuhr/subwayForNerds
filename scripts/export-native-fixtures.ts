@@ -76,15 +76,19 @@ export async function nativeFixtures(): Promise<Record<string, unknown>> {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const iosDestination = fileURLToPath(new URL('../ios/TransitCore/Tests/TransitCoreTests/Fixtures/', import.meta.url));
   const destinations = process.argv[2] ? [resolve(process.argv[2])] : [
     fileURLToPath(new URL('../test/fixtures/native/', import.meta.url)),
-    fileURLToPath(new URL('../ios/TransitCore/Tests/TransitCoreTests/Fixtures/', import.meta.url)),
+    iosDestination,
     fileURLToPath(new URL('../android/transit-core/src/test/resources/fixtures/', import.meta.url)),
   ];
   const fixtures = await nativeFixtures();
   for (const destination of destinations) {
     await mkdir(destination, { recursive: true });
-    for (const [name, value] of Object.entries(fixtures)) await writeFile(resolve(destination, name), JSON.stringify(value, null, 2) + '\n');
-    console.log(`Exported ${Object.keys(fixtures).length} native contract fixtures to ${destination}`);
+    const entries = Object.entries(fixtures).filter(([name]) =>
+      resolve(destination) !== resolve(iosDestination) || name !== 'offline-manifest.json',
+    );
+    for (const [name, value] of entries) await writeFile(resolve(destination, name), JSON.stringify(value, null, 2) + '\n');
+    console.log(`Exported ${entries.length} native contract fixtures to ${destination}`);
   }
 }

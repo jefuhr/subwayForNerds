@@ -13,7 +13,6 @@ import TransitCore
 		let context: StationContext = try roundTrip("context")
 		let fleet: FleetPage = try roundTrip("fleet-page")
 		let detail: FleetDetail = try roundTrip("fleet-detail")
-		let manifest: FleetOfflineManifest = try roundTrip("offline-manifest")
 		#expect(stations.count > 400)
 		#expect(!board.departures.isEmpty)
 		#expect(trip.train.consist != nil)
@@ -23,8 +22,6 @@ import TransitCore
 		#expect(!context.entrances.isEmpty)
 		#expect(fleet.total > 0)
 		#expect(!detail.cars.isEmpty)
-		#expect(manifest.id == manifest.sha256)
-		#expect(manifest.counts.cars > 0)
 	}
 
 	@Test func edgeTripPreservesUnknownFalseZeroAndRepeatedStops() throws {

@@ -8,7 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		000000000000000000000064 /* TransitCore in Frameworks */ = {isa = PBXBuildFile; productRef = 000000000000000000000062 /* TransitCore */; };
-		000000000000000000000065 /* FleetOffline in Frameworks */ = {isa = PBXBuildFile; productRef = 000000000000000000000063 /* FleetOffline */; };
 		000000000000000000000075 /* TransitCore in Frameworks */ = {isa = PBXBuildFile; productRef = 000000000000000000000074 /* TransitCore */; };
 		000000000000000000000076 /* SubwayWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 000000000000000000000073 /* SubwayWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		000000000000000000000093 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = 000000000000000000000091 /* GoogleSignIn */; };
@@ -82,7 +81,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				000000000000000000000064 /* TransitCore in Frameworks */,
-				000000000000000000000065 /* FleetOffline in Frameworks */,
 				000000000000000000000093 /* GoogleSignIn in Frameworks */,
 				000000000000000000000094 /* GoogleSignInSwift in Frameworks */,
 			);
@@ -152,7 +150,6 @@
 			name = SubwaysForNerds;
 			packageProductDependencies = (
 				000000000000000000000062 /* TransitCore */,
-				000000000000000000000063 /* FleetOffline */,
 				000000000000000000000091 /* GoogleSignIn */,
 				000000000000000000000092 /* GoogleSignInSwift */,
 			);
@@ -238,7 +235,6 @@
 			packageReferences = (
 				000000000000000000000090 /* GoogleSignIn-iOS */,
 				000000000000000000000060 /* XCLocalSwiftPackageReference "TransitCore" */,
-				000000000000000000000061 /* XCLocalSwiftPackageReference "FleetOffline" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 000000000000000000000003 /* Products */;
@@ -492,10 +488,6 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = TransitCore;
 		};
-		000000000000000000000061 /* XCLocalSwiftPackageReference "FleetOffline" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = FleetOffline;
-		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -509,11 +501,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 000000000000000000000060 /* XCLocalSwiftPackageReference "TransitCore" */;
 			productName = TransitCore;
-		};
-		000000000000000000000063 /* FleetOffline */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 000000000000000000000061 /* XCLocalSwiftPackageReference "FleetOffline" */;
-			productName = FleetOffline;
 		};
 		000000000000000000000074 /* TransitCore */ = {
 			isa = XCSwiftPackageProductDependency;

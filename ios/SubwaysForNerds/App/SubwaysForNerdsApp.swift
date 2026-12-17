@@ -1,14 +1,46 @@
 import SwiftUI
+import UIKit
 
 @main @MainActor
 struct SubwaysForNerdsApp: App {
-	/// Receives background URL session events for fleet downloads.
-	@UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-	@State private var app = AppModel()
-	@State private var account = AccountModel()
-	@State private var trackMap = TrackMapStore()
+	@UIApplicationDelegateAdaptor(LegacyFleetSession.self) private var legacyFleetSession
+	@Environment(\.scenePhase) private var phase
+	@State private var models: (app: AppModel, account: AccountModel, trackMap: TrackMapStore)?
+	@State private var pendingURLs: [URL] = []
+
 	var body: some Scene {
-		WindowGroup { AppRootView().environment(app).environment(account).environment(trackMap).tint(app.theme.accent).preferredColorScheme(app.theme.dark ? .dark : .light) }
+		WindowGroup {
+			Group {
+				if let models {
+					AppRootView().environment(models.app).environment(models.account).environment(models.trackMap)
+						.tint(models.app.theme.accent).preferredColorScheme(models.app.theme.dark ? .dark : .light)
+				} else {
+					ProgressView("Waiting for saved data…")
+				}
+			}
+			.onChange(of: phase, initial: true) { _, _ in startWhenReady() }
+			.onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+				startWhenReady()
+			}
+			.onOpenURL { url in
+				if let models { open(url, app: models.app, account: models.account) }
+				else { pendingURLs.append(url) }
+			}
+		}
+	}
+
+	private func startWhenReady() {
+		guard models == nil, phase == .active,
+			  let app = AppModel.start(protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable) else { return }
+		let account = AccountModel()
+		models = (app, account, TrackMapStore())
+		for url in pendingURLs { open(url, app: app, account: account) }
+		pendingURLs.removeAll()
+	}
+
+	private func open(_ url: URL, app: AppModel, account: AccountModel) {
+		if url.isFileURL { app.previewSettingsFile(url) }
+		else if !account.handle(url) { app.openWidgetURL(url) }
 	}
 }
 
@@ -41,10 +73,6 @@ struct AppRootView: View {
 						}
 				}
 			}
-		}
-		.onOpenURL { url in
-			if url.isFileURL { app.previewSettingsFile(url) }
-			else if !account.handle(url) { app.openWidgetURL(url) }
 		}
 		.sheet(item: $app.pendingSettingsImport) { file in SettingsImportPreview(file: file) }
 		.onChange(of: app.connected) { _, connected in

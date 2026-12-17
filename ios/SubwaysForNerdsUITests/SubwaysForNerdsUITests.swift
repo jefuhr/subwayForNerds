@@ -747,13 +747,18 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		app.tab("Fleet").tap()
 		let car = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'fleet_'")).firstMatch
 		XCTAssertTrue(car.waitForExistence(timeout: 20))
+		XCTAssertFalse(app.switches["browseSavedFleet"].exists)
+		screenshot("native-live-fleet", app: app)
 		scrollTo(car, in: app)
 		car.tap()
 		XCTAssertTrue(app.descendants(matching: .any)["fleetDetails"].firstMatch.waitForExistence(timeout: 10))
 		screenshot("native-fleet-details", app: app)
-		// The live history keeps its data window; the explanatory prose around it is gone.
+		let history = app.staticTexts["Observed changes"]
+		scrollTo(history, in: app)
+		XCTAssertTrue(history.exists)
+		screenshot("native-fleet-history", app: app)
 		scrollTo(app.staticTexts["Latest 200 changes"], in: app)
-		XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Prepare a fleet pack'")).count, 0)
+		XCTAssertTrue(app.staticTexts["Latest 200 changes"].exists)
 		app.tab("Board").tap()
 		// iPad keeps the board beside train details; iPhone pushes details over it.
 		if !app.buttons["findStation"].isHittable { app.navigationBars.buttons.firstMatch.tap() }
@@ -762,29 +767,20 @@ final class SubwaysForNerdsUITests: XCTestCase {
 		XCTAssertTrue(app.searchFields.firstMatch.exists, "Search remains available when location is disabled")
 	}
 
-	func testDownloadedFleetSurvivesOfflineRelaunch() {
-		var app = launch()
-		app.tab("Settings").tap()
-		scrollTo(app.buttons["checkFleetDownload"], in: app)
-		app.buttons["checkFleetDownload"].tap()
-		XCTAssertTrue(app.descendants(matching: .any)["fleetPackArchiveSize"].firstMatch.waitForExistence(timeout: 30))
-		scrollTo(app.buttons["downloadFleet"], in: app)
-		XCTAssertTrue(app.buttons["downloadFleet"].exists)
-		app.buttons["downloadFleet"].tap()
-		let saved = app.buttons["openSavedFleet"]
-		XCTAssertTrue(saved.waitForExistence(timeout: 60))
-		screenshot("native-download-complete", app: app)
-		app.terminate()
-		app = launch(reset: false, offline: true)
-		app.tab("Settings").tap()
-		scrollTo(app.buttons["openSavedFleet"], in: app)
-		app.buttons["openSavedFleet"].tap()
-		let car = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'fleet_'")).firstMatch
-		scrollTo(car, in: app)
-		car.tap()
-		XCTAssertTrue(app.descendants(matching: .any)["fleetDetails"].firstMatch.waitForExistence(timeout: 10))
-		XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'currently reporting'")).firstMatch.exists)
-		screenshot("native-offline-fleet", app: app)
+	func testInstalledFleetUpgradeKeepsLiveFleetOnly() throws {
+		try XCTSkipUnless(ProcessInfo.processInfo.environment["SFN_IOS_FLEET_UPGRADE_FIXTURE"] == "1",
+			"Run with the installed snapshot fixture from scripts/test-ios.sh")
+		let app = launch(reset: false)
+		let star = app.buttons["toggleFavorite"]
+		XCTAssertTrue(star.waitForExistence(timeout: 10))
+		XCTAssertEqual(star.label, "Remove favorite station", "The upgrade must keep the seeded station favorite")
+		app.tab("Fleet").tap()
+		let liveCar = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'fleet_'")).firstMatch
+		XCTAssertTrue(liveCar.waitForExistence(timeout: 20), "Live fleet must remain available after upgrade")
+		let savedFleet = app.descendants(matching: .any).matching(
+			NSPredicate(format: "identifier == 'browseSavedFleet' OR label == 'Browse saved fleet'"))
+		XCTAssertFalse(savedFleet.firstMatch.exists, "An installed fleet manifest must not restore Browse saved fleet")
+		screenshot("native-live-fleet-after-installed-snapshot-upgrade", app: app)
 	}
 
 	func testSettingsImportPreviewCancelAndRestore() {

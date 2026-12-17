@@ -10,8 +10,10 @@ test('native contract fixtures reproduce real API responses with deterministic r
   assert.equal(Object.keys(generated).length, 11);
   for (const [name, data] of Object.entries(generated)) {
     const bytes = await readFile(new URL(`fixtures/native/${name}`, import.meta.url));
-    const swiftBytes = await readFile(new URL(`../ios/TransitCore/Tests/TransitCoreTests/Fixtures/${name}`, import.meta.url));
-    assert.deepEqual(swiftBytes, bytes, `${name}: Swift resources differ; run npm run fixtures:native`);
+    if (name !== "offline-manifest.json") {
+      const swiftBytes = await readFile(new URL(`../ios/TransitCore/Tests/TransitCoreTests/Fixtures/${name}`, import.meta.url));
+      assert.deepEqual(swiftBytes, bytes, `${name}: Swift resources differ; run npm run fixtures:native`);
+    }
     const kotlinBytes = await readFile(new URL(`../android/transit-core/src/test/resources/fixtures/${name}`, import.meta.url));
     assert.deepEqual(kotlinBytes, bytes, `${name}: Kotlin resources differ; run npm run fixtures:native`);
     const recorded = JSON.parse(bytes.toString('utf8'));

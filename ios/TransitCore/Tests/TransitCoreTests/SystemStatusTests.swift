@@ -3,24 +3,23 @@ import Testing
 @testable import TransitCore
 
 struct SystemStatusTests {
-	private func storage(bundle: Int64 = 40, settings: Int64 = 2, transit: Int64 = 10, catalog: Int64 = 3, widget: Int64 = 1, urlCache: Int64 = 4, fleet: Int64 = 40, free: Int64? = 1_000, total: Int64? = 4_000) -> AppStorageBreakdown {
-		AppStorageBreakdown(appBundleBytes: bundle, settingsBytes: settings, transitCacheBytes: transit, catalogBytes: catalog, widgetCacheBytes: widget, urlCacheBytes: urlCache, fleetBytes: fleet, deviceFreeBytes: free, deviceTotalBytes: total)
+	private func storage(bundle: Int64 = 80, settings: Int64 = 2, transit: Int64 = 10, catalog: Int64 = 3, widget: Int64 = 1, urlCache: Int64 = 4, free: Int64? = 1_000, total: Int64? = 4_000) -> AppStorageBreakdown {
+		AppStorageBreakdown(appBundleBytes: bundle, settingsBytes: settings, transitCacheBytes: transit, catalogBytes: catalog, widgetCacheBytes: widget, urlCacheBytes: urlCache, deviceFreeBytes: free, deviceTotalBytes: total)
 	}
 
 	@Test func storageTotalsAddEveryCategory() {
 		let value = storage()
 		#expect(value.cacheBytes == 18)
-		#expect(value.userDataBytes == 60)
+		#expect(value.userDataBytes == 20)
 		#expect(value.totalAppBytes == 100)
-		#expect(AppStorageBreakdown.Category.allCases.map(value.bytes) == [40, 2, 18, 40])
+		#expect(AppStorageBreakdown.Category.allCases.map(value.bytes) == [80, 2, 18])
 	}
 
 	@Test func storageFractionsShareTheTotalAndStayInRange() {
 		let value = storage()
-		#expect(value.fraction(.appBundle) == 0.4)
+		#expect(value.fraction(.appBundle) == 0.8)
 		#expect(value.fraction(.settings) == 0.02)
 		#expect(value.fraction(.cache) == 0.18)
-		#expect(value.fraction(.fleet) == 0.4)
 		#expect(abs(AppStorageBreakdown.Category.allCases.map(value.fraction).reduce(0, +) - 1) < 0.000_001)
 		#expect(value.deviceShare == 0.025)
 		// Nothing measured yet divides by zero only in theory.
@@ -29,14 +28,14 @@ struct SystemStatusTests {
 		#expect(AppStorageBreakdown.Category.allCases.allSatisfy { empty.fraction($0) == 0 })
 		#expect(empty.deviceShare == nil)
 		// A failed measurement can come back negative; it never shows as a share outside 0...1.
-		let negative = storage(bundle: -50, settings: 0, transit: 0, catalog: 0, widget: 0, urlCache: 0, fleet: 10)
+		let negative = storage(bundle: -50, settings: 10, transit: 0, catalog: 0, widget: 0, urlCache: 0)
 		#expect(negative.fraction(.appBundle) == 0)
-		#expect(negative.fraction(.fleet) == 1)
+		#expect(negative.fraction(.settings) == 1)
 		#expect(storage(total: 50).deviceShare == 1)
 	}
 
 	@Test func storageLabelsNameEachCategory() {
-		#expect(AppStorageBreakdown.Category.allCases.map(\.title) == ["App bundle", "Settings", "Cache", "Downloaded fleet"])
+		#expect(AppStorageBreakdown.Category.allCases.map(\.title) == ["App bundle", "Settings", "Cache"])
 	}
 
 	@Test func directoryMeasurementCountsRegularFilesRecursively() throws {

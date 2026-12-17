@@ -119,20 +119,6 @@ struct LoadProgressTests {
 		#expect(await log.values.map(\.phase) == [.requesting])
 	}
 
-	@Test
-	func packBuildProgressDescribesTheStageAndIgnoresMalformedProgress() throws {
-		let job = try JSONDecoder().decode(FleetPackJob.self, from: Data(#"{"jobId":"j","state":"preparing","progress":{"stage":"history","label":"Scanning movement history","step":6,"steps":8,"done":41200,"total":98000,"fraction":0.4127}}"#.utf8))
-		let progress = try #require(job.progress)
-		#expect(progress.stage == "history")
-		#expect(progress.load == LoadProgress(fraction: 0.4127, detail: "Step 6 of 8 · Scanning movement history · \(41_200.formatted()) of \(98_000.formatted())", estimated: true))
-		let uncounted = FleetPackBuildProgress(stage: "opening", label: "Opening the fleet database", step: 2, steps: 8, done: 0, total: 0, fraction: 0.01)
-		#expect(uncounted.load.detail == "Step 2 of 8 · Opening the fleet database")
-		let malformed = try JSONDecoder().decode(FleetPackJob.self, from: Data(#"{"jobId":"j","state":"preparing","progress":{"stage":7}}"#.utf8))
-		#expect(malformed.jobId == "j" && malformed.progress == nil)
-		let ready = try JSONDecoder().decode(FleetPackJob.self, from: Data(#"{"jobId":"j","state":"ready"}"#.utf8))
-		#expect(ready.progress == nil)
-	}
-
 	private func makeAPI() -> (TransitAPI, URLSession) {
 		let configuration = URLSessionConfiguration.ephemeral
 		configuration.protocolClasses = [ChunkedProtocol.self]

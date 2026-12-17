@@ -2,10 +2,6 @@ package nyc.juliet.subwaysfornerds.ui.data
 
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.FleetDetail
-import nyc.juliet.subwaysfornerds.core.FleetOfflineManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
-import nyc.juliet.subwaysfornerds.core.FleetPackManifest
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.FleetPage
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.SettingsRevision
@@ -16,7 +12,6 @@ import nyc.juliet.subwaysfornerds.core.TransferResult
 import nyc.juliet.subwaysfornerds.core.TripDetail
 import nyc.juliet.subwaysfornerds.core.TrackMapSnapshot
 import nyc.juliet.subwaysfornerds.core.TransitException
-import nyc.juliet.subwaysfornerds.core.LoadProgress
 import nyc.juliet.subwaysfornerds.core.TransferProgressHandler
 import nyc.juliet.subwaysfornerds.core.AuthConfig
 import nyc.juliet.subwaysfornerds.core.AndroidAuthPending
@@ -37,44 +32,9 @@ interface TransitService {
 	suspend fun context(stationID: String, progress: TransferSink? = null): StationContext
 	suspend fun fleet(query: Map<String, String>, progress: TransferSink? = null): FleetPage
 	suspend fun fleetDetail(kind: String, id: String, progress: TransferSink? = null): FleetDetail
-	suspend fun prepareFleetPack(selection: FleetPackSelection): FleetPackJob
-	suspend fun fleetPackStatus(jobID: String): FleetPackJob
 	/** Live train placement for the installed track map. Services without a map report it as missing. */
 	suspend fun trackMapSnapshot(mapVersion: String, progress: TransferSink? = null): TrackMapSnapshot = throw TransitException.NotFound()
 }
-
-/**
- * Download progress of a fleet pack, by stage. Fractions describe the measured stage only, in bytes
- * or, while the server prepares records, in records; records are never shown as bytes.
- */
-data class FleetTransfer(val stageLabel: String, val completed: Long, val total: Long?, val detail: String?, val records: Boolean = false) {
-	val fraction: Double? get() = total?.takeIf { it > 0 }?.let { (completed.toDouble() / it).coerceIn(0.0, 1.0) }
-	val load: LoadProgress get() {
-		val label = detail ?: stageLabel
-		val measured = total?.takeIf { it > 0 }
-		val text = when {
-			measured == null -> "$label…"
-			records -> label
-			else -> "$label · ${nyc.juliet.subwaysfornerds.ui.ByteCounts.file(completed)} of ${nyc.juliet.subwaysfornerds.ui.ByteCounts.file(measured)}"
-		}
-		return LoadProgress(fraction, text, false)
-	}
-}
-
-/** The saved fleet download on this device. */
-interface FleetStorage {
-	suspend fun manifest(): FleetOfflineManifest?
-	suspend fun download(pack: FleetPackManifest, apiBase: String, progress: (FleetTransfer) -> Unit)
-	suspend fun delete()
-	suspend fun page(query: Map<String, String>): FleetPage
-	/** Saved history pages beyond the online endpoint's 200-event limit. */
-	suspend fun detail(kind: String, id: String, offset: Int, limit: Int): FleetDetail
-	/** Downloads are foreground-bound: leaving the app cancels one and keeps the previous fleet. */
-	fun setForeground(value: Boolean)
-}
-
-/** The download expired on the server; prepare a fresh pack. */
-class FleetDownloadExpiredException : Exception("The previous archive expired.")
 
 enum class LocationPermission { GRANTED, DENIED, NOT_REQUESTED }
 

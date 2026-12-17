@@ -155,15 +155,6 @@ struct TransitCoreTests {
 		catch { #expect((error as? TransitAPIError) == (.notFound)) }
 	}
 
-	@Test
-	func testOfflineManifestWireContract() throws {
-		let bytes = Data(#"{"schemaVersion":1,"id":"snapshot-1","generatedAt":1000,"historyStart":100,"historyEnd":1000,"counts":{"cars":12,"consists":4,"events":20,"assertions":3},"byteLength":4096,"sha256":"abc","downloadURL":"/subwaysForNerds/api/v1/fleet/offline/snapshot-1.sqlite","observedAt":900}"#.utf8)
-		let manifest = try JSONDecoder().decode(FleetOfflineManifest.self, from: bytes)
-		#expect((manifest.counts.cars) == (12))
-		#expect((manifest.byteLength) == (4096))
-		#expect((manifest.observedAt) == (900))
-	}
-
 	private func sampleBoard() -> Board {
 		Board(station: Station(id: "602", name: "14 St-Union Sq", borough: "M", routes: ["4", "5"], lat: 40.735, lon: -73.99), generatedAt: 1000, departures: [sampleDeparture()])
 	}

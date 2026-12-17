@@ -68,10 +68,12 @@ test('retired fleet routes are terminal, non-cacheable and independent of publis
 test('two production-path starts preserve legacy synthetic artifacts and keep live fleet, boards and trips working across the old export interval', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sfn-retirement-'));
   const originalState = process.env.STATE_DIR, originalBase = process.env.APP_BASE;
+  const originalDefer = process.env.SFN_FLEET_DEFER_CLEANUP;
   process.env.STATE_DIR = dir; process.env.APP_BASE = '/subwaysForNerds/';
   t.after(async () => {
     if (originalState === undefined) delete process.env.STATE_DIR; else process.env.STATE_DIR = originalState;
     if (originalBase === undefined) delete process.env.APP_BASE; else process.env.APP_BASE = originalBase;
+    if (originalDefer === undefined) delete process.env.SFN_FLEET_DEFER_CLEANUP; else process.env.SFN_FLEET_DEFER_CLEANUP = originalDefer;
     await rm(dir, { recursive: true, force: true });
   });
   const now = 1788656380;
@@ -112,10 +114,25 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
   const hook = createHook({ init(_id, type) { if (type === 'WORKER') workers++; } });
   try {
     for (let start = 0; start < 2; start++) {
+      const deferred = start === 0;
+      process.env.SFN_FLEET_DEFER_CLEANUP = deferred ? '1' : '0';
       const service = new TransitService({ cacheDir: dir, trackMapTopology: null, fetcher: async () => { throw new Error('No upstream requests in startup regression'); } });
-      // Run the real production startup and restores, isolating unrelated upstream pollers.
-      // Run retention explicitly below through the live worker instead of polling the network.
-      t.mock.method(service, 'schedule', () => {});
+      const scheduled: Promise<void>[] = [];
+      const schedule = service.schedule.bind(service);
+      const startFleet = service.startFleet.bind(service);
+      let startingFleet = false;
+      // Run the real fleet scheduler, while suppressing unrelated startup pollers.
+      t.mock.method(service, 'startFleet', () => {
+        startingFleet = true;
+        try { startFleet(); } finally { startingFleet = false; }
+      });
+      t.mock.method(service, 'schedule', (task: () => Promise<void>, interval: number) => {
+        if (startingFleet) schedule(() => {
+          const result = task();
+          scheduled.push(result);
+          return result;
+        }, interval);
+      });
       t.mock.method(service, 'refreshSchedules', async () => {});
       const app = await createServer(service);
       // The API also has an unrelated analytics worker, started by createServer.
@@ -124,7 +141,11 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
       try {
         await service.start();
         await service.fleet!.ready;
-        await service.fleet!.call('cleanup', now);
+        await Promise.allSettled(scheduled);
+        const reader = new DatabaseSync(source, { readOnly: true });
+        try {
+          assert.equal(reader.prepare('SELECT count(*) AS n FROM events WHERE timestamp<?').get(now - 7 * 86400)!.n, deferred ? 1 : 0);
+        } finally { reader.close(); }
         const carPath = '/subwaysForNerds/api/v1/fleet/cars/nyct%3AR211A%3A4149';
         const cleaned = (await app.inject(carPath)).json();
         if (!start) assert.equal(cleaned.history.length, 0);
@@ -141,7 +162,15 @@ test('two production-path starts preserve legacy synthetic artifacts and keep li
         const fleet = await app.inject('/subwaysForNerds/api/v1/fleet?q=4149');
         assert.equal(fleet.statusCode, 200);
         assert.ok(fleet.json().rows.length);
-        assert.deepEqual((await app.inject('/subwaysForNerds/api/v1/fleet/health')).json(), { available: true, error: null, offline: { available: false, generatedAt: null, error: null }, offlineV2: { available: false, error: null } });
+        const { lastCheckpoint, walSizeBytes, cleanup, sampledAt, observationError, ...health } = (await app.inject('/subwaysForNerds/api/v1/fleet/health')).json();
+        assert.deepEqual(health, { available: true, error: null, droppedSnapshots: 0, droppedObservations: 0, lastDropAt: null, offline: { available: false, generatedAt: null, error: null }, offlineV2: { available: false, error: null } });
+        assert.equal(cleanup.state, deferred ? 'deferred' : 'completed');
+        assert.equal(cleanup.reason, deferred ? 'operator-disabled' : null);
+        assert.equal(cleanup.oldestExpiredAt, deferred ? now - 31 * 86400 : null);
+        assert.equal(lastCheckpoint?.busy ?? null, deferred ? null : 0);
+        assert.ok(Date.parse(sampledAt) > 0);
+        assert.equal(observationError, null);
+        assert.equal(walSizeBytes, (await stat(join(dir, 'fleet.sqlite-wal'))).size);
         const board = await app.inject('/subwaysForNerds/api/v1/stations/602/board');
         assert.equal(board.statusCode, 200);
         assert.ok(board.json().departures.length);

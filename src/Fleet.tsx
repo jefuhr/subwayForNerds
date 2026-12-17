@@ -93,7 +93,7 @@ function FleetDetails({ selection, now, back, select, station, trip }: { selecti
         {car.conflicts?.map(c => <p className="notice" key={c}>{c}</p>)}
         {car.evidence.map((e, i) => <p className="fine-print" key={i}><a href={e.url} target="_blank" rel="noreferrer">Source · {e.date}</a> · {e.note}</p>)}
       </section>)}
-      <h3>Observed changes · last 30 days</h3><p className="fine-print">Latest 200 changes. Times are observation times, not inferred movement times.</p>
+      <h3>Observed changes · last 7 days</h3><p className="fine-print">Latest 200 changes. Times are observation times, not inferred movement times.</p>
       {!data.history.length && <p className="empty">No movement history collected for this period.</p>}
       <ol className="fleet-history">{data.history.map((h, i) => <li key={i}><strong>{h.route} · {h.location}</strong><span>{clockDateTime(h.timestamp, units.time)} ET</span><small>Cars {h.cars.map(id => id.split(':').at(-1)).join(' · ')}</small></li>)}</ol>
     </>}

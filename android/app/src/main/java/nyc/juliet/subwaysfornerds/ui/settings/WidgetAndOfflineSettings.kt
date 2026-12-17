@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import nyc.juliet.subwaysfornerds.core.Display
-import nyc.juliet.subwaysfornerds.core.FleetPackSelection
 import nyc.juliet.subwaysfornerds.core.LockScreenSettings
 import nyc.juliet.subwaysfornerds.core.OfflineSettings
 import nyc.juliet.subwaysfornerds.core.StationSettings
@@ -283,50 +282,5 @@ private fun Stepper(title: String, value: Int, range: IntRange, tag: String, set
 		IconButton(onClick = { set(value + 1) }, enabled = value < range.last, modifier = Modifier.testTag("${tag}_increment")) {
 			Icon(Icons.Filled.Add, contentDescription = "Increase $title", tint = if (value < range.last) palette.action else palette.line)
 		}
-	}
-}
-
-/** Choose car types, estimated home yards, and 7 or 30 days of history for the fleet download. */
-@Composable
-fun FleetPackScopeScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
-	val fleet = model.fleet
-	val selection = fleet.selection
-	val disabled = fleet.isDownloading
-	LaunchedEffect(Unit) { fleet.loadFacets() }
-	fun toggled(value: String, values: List<String>) = if (value in values) values - value else (values + value).sorted()
-	ListScreen("Fleet download scope", exit = exit, onExit = close, tag = "fleetPackScopeScreen") {
-		section("history") {
-			row {
-				ChipRow(Modifier.padding(horizontal = 12.dp).testTag("fleetPackHistory")) {
-					listOf(7, 30).forEach { days -> ChoiceChip("$days days", selection.historyDays == days, { fleet.chooseSelection(selection.copy(historyDays = days)) }, enabled = !disabled) }
-				}
-			}
-			row { ActionButton("Everything", { fleet.chooseSelection(FleetPackSelection(historyDays = selection.historyDays)) }, Modifier.padding(start = 4.dp).testTag("fleetPackEverything"), enabled = !disabled) }
-		}
-		section("equipment", header = "Car types") {
-			row { ScopeChoice("All car types", selection.equipment.isEmpty(), "fleetPackAllEquipment", !disabled) { fleet.chooseSelection(selection.copy(equipment = emptyList())) } }
-			(fleet.facets.equipment + selection.equipment).filter { it.isNotEmpty() }.distinct().sorted().forEach { equipment ->
-				row(equipment) { ScopeChoice(equipment, equipment in selection.equipment, "fleetPackEquipment_$equipment", !disabled) { fleet.chooseSelection(selection.copy(equipment = toggled(equipment, selection.equipment))) } }
-			}
-		}
-		section("yards", header = "Estimated home yards") {
-			row { ScopeChoice("All estimated home yards", selection.yards.isEmpty(), "fleetPackAllYards", !disabled) { fleet.chooseSelection(selection.copy(yards = emptyList())) } }
-			(fleet.facets.yard + selection.yards + "unknown").filter { it.isNotEmpty() }.distinct().sorted().forEach { yard ->
-				row(yard) { ScopeChoice(if (yard == "unknown") "Unknown / unreported" else yard, yard in selection.yards, "fleetPackYard_$yard", !disabled) { fleet.chooseSelection(selection.copy(yards = toggled(yard, selection.yards))) } }
-			}
-		}
-		fleet.facetsError?.let { message -> section("facetsError") { row { RowContainer { Notice(message) } } } }
-		section("reload") { row { ActionButton("Reload car types and yards", { model.launch { fleet.loadFacets() } }, Modifier.padding(start = 4.dp), enabled = model.connected) } }
-	}
-}
-
-@Composable
-private fun ScopeChoice(title: String, selected: Boolean, tag: String, enabled: Boolean, onClick: () -> Unit) {
-	Row(
-		Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(selected, enabled = enabled, role = Role.Checkbox) { onClick() }.padding(horizontal = 16.dp).testTag(tag),
-		verticalAlignment = Alignment.CenterVertically,
-	) {
-		Text(title, style = TextRoles.subheadline, color = if (enabled) palette.ink else palette.muted, modifier = Modifier.weight(1f))
-		if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = palette.action)
 	}
 }

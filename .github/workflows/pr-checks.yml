@@ -30,7 +30,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: npm ci
       - name: Install required Android SDK platform
         shell: bash
@@ -44,6 +44,8 @@ jobs:
           PY
       - name: Verify native contract fixtures
         run: node --import tsx --test test/native-fixtures.test.ts
+      - name: Test Gradle dependency retry
+        run: python3 test/android-gradle-retry.test.py
       - name: Build and test Android
         run: npm run test:android
       - name: Save Android reports and development APK

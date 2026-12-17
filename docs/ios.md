@@ -45,7 +45,6 @@ The project permits local networking and does not disable App Transport Security
 `ios/SubwaysForNerds` owns SwiftUI navigation, screen state, Core Location, themes,
 preferences, and board persistence. `ios/TransitCore` owns public Codable contracts,
 HTTP/ETag handling, display rules, and testable persistence utilities.
-`ios/FleetOffline` owns download integrity, atomic activation, and SQLite queries.
 
 The web and native clients remain separately buildable. Existing HTTP routes and
 web base paths retain their contracts. Preferences work locally and transfer between clients through `.nerds` files.
@@ -285,16 +284,13 @@ identity; custom development endpoints remain separate.
 
 ## Retired fleet downloads
 
-The server no longer prepares or serves fleet packs or snapshots. Older native
-builds may still show download controls, but new requests fail and existing saved
-fleet copies may remain usable offline until the app is updated or the user
-deletes them. Automatic boards, trips and saved rides are separate and continue
-to work. See [fleet operations](fleet.md#retired-native-fleet-downloads).
-
-The native product and its download-specific tests have not yet been migrated.
-The local iOS UI runner and optional HTTP import checks opt into static synthetic
-legacy pack/snapshot fixtures solely to keep existing download tests runnable.
-The production contract is exercised separately in the server retirement tests.
+Fleet search, car and consist details, and recent movement history use the live
+feed. Favorites still appear in Settings and open the corresponding fleet details.
+An in-place update removes any installed or partial legacy fleet pack, discards
+background transfers left by older iOS versions, and retries file cleanup after
+an interrupted launch. Automatic offline boards and trips, manually saved trips,
+active rides, settings, and widgets keep their existing data. See
+[fleet operations](fleet.md#retired-native-fleet-downloads) for older clients.
 
 ## Verification
 
@@ -317,36 +313,6 @@ same tests run on both. Port 8092 must be free before starting the script.
 Regenerate normalized contract fixtures with `npm run fixtures:native`; the fixture
 tests check that the backend and Swift package copies agree. Inputs are recorded
 protobuf bytes and synthetic car/context/edge records, without live upstream requests.
-
-Until the legacy native fleet tests are removed, an actual HTTP download/import
-check requires the explicitly opted-in, loopback-only static fleet fixture.
-After arranging a test-machine slot, start it in a separate terminal:
-
-```sh
-APP_BASE=/subwaysForNerds/ FIXTURE_LEGACY_FLEET=1 FIXTURE_SLOW_PORT=8093 node --import tsx test/fixture-server.ts
-```
-
-Once the fixture is listening, run the native tests against the normal and throttled ports:
-
-```sh
-SFN_FIXTURE_API=http://127.0.0.1:8092/subwaysForNerds/api/v1/ \
-SFN_FIXTURE_SLOW_API=http://127.0.0.1:8093/subwaysForNerds/api/v1/ \
-npm run test:native
-```
-
-Stop the fixture server afterward. This opt-in mode provides the static V2
-seven-day R211A pack and V1 gzip SQLite snapshot required by the legacy HTTP
-import tests. Neither the default fixture server nor production serves them.
-In environments without local HTTP binding, the checked-in synthetic snapshot
-can be installed directly:
-
-```sh
-SFN_FIXTURE_SNAPSHOT_DIRECTORY="$PWD/test/fixtures/legacy-fleet/snapshot" npm run test:native
-```
-
-The snapshot directory contains its matching `manifest.json` and
-hash-named `.sqlite.gz` file; these exercise import, query and reopen without
-any runtime export worker.
 
 On launch and after returning from the background, the app opens the closest favorite
 using device location. A saved catalog works without waiting for a network refresh.

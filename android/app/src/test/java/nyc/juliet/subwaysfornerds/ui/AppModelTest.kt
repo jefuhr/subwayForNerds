@@ -5,7 +5,6 @@ import kotlinx.coroutines.runBlocking
 import nyc.juliet.subwaysfornerds.core.AppStorageBreakdown
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.DeviceNetworkStatus
-import nyc.juliet.subwaysfornerds.core.FleetPackJob
 import nyc.juliet.subwaysfornerds.core.NerdsCodec
 import nyc.juliet.subwaysfornerds.core.NetworkActivityState
 import nyc.juliet.subwaysfornerds.core.NetworkTransport
@@ -411,25 +410,11 @@ class AppModelTest {
 		assertTrue(harness.requestEndpoints.all { it == saved })
 	}
 
-	@Test fun leavingTheAppStopsPreparingAFleetPack() {
-		transit.preparingJob = FleetPackJob("job-1", "preparing")
-		start()
-		onModel { model.fleet.prepare() }
-		waitFor("the first status check") { transit.fleetStatusChecks >= 1 }
-		onModel { model.suspend() }
-		waitFor("preparation to stop") { !model.fleet.isPreparing && !model.fleet.isDownloading }
-		val checks = transit.fleetStatusChecks
-		// The server is polled once a second while preparing; nothing should poll after leaving.
-		Thread.sleep(2_500)
-		assertEquals(checks, transit.fleetStatusChecks)
-		assertEquals("Preparing the fleet pack stopped because the app left the screen. Your saved fleet is still available. Prepare it again to continue.", model.fleet.error)
-	}
-
 	@Test fun systemStatusReadsTheDeviceAndRecordsServerResponseTime() {
 		val reads = java.util.concurrent.atomic.AtomicInteger()
 		harness.systemStatus = {
 			reads.incrementAndGet()
-			SystemRuntimeStatus(storage = AppStorageBreakdown(appApkBytes = 1_000, fleetBytes = 500), thermalStatus = "Light", appVersion = "0.1.0 (1)")
+			SystemRuntimeStatus(storage = AppStorageBreakdown(appApkBytes = 1_000, transitCacheBytes = 500), thermalStatus = "Light", appVersion = "0.1.0 (1)")
 		}
 		start()
 		assertNull(model.lastApiLatencyMs)

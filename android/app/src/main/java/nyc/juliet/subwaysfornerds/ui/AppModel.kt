@@ -61,7 +61,6 @@ import nyc.juliet.subwaysfornerds.data.OfflineFetchTarget
 import nyc.juliet.subwaysfornerds.data.OfflinePlanner
 import nyc.juliet.subwaysfornerds.data.SyncBaseline
 import nyc.juliet.subwaysfornerds.data.TransitRefreshCoordinator
-import nyc.juliet.subwaysfornerds.ui.data.FleetStorage
 import nyc.juliet.subwaysfornerds.ui.data.LocationException
 import nyc.juliet.subwaysfornerds.ui.data.LocationPermission
 import nyc.juliet.subwaysfornerds.ui.data.LocationSource
@@ -102,7 +101,6 @@ class AppDependencies(
 	val settingsStore: SettingsStorage,
 	val cache: (endpoint: String) -> AndroidTransitCache,
 	val transit: (endpoint: String) -> TransitService,
-	val fleet: FleetStorage?,
 	val location: LocationSource,
 	val widgets: WidgetHooks,
 	val clock: () -> Double = { System.currentTimeMillis() / 1000.0 },
@@ -279,7 +277,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	private var failuresJob: Job? = null
 	private val coordinator = TransitRefreshCoordinator(scope, { request -> performFetch(request) }, { deps.fixedNow ?: deps.clock() })
 
-	val fleet: FleetPackModel = FleetPackModel(scope, this, deps.fleet)
 	/** The track map tab; it polls only while visible and while the app is in the foreground. */
 	val trackMap: TrackMapModel = TrackMapModel(scope, { version, progress -> service.trackMapSnapshot(version, progress) }, { deps.fixedNow ?: deps.clock() })
 
@@ -786,7 +783,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		cache = deps.cache(normalized)
 		watchFailures()
 		boardIsCached = true
-		fleet.endpointChanged()
 		trackMap.endpointChanged()
 		lastCatalogAttempt = 0.0
 		// Cached content belongs to one endpoint; restore this endpoint's ride and boards.
@@ -814,9 +810,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		try {
 			// Nothing starts from defaults: the saved endpoint, station and preferences come first.
 			awaitLoaded()
-			deps.fleet?.setForeground(true)
 			refreshLocationStatus()
-			fleet.refreshManifest()
 			restoreJob?.join()
 			expireOfflineEntries()
 			if (generation != activeGeneration) return
@@ -841,9 +835,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 	fun suspend() {
 		active = false
 		activeGeneration += 1
-		// Fleet downloads are foreground-bound; leaving cancels one and keeps the previous saved fleet.
-		fleet.leavingForeground()
-		deps.fleet?.setForeground(false)
 		scope.launch { coordinator.setForeground(false) }
 		trackMap.setForeground(false)
 		favoriteStartupAttempted = false
@@ -1191,7 +1182,7 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 		return value
 	}
 
-	/** Reads the device off the main thread and remeasures offline storage and the saved fleet. A failed read keeps the last one. */
+	/** Reads the device off the main thread and remeasures offline storage. A failed read keeps the last one. */
 	suspend fun refreshSystemStatus() {
 		if (refreshingSystemStatus) return
 		refreshingSystemStatus = true
@@ -1199,7 +1190,6 @@ class AppModel(private val scope: CoroutineScope, private val deps: AppDependenc
 			val status = withContext(Dispatchers.IO) { runCatching { deps.systemStatus() }.getOrNull() }
 			if (status != null) systemStatus = status.copy(lastApiLatencyMs = lastApiLatencyMs)
 			reloadOfflineStatus()
-			fleet.refreshManifest()
 		} finally {
 			refreshingSystemStatus = false
 		}

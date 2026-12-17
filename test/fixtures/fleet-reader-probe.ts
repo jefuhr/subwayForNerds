@@ -15,9 +15,14 @@ export async function until(condition: () => boolean, message: string) {
   assert.ok(condition(), message);
 }
 
-export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial' | 'opening' | 'failed-open' | 'native' | 'memory' | 'slow-list') {
+export function readerProbe(
+  dir: string,
+  mode: 'slow' | 'hold' | 'pin' | 'serial' | 'opening' | 'failed-open' | 'native' | 'memory' | 'slow-list',
+  { holdWriterCommits = false } = {},
+) {
   const journal = join(dir, 'probe.jsonl');
   const releaseFile = join(dir, 'probe-release');
+  const writerReleaseFile = join(dir, 'probe-writer-release');
   const require = createRequire(import.meta.url);
   const threads = require('node:worker_threads');
   const processes = require('node:child_process');
@@ -30,7 +35,12 @@ export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial
   threads.Worker = class extends OriginalWorker {
     constructor(file: URL, options: ConstructorParameters<typeof Worker>[1]) {
       const isReader = String(file).endsWith('/fleet-reader.mjs');
-      super(file, isReader ? { ...options, execArgv: [preload], workerData: { ...options?.workerData, fleetProbe: config() } } : options);
+      const holdWriter = holdWriterCommits && String(file).endsWith('/fleet-worker.mjs');
+      super(file, isReader || holdWriter ? {
+        ...options,
+        execArgv: [preload],
+        workerData: { ...options?.workerData, fleetProbe: { ...config(), writerReleaseFile: holdWriter ? writerReleaseFile : undefined } },
+      } : options);
       if (isReader) readers.push(this);
     }
   };
@@ -49,6 +59,7 @@ export function readerProbe(dir: string, mode: 'slow' | 'hold' | 'pin' | 'serial
       return steps().filter(entry => entry.step === step)[count - 1];
     },
     release(value = ++released) { writeFileSync(releaseFile, String(value)); },
+    allowCommits(count: number) { writeFileSync(writerReleaseFile, String(count)); },
     isStopped(index: number) {
       const reader = readers[index];
       return reader instanceof Worker ? reader.threadId === -1 : !!reader && (reader.exitCode !== null || reader.signalCode !== null);

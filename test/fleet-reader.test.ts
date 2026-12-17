@@ -11,7 +11,7 @@ import { TransitService } from '../server/service';
 import { createServer } from '../server/index';
 import { FleetStore } from '../server/fleet-store.mjs';
 import type { FleetSnapshot } from '../shared/fleet';
-import { readerProbe } from './fixtures/fleet-reader-probe';
+import { readerProbe, until } from './fixtures/fleet-reader-probe';
 
 const now = 1800000000;
 const car = 'nyct:R160:900001';
@@ -21,50 +21,75 @@ function snapshot(position: number, number = '900001'): FleetSnapshot {
   } };
 }
 
-test('a slow history read does not delay fleet write acknowledgements or evict a burst', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-reader-'));
-  const file = join(dir, 'synthetic.sqlite');
-  const probe = readerProbe(dir, 'slow');
-  let fleet: FleetService | undefined;
-  try {
-    fleet = new FleetService(file);
-    await fleet.ready;
-    await fleet.call('observe', [snapshot(0)], now);
-    const read = fleet.detail(car, now);
-    const { threadId: readerThread } = await probe.waitFor('history');
+test('a pinned history read leaves writer progress and burst drops unchanged', async t => {
+  async function runBurst(withRead: boolean) {
+    const dir = await mkdtemp(join(tmpdir(), 'sfn-fleet-reader-'));
+    const file = join(dir, 'synthetic.sqlite');
+    const probe = readerProbe(dir, 'hold', { holdWriterCommits: true });
+    let service: FleetService | undefined;
+    try {
+      const fleet = service = new FleetService(file);
+      await fleet.ready;
+      await fleet.call('observe', [snapshot(0)], now);
+      await until(() => fleet.readAvailable, 'reader must be ready before either burst');
+      const read = withRead ? fleet.detail(car, now) : undefined;
+      let readSettled = false;
+      if (read) {
+        void read.then(() => { readSettled = true; }, () => { readSettled = true; });
+        await probe.waitFor('history');
+      }
 
-    const submitted = new Map<number, number>();
-    const acks: number[] = [];
-    const call = fleet.call.bind(fleet);
-    fleet.call = async <T>(action: string, ...args: unknown[]): Promise<T> => {
-      const result = await call<T>(action, ...args);
-      if (action === 'observe') acks.push(performance.now() - submitted.get(args[1] as number)!);
-      return result;
-    };
-    for (let index = 1; index <= 12; index++) {
-      submitted.set(now + index, performance.now());
-      fleet.observe([snapshot(index)], now + index);
-      await delay(10);
+      const acknowledged: number[] = [];
+      const call = fleet.call.bind(fleet);
+      fleet.call = async <T>(action: string, ...args: unknown[]): Promise<T> => {
+        const result = await call<T>(action, ...args);
+        if (action === 'observe') acknowledged.push(Number(args[1]) - now);
+        return result;
+      };
+      const submit = (batch: number) => fleet.observe([snapshot(batch)], now + batch);
+
+      // Fill one running slot and eight waiting slots, then let two writes
+      // acknowledge before submitting the last three batches in the burst.
+      probe.allowCommits(0);
+      submit(1);
+      await probe.waitFor('commit');
+      for (let batch = 2; batch <= 9; batch++) submit(batch);
+      probe.allowCommits(2);
+      await probe.waitFor('commit', 3);
+      assert.deepEqual(acknowledged, [1, 2]);
+      for (let batch = 10; batch <= 12; batch++) submit(batch);
+      probe.allowCommits(12);
+
+      const expectedAcks = 12 - fleet.droppedSnapshots;
+      await until(() => acknowledged.length === expectedAcks, 'writer must acknowledge retained batches before the history read is released');
+      if (read) {
+        assert.equal(readSettled, false, 'history must still hold its snapshot while writes finish');
+        probe.release();
+        assert.equal((await read)?.history.length, 1);
+      }
+      await fleet.close();
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        const persisted = db.prepare('SELECT timestamp FROM events ORDER BY timestamp').all().map(row => Number(row.timestamp) - now);
+        assert.deepEqual(persisted, [0, ...acknowledged]);
+      } finally { db.close(); }
+      return { acknowledged, droppedBatches: fleet.droppedSnapshots, droppedObservations: fleet.droppedObservations };
+    } finally {
+      probe.allowCommits(12);
+      probe.release();
+      if (service && service.worker.threadId !== -1) await service.close();
+      probe.close();
+      await rm(dir, { recursive: true, force: true });
     }
-    assert.equal((await read)?.history.length, 1);
-    const writerThreadBeforeClose = fleet.worker.threadId;
-    await fleet.close();
-    const db = new DatabaseSync(file, { readOnly: true });
-    try { assert.equal(db.prepare('SELECT count(*) AS n FROM events').get()!.n, acks.length + 1); }
-    finally { db.close(); }
-    const maxAckMs = Math.max(...acks);
-    t.diagnostic(JSON.stringify({ readerThread, writerThread: writerThreadBeforeClose,
-      submitted: submitted.size, acknowledged: acks.length, maxAckMs: Number(maxAckMs.toFixed(1)),
-      droppedBatches: fleet.droppedSnapshots, droppedObservations: fleet.droppedObservations }));
-    assert.equal(fleet.droppedSnapshots, 0);
-    assert.equal(acks.length, 12);
-    assert.ok(maxAckMs < 250, `slowest write took ${maxAckMs} ms`);
-    assert.notEqual(readerThread, writerThreadBeforeClose);
-  } finally {
-    if (fleet && fleet.worker.threadId !== -1) await fleet.close();
-    probe.close();
-    await rm(dir, { recursive: true, force: true });
   }
+
+  const control = await runBurst(false);
+  const withRead = await runBurst(true);
+  t.diagnostic(JSON.stringify({ submitted: 12, control, withRead }));
+  assert.deepEqual(control, {
+    acknowledged: [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12], droppedBatches: 1, droppedObservations: 1,
+  });
+  assert.deepEqual(withRead, control);
 });
 
 test('fleet overload sheds distinct reads, and disconnects free waiting capacity', async () => {

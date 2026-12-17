@@ -4,13 +4,13 @@ import { threadId, workerData } from 'node:worker_threads';
 
 const config = workerData?.fleetProbe || JSON.parse(process.env.SFN_TEST_READER_PROBE || 'null');
 if (config) {
-  const { journal, releaseFile, mode, reader } = config;
+  const { journal, releaseFile, writerReleaseFile, mode, reader } = config;
   const probe = (step, fields) => appendFileSync(journal, JSON.stringify({ step, threadId: threadId || process.pid, reader, ...fields }) + '\n');
   const sleep = new Int32Array(new SharedArrayBuffer(4));
-  const hold = (target = 1) => {
+  const hold = (target = 1, file = releaseFile) => {
     const deadline = performance.now() + 4500;
     while (performance.now() < deadline) {
-      if (existsSync(releaseFile) && Number(readFileSync(releaseFile, 'utf8')) >= target) return;
+      if (existsSync(file) && Number(readFileSync(file, 'utf8')) >= target) return;
       Atomics.wait(sleep, 0, 0, 5);
     }
     throw new Error('Timed out waiting to release fleet reader probe');
@@ -53,7 +53,17 @@ if (config) {
     }
     return prepare.call(this, sql);
   };
-  if (mode === 'hold') {
+  if (writerReleaseFile) {
+    const exec = DatabaseSync.prototype.exec;
+    let commits = 0;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (sql === 'COMMIT' && existsSync(writerReleaseFile)) {
+        probe('commit');
+        hold(++commits, writerReleaseFile);
+      }
+      return exec.call(this, sql);
+    };
+  } else if (mode === 'hold') {
     const exec = DatabaseSync.prototype.exec;
     let probed = false;
     DatabaseSync.prototype.exec = function (sql) {

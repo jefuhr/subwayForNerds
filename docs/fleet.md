@@ -166,11 +166,19 @@ These endpoints live under the existing `/subwaysForNerds/api/v1` prefix. None
 fetch upstream data on request. Fleet inventory and detail share one read-only
 process with one active read, four distinct waiting reads and at most 32 live
 subscribers. Saturation, the three-second active read deadline and WAL pressure
-return `503` with `Retry-After: 1`. At 16 MiB of WAL, reads pause while the writer
-attempts a nonblocking checkpoint subject to its disk headroom guard. Reader
-readiness is reflected in fleet health. After three failed restarts, the next
-request after a 30-second cooldown can reopen the reader. The deprecated
-`Departure.onward` payload remains
+return `503` with `Retry-After: 1`. At 16 MiB of active WAL frames with pending
+backfill, reads pause while the writer attempts a zero-busy-timeout checkpoint
+subject to its disk headroom guard. Fully backfilled or reused WAL space can
+remain allocated without blocking reads when SQLite reports frame counts.
+Checkpoint retries back off to eight seconds and expose the last blocking
+reason in fleet health.
+
+The reader has a 12 MiB V8 old-generation limit, a 1 MiB semi-space setting and
+an 8 MiB SQLite heap limit. A reader above 64 MiB RSS at an idle boundary is
+recycled before it can take another job. Reader readiness is reflected in fleet
+health. Client aborts and planned memory recycling do not consume the failure
+budget. After three failed restarts, the next request after a 30-second cooldown
+can reopen the reader. The deprecated `Departure.onward` payload remains
 for existing clients; the comparison UI and ranking logic are removed.
 
 No deployment is part of this change.

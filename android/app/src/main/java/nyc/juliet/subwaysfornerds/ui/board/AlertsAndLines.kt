@@ -96,6 +96,34 @@ private fun lineSystem(route: String): String = when {
 	else -> "Subway & SIR"
 }
 
+/** One line's visibility switch in Settings > Lines. */
+@Composable
+internal fun LineSwitch(route: String, enabled: Boolean, onChange: (Boolean) -> Unit) {
+	Row(
+		Modifier.fillMaxWidth().heightIn(min = 52.dp)
+			.toggleable(value = enabled, role = Role.Switch, onValueChange = onChange)
+			.padding(horizontal = 16.dp, vertical = 6.dp)
+			.testTag("globalLine_$route"),
+		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(10.dp),
+	) {
+		// The visible name is the switch's name; the bullet would only repeat it.
+		RouteBullet(route, Modifier.testTag("globalLineBullet_$route"), small = true, named = false)
+		Text(Display.routeAccessibilityName(route), style = TextRoles.subheadline, modifier = Modifier.weight(1f).testTag("globalLineName_$route"))
+		Switch(checked = enabled, onCheckedChange = null, modifier = Modifier.testTag("globalLineSwitch_$route"), colors = SwitchDefaults.colors(checkedTrackColor = palette.selection, checkedThumbColor = androidx.compose.ui.graphics.Color.White))
+	}
+}
+
+/** Enable and hide every line in one group, such as PATH. */
+@Composable
+internal fun LineGroupActions(group: String, enable: () -> Unit, hide: () -> Unit) {
+	Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+		ActionButton("Enable $group", enable, Modifier.testTag("enableGroup_$group"))
+		androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+		ActionButton("Hide $group", hide, Modifier.testTag("hideGroup_$group"))
+	}
+}
+
 /** Global line visibility: applies to stations, departures, connections, alerts and widgets. */
 @Composable
 fun LinesScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
@@ -110,29 +138,14 @@ fun LinesScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
 			val routes = keys.filter { lineSystem(it) == group }
 			if (routes.isNotEmpty()) section("lines:$group", header = group) {
 				routes.forEach { route ->
-					row(route) {
-						val enabled = CoreBridge.lineEnabled(route, model.hiddenRoutes)
-						Row(
-							Modifier.fillMaxWidth().heightIn(min = 52.dp)
-								.toggleable(value = enabled, role = Role.Switch) { model.setLine(route, it) }
-								.padding(horizontal = 16.dp, vertical = 6.dp)
-								.testTag("globalLine_$route"),
-							verticalAlignment = Alignment.CenterVertically,
-							horizontalArrangement = Arrangement.spacedBy(10.dp),
-						) {
-							// The visible name is the switch's name; the bullet would only repeat it.
-							RouteBullet(route, small = true, named = false)
-							Text(Display.routeAccessibilityName(route), style = TextRoles.subheadline, modifier = Modifier.weight(1f))
-							Switch(checked = enabled, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.selection, checkedThumbColor = androidx.compose.ui.graphics.Color.White))
-						}
-					}
+					row(route) { LineSwitch(route, CoreBridge.lineEnabled(route, model.hiddenRoutes)) { model.setLine(route, it) } }
 				}
 				row("toggles") {
-					Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-						ActionButton("Enable $group", { model.setHiddenLines(model.hiddenRoutes.filter { CoreBridge.lineKey(it) !in routes }) })
-						androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-						ActionButton("Hide $group", { model.setHiddenLines((model.hiddenRoutes + routes).distinct()) })
-					}
+					LineGroupActions(
+						group,
+						enable = { model.setHiddenLines(model.hiddenRoutes.filter { CoreBridge.lineKey(it) !in routes }) },
+						hide = { model.setHiddenLines((model.hiddenRoutes + routes).distinct()) },
+					)
 				}
 			}
 		}

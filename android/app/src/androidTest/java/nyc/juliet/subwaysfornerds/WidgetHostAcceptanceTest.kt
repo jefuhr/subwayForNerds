@@ -7,6 +7,7 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
+import android.os.Parcel
 import android.os.Process
 import android.util.SizeF
 import android.view.View
@@ -231,6 +232,33 @@ class WidgetHostAcceptanceTest {
 		network.screenshot("02-ride-deep-link")
 	}
 
+	/**
+	 * Every RemoteViews update crosses a one-way binder call to the host, which fails above about
+	 * half a megabyte (Launcher3 logged TransactionTooLargeException at about 625 KB). A busy board
+	 * draws a bullet in every row of every responsive size, so this measures the largest update.
+	 */
+	@Test
+	fun busyBoardUpdatesStayWellUnderTheBinderLimit() {
+		val fixture = SyntheticTransit(network.deviceNow())
+		network.evidence.note("coverage: synthetic busy board, ${fixture.busyRows.size} rows on ${fixture.busy.routes.size} lines, on the device clock; closed endpoint")
+		prepare(Settings(favorites = listOf(fixture.busy.id)), lastStation = fixture.busy.id, catalog = fixture.catalog + fixture.busy, boards = listOf(fixture.busyBoard))
+		network.installApp()
+		val widget = bindWidget()
+		settleRefreshWork()
+		network.io { WidgetRuntime.boardSaved(context, fixture.busyBoard) }
+		try {
+			awaitWidget(widget, "the busy board", 30_000) { it.has(fixture.busy.name) && it.rows().size >= 6 }
+		} catch (error: AssertionError) {
+			val binder = runCatching { network.shell("logcat -d -t 2000") }.getOrDefault("").lines().filter { "FAILED BINDER TRANSACTION" in it || "TransactionTooLarge" in it }
+			network.evidence.note("busy board did not render; binder failures in logcat: ${binder.takeLast(6)}")
+			throw AssertionError("${error.message}; binder failures: ${binder.takeLast(3)}")
+		}
+		val largest = widget.view.largestUpdate
+		network.evidence.note("largest RemoteViews update: $largest bytes over ${widget.view.updates} updates")
+		widget.save("01-busy-board")
+		assertTrue("The largest widget update is $largest bytes; keep it under $MAX_UPDATE_BYTES", largest in 1 until MAX_UPDATE_BYTES)
+	}
+
 	// MARK: Fixture
 
 	private fun prepare(settings: Settings, lastStation: String, catalog: List<Station>, boards: List<Board>, ride: TripDetail? = null) {
@@ -251,6 +279,12 @@ class WidgetHostAcceptanceTest {
 		val union = Station("e2e-synthetic-union", "Synthetic Union Sq", "M", listOf("L", "Q"), 40.7359, -73.9906)
 		val bedford = Station("e2e-synthetic-bedford", "Synthetic Bedford Av", "Bk", listOf("L"), 40.7172, -73.9567)
 		val catalog = listOf(union, bedford)
+		/** Ten lines, three trains each way: every responsive size fills its rows with bullets. */
+		val busy = Station("e2e-synthetic-busy", "Synthetic Times Sq", "M", listOf("1", "2", "3", "7", "7X", "N", "Q", "R", "W", "S"), 40.7557, -73.9871)
+		val busyRows = busy.routes.flatMapIndexed { i, route ->
+			listOf("NORTH", "SOUTH").flatMap { direction -> (0 until 3).map { k -> row(busy, route, if (direction == "NORTH") "Uptown $route" else "Downtown $route", direction, 120 + i * 37 + k * 600) } }
+		}
+		val busyBoard = board(busy, busyRows)
 		val unionRows = listOf(
 			row(union, "L", "8 Av", "NORTH", 240), row(union, "Q", "96 St", "NORTH", 420), row(union, "L", "8 Av", "NORTH", 780),
 			row(union, "L", "Canarsie-Rockaway Pkwy", "SOUTH", 300), row(union, "Q", "Coney Island-Stillwell Av", "SOUTH", 540),
@@ -471,8 +505,14 @@ class WidgetHostAcceptanceTest {
 
 	private class RecordingHostView(context: Context) : AppWidgetHostView(context) {
 		@Volatile var updates = 0; private set
+		/** Bytes of the largest RemoteViews received, as parceled for the binder call that delivered it. */
+		@Volatile var largestUpdate = 0; private set
 		override fun updateAppWidget(remoteViews: RemoteViews?) {
 			super.updateAppWidget(remoteViews)
+			remoteViews?.let { views ->
+				val parcel = Parcel.obtain()
+				try { views.writeToParcel(parcel, 0); largestUpdate = maxOf(largestUpdate, parcel.dataSize()) } finally { parcel.recycle() }
+			}
 			updates += 1
 		}
 	}
@@ -482,6 +522,11 @@ class WidgetHostAcceptanceTest {
 		const val HOST_ID = 0x53464E45
 		const val WIDTH_DP = 320f
 		const val HEIGHT_DP = 380f
+		/**
+		 * One-way binder calls fail above about 512 KB. Before widget bullets were bitmaps this board's
+		 * update measured 255,944 bytes, so the limit leaves room for bitmaps without nearing the failure.
+		 */
+		const val MAX_UPDATE_BYTES = 400_000
 		val OFFLINE_REPORT = Regex("^Offline estimate · \\d+[smh] ago$")
 		val LAST_KNOWN_REPORT = Regex("^Last known times · \\d+[smh] ago$")
 	}

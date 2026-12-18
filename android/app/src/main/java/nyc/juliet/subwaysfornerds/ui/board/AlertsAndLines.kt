@@ -2,6 +2,7 @@ package nyc.juliet.subwaysfornerds.ui.board
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -107,9 +108,13 @@ internal fun LineSwitch(route: String, enabled: Boolean, onChange: (Boolean) -> 
 		verticalAlignment = Alignment.CenterVertically,
 		horizontalArrangement = Arrangement.spacedBy(10.dp),
 	) {
-		// The visible name is the switch's name; the bullet would only repeat it.
-		RouteBullet(route, Modifier.testTag("globalLineBullet_$route"), small = true, named = false)
-		Text(Display.routeAccessibilityName(route), style = TextRoles.subheadline, modifier = Modifier.weight(1f).testTag("globalLineName_$route"))
+		// The badge and name share the space beside the switch. At large text a long PATH badge leaves
+		// no room beside it, so the name moves under it instead of being squeezed to one letter per line.
+		FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+			// The visible name is the switch's name; the bullet would only repeat it.
+			RouteBullet(route, Modifier.align(Alignment.CenterVertically).testTag("globalLineBullet_$route"), small = true, named = false)
+			Text(Display.routeAccessibilityName(route), style = TextRoles.subheadline, modifier = Modifier.align(Alignment.CenterVertically).testTag("globalLineName_$route"))
+		}
 		Switch(checked = enabled, onCheckedChange = null, modifier = Modifier.testTag("globalLineSwitch_$route"), colors = SwitchDefaults.colors(checkedTrackColor = palette.selection, checkedThumbColor = androidx.compose.ui.graphics.Color.White))
 	}
 }
@@ -117,9 +122,9 @@ internal fun LineSwitch(route: String, enabled: Boolean, onChange: (Boolean) -> 
 /** Enable and hide every line in one group, such as PATH. */
 @Composable
 internal fun LineGroupActions(group: String, enable: () -> Unit, hide: () -> Unit) {
-	Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+	// Both actions at the row's ends while they fit; at large text, Hide moves to its own line.
+	FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
 		ActionButton("Enable $group", enable, Modifier.testTag("enableGroup_$group"))
-		androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
 		ActionButton("Hide $group", hide, Modifier.testTag("hideGroup_$group"))
 	}
 }

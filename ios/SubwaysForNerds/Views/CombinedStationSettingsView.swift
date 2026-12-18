@@ -133,10 +133,13 @@ struct LineVisibilityView: View {
 				if !routes.isEmpty {
 					Section {
 						ForEach(routes, id: \.self) { route in
+							let name = Display.regionalRoute(route)?.name ?? "Line \(route)"
 							Toggle(isOn: Binding(get: { LineVisibility.isEnabled(route, hiddenRoutes: app.hiddenRoutes) }, set: { app.setLine(route, enabled: $0) })) {
-								// The name beside it already says the line, so the bullet is not read a second time.
-								HStack { RouteBullet(route: route, small: true).accessibilityHidden(true); Text(Display.regionalRoute(route)?.name ?? "Line \(route)") }
-							}.accessibilityIdentifier("globalLine_\(route)")
+								HStack { RouteBullet(route: route, small: true).accessibilityHidden(true); Text(name) }
+							}
+							// The switch would otherwise combine the bullet's name with the text beside it.
+							.accessibilityLabel(name)
+							.accessibilityIdentifier("globalLine_\(route)")
 						}
 						HStack {
 							Button("Enable \(group)") { app.setHiddenLines(app.hiddenRoutes.filter { !routes.contains(LineVisibility.key($0)) }) }

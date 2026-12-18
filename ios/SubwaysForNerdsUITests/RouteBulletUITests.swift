@@ -27,26 +27,42 @@ final class RouteBulletUITests: XCTestCase {
 		screenshot("ax5-union-board", app: app)
 	}
 
-	func testLineSettingsReadEachNameOnce() {
-		let app = launch()
-		app.buttons["toggleFavorite"].tap()
-		tab("Settings", in: app).tap()
-		let lines = app.buttons["lineVisibilitySettings"]
-		scrollTo(lines, in: app)
-		lines.tap()
-		XCTAssertTrue(app.buttons["enableAllLines"].waitForExistence(timeout: 5))
-		for (key, name) in [("A", "Line A"), ("Q", "Line Q"), ("S", "Line S"), ("SIR", "Line SIR")] {
-			let control = app.switches["globalLine_" + key]
-			scrollTo(control, in: app)
-			XCTAssertEqual(control.label, name)
+	/// Every global and widget line switch exposes one name, by the bullet's rule, at default
+	/// and the largest text size. The observed labels are attached as names-<size>.tsv.
+	func testLineSwitchesExposeOneName() {
+		for (size, contentSize) in [("default", nil), ("ax5", largest)] as [(String, String?)] {
+			let app = launch(contentSize: contentSize)
+			app.buttons["toggleFavorite"].tap()
+			selectStation("path-hob", query: "Hoboken", in: app)
+			app.buttons["toggleFavorite"].tap()
+			tab("Settings", in: app).tap()
+			let lines = app.buttons["lineVisibilitySettings"]
+			scrollTo(lines, in: app)
+			lines.tap()
+			XCTAssertTrue(app.buttons["enableAllLines"].waitForExistence(timeout: 5))
+			var names = switchLabels(prefix: "globalLine_", in: app)
+			XCTAssertGreaterThanOrEqual(names.count, 30, "Every global line switch was read")
+			for (key, name) in [("A", "Line A"), ("Q", "Line Q"), ("S", "Line S"), ("SIR", "Line SIR"), ("PATH-HOB-33", "PATH HOB–33"), ("NJT-HBLR", "NJ Transit Hudson–Bergen Light Rail")] {
+				XCTAssertEqual(names["globalLine_" + key], name)
+			}
+			app.navigationBars.buttons.firstMatch.tap()
+			for (station, expected) in [("602", [("4", "Line 4"), ("6", "Line 6"), ("Q", "Line Q")]), ("path-hob", [("PATH-HOB-33", "PATH HOB–33")])] {
+				let filters = app.buttons["widgetFilters_" + station]
+				scrollTo(filters, in: app)
+				filters.tap()
+				XCTAssertTrue(app.buttons["widgetAllLines"].waitForExistence(timeout: 5))
+				let widget = switchLabels(prefix: "widgetRoute_", in: app)
+				for (route, name) in expected { XCTAssertEqual(widget["widgetRoute_" + route], name, "Widget lines at \(station)") }
+				for (id, label) in widget { names["\(station)/\(id)"] = label }
+				app.navigationBars.buttons.firstMatch.tap()
+			}
+			for (id, label) in names { XCTAssertFalse(label.contains(", "), "\(id) reads \(label)") }
+			let dump = XCTAttachment(string: names.sorted { $0.key < $1.key }.map { "\($0.key)\t\($0.value)" }.joined(separator: "\n") + "\n")
+			dump.name = "names-\(size).tsv"
+			dump.lifetime = .keepAlways
+			add(dump)
+			app.terminate()
 		}
-		app.navigationBars.buttons.firstMatch.tap()
-		let filters = app.buttons["widgetFilters_602"]
-		scrollTo(filters, in: app)
-		filters.tap()
-		let route = app.switches["widgetRoute_4"]
-		XCTAssertTrue(route.waitForExistence(timeout: 5))
-		XCTAssertEqual(route.label, "Line 4")
 	}
 
 	/// Needs the fixture server started with FIXTURE_EXPRESS=1, which relabels two 6 trains at Union Sq.
@@ -147,6 +163,32 @@ final class RouteBulletUITests: XCTestCase {
 		let bullet = departures(in: app).staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
 		scrollTo(bullet, in: app)
 		return bullet
+	}
+
+	/// Identifier and label of every switch with the prefix, scrolling through the list.
+	private func switchLabels(prefix: String, in app: XCUIApplication) -> [String: String] {
+		var names = [String: String](), unchanged = 0
+		while unchanged < 3 {
+			let count = names.count
+			for control in app.switches.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex where control.exists {
+				names[control.identifier] = control.label
+			}
+			unchanged = names.count == count ? unchanged + 1 : 0
+			app.swipeUp()
+		}
+		return names
+	}
+
+	private func selectStation(_ id: String, query: String, in app: XCUIApplication) {
+		tab("Board", in: app).tap()
+		app.buttons["findStation"].tap()
+		let search = app.searchFields.firstMatch
+		XCTAssertTrue(search.waitForExistence(timeout: 5))
+		search.tap(); search.typeText(query)
+		let station = app.buttons["station_" + id]
+		XCTAssertTrue(station.waitForExistence(timeout: 5))
+		station.tap()
+		XCTAssertTrue(app.buttons["toggleFavorite"].waitForExistence(timeout: 10))
 	}
 
 	private func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {

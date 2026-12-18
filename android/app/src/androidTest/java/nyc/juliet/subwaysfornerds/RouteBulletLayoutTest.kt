@@ -163,8 +163,10 @@ class RouteBulletLayoutTest {
 	}
 
 	@Test fun aNameTooLongForACircleStaysInsideItsBadge() {
+		// Magenta is no route's fill or ink, so overflowing white or black letters both show up against it.
+		val magenta = Color(0xFFFF00FF)
 		show(1f) {
-			Row(Modifier.testTag("strip").background(Color.White)) {
+			Row(Modifier.testTag("strip").background(magenta)) {
 				RouteBullet("NJT-FUTURE", Modifier.testTag("fallback"), small = true)
 				Spacer(Modifier.width(24.dp))
 			}
@@ -176,7 +178,7 @@ class RouteBulletLayoutTest {
 		val right = (bullet.boundsInRoot.right - strip.boundsInRoot.left).roundToInt()
 		val gapEnd = minOf(image.width, right + (20 * compose.density.density).roundToInt())
 		var painted = 0
-		for (x in (right + 1) until gapEnd) for (y in 0 until image.height) if (!close(image.getPixel(x, y), android.graphics.Color.WHITE, 24)) painted++
+		for (x in (right + 1) until gapEnd) for (y in 0 until image.height) if (!close(image.getPixel(x, y), android.graphics.Color.MAGENTA, 24)) painted++
 		assertEquals("Pixels drawn past the badge's right edge (${bullet.size} px badge)", 0, painted)
 	}
 

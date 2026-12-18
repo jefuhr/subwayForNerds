@@ -63,17 +63,22 @@ import nyc.juliet.subwaysfornerds.core.TripChange
 import nyc.juliet.subwaysfornerds.ui.theme.TextRoles
 import nyc.juliet.subwaysfornerds.ui.theme.palette
 
-/** Official MTA line colors. Regional colors come from core's route table. */
+/**
+ * Official MTA line colors (data.ny.gov MTA Colors, 3uhz-sej2). Must match shared/route-colors.ts
+ * and iOS TrackMapRoutes.color; test/route-colors.test.ts checks all three. Regional colors come from core's route table.
+ */
 fun routeColor(route: String): Color = when (route) {
-	"1", "2", "3" -> Color(0xFFEE352E)
-	"4", "5", "6", "6X" -> Color(0xFF00933C)
-	"7", "7X" -> Color(0xFFB933AD)
-	"A", "C", "E" -> Color(0xFF0039A6)
-	"B", "D", "F", "FX", "M" -> Color(0xFFFF6319)
-	"N", "Q", "R", "W" -> Color(0xFFFCCC0A)
-	"G" -> Color(0xFF6CBE45)
-	"J", "Z" -> Color(0xFF996633)
-	else -> Color(0xFF62666B)
+	"1", "2", "3" -> Color(0xFFD82233)
+	"4", "4X", "5", "5X", "6", "6X" -> Color(0xFF009952)
+	"7", "7X" -> Color(0xFF9A38A1)
+	"A", "C", "E" -> Color(0xFF0062CF)
+	"B", "D", "F", "FX", "M" -> Color(0xFFEB6800)
+	"N", "Q", "R", "W" -> Color(0xFFF6BC26)
+	"G" -> Color(0xFF799534)
+	"J", "Z" -> Color(0xFF8E5C33)
+	"L", "S", "GS", "FS", "H" -> Color(0xFF7C858C)
+	"SI", "SIR" -> Color(0xFF08179C)
+	else -> Color(0xFF7C858C)
 }
 
 /** Yellow, orange and light green bullets carry black letters, as on station signs. */

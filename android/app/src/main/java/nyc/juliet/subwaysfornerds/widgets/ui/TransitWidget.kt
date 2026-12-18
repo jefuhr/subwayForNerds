@@ -60,13 +60,14 @@ import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
 import nyc.juliet.subwaysfornerds.R
 import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.WidgetDisplay
 import nyc.juliet.subwaysfornerds.ui.components.regionalInk
-import nyc.juliet.subwaysfornerds.ui.components.routeColor
-import nyc.juliet.subwaysfornerds.ui.components.routeInk
+import nyc.juliet.subwaysfornerds.ui.components.routeSymbolBitmap
+import nyc.juliet.subwaysfornerds.ui.components.routeSymbolFor
 import nyc.juliet.subwaysfornerds.ui.theme.AppPalette
 import nyc.juliet.subwaysfornerds.ui.theme.AppTheme
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetDeparture
@@ -416,12 +417,9 @@ private fun Bullet(route: String, diameter: androidx.compose.ui.unit.Dp) {
 			Text(regional.label, style = TextStyle(color = ColorProvider(regionalInk(route)), fontSize = (diameter.value * 0.5f).sp, fontWeight = FontWeight.Bold), maxLines = 1)
 		}
 	} else {
-		val label = Display.displayRoute(route)
-		Box(
-			GlanceModifier.size(diameter).background(ColorProvider(routeColor(route))).cornerRadius(diameter / 2),
-			contentAlignment = Alignment.Center,
-		) {
-			Text(label, style = TextStyle(color = ColorProvider(routeInk(route)), fontSize = (diameter.value * if (label.length > 1) 0.42f else 0.6f).sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center), maxLines = 1)
-		}
+		// Drawn as a bitmap so the widget matches the MTA route symbols: Helvetica-style letters and express diamonds.
+		val context = LocalContext.current
+		val px = (diameter.value * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+		Image(ImageProvider(routeSymbolBitmap(context, route, px)), contentDescription = routeSymbolFor(route).accessibilityName, modifier = GlanceModifier.size(diameter))
 	}
 }

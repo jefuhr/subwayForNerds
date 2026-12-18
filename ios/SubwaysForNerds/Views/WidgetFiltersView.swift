@@ -12,9 +12,13 @@ struct WidgetFiltersView: View {
 					HStack { Text("All lines"); Spacer(); if preference.routes.isEmpty { Image(systemName: "checkmark") } }
 				}.accessibilityIdentifier("widgetAllLines")
 				ForEach(LineVisibility.routes(Array(Set(station.routes.map(Display.displayRoute))).sorted(), hiddenRoutes: app.hiddenRoutes), id: \.self) { route in
+					let name = Display.regionalRoute(route)?.name ?? "Line \(route)"
 					Toggle(isOn: Binding(get: { preference.routes.contains(route) }, set: { app.setWidgetRoute(route, enabled: $0, stationID: station.id) })) {
-						HStack { RouteBullet(route: route, small: true); Text("Line \(route)") }
-					}.accessibilityIdentifier("widgetRoute_\(route)")
+						HStack { RouteBullet(route: route, small: true).accessibilityHidden(true); Text(name) }
+					}
+					// The switch would otherwise combine the bullet's name with the text beside it.
+					.accessibilityLabel(name)
+					.accessibilityIdentifier("widgetRoute_\(route)")
 				}
 			} header: { ListHeader("Widget lines") }
 			Section {

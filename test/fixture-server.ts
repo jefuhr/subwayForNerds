@@ -4,6 +4,10 @@ import { createFixtureService, fixtureNow } from './fixture-service';
 
 Date.now = () => fixtureNow * 1000;
 const fixture = await createFixtureService();
+if (process.env.FIXTURE_EXPRESS === '1') {
+  const { installExpressUIFixture } = await import('./express-ui-fixture');
+  installExpressUIFixture(fixture.service);
+}
 if (process.env.FIXTURE_NJT === '1') {
   const { installNjtUIFixture } = await import('./njt-ui-fixture');
   installNjtUIFixture(fixture.service);

@@ -246,19 +246,37 @@ class WidgetHostAcceptanceTest {
 		network.installApp()
 		val widget = bindWidget()
 		settleRefreshWork()
-		network.io { WidgetRuntime.boardSaved(context, fixture.busyBoard) }
-		try {
-			awaitWidget(widget, "the busy board", 30_000) { it.has(fixture.busy.name) && it.rows().size >= 6 }
+		// The cached copy may already show; only a newer update carrying the live board's marked rows counts.
+		val failuresBefore = binderFailures().size
+		val cachedUpdates = widget.view.updates
+		network.io { WidgetRuntime.boardSaved(context, fixture.liveBusyBoard) }
+		val live = try {
+			awaitWidget(widget, "the live busy board", 30_000) { rendered ->
+				val rows = rendered.rows()
+				rendered.updates > cachedUpdates && rendered.has(fixture.busy.name) && rendered.has("As of ${fixture.clock(fixture.source, true)}") &&
+					rows.size >= 6 && rows.all { LIVE_MARK in it && ", estimated arrival" in it } &&
+					rows.any { ", Northbound, " in it } && rows.any { ", Southbound, " in it }
+			}
 		} catch (error: AssertionError) {
-			val binder = runCatching { network.shell("logcat -d -t 2000") }.getOrDefault("").lines().filter { "FAILED BINDER TRANSACTION" in it || "TransactionTooLarge" in it }
-			network.evidence.note("busy board did not render; binder failures in logcat: ${binder.takeLast(6)}")
+			val binder = binderFailures()
+			network.evidence.note("live busy board did not render; binder failures in logcat: ${binder.takeLast(6)}")
 			throw AssertionError("${error.message}; binder failures: ${binder.takeLast(3)}")
 		}
+		val rows = live.rows()
+		assertEquals("Each train is described once: $rows", rows.size, rows.toSet().size)
+		val lineNames = fixture.busy.routes.map { Display.routeAccessibilityName(it) }.toSet()
+		assertTrue("Row bullets must not repeat the line name the row already says: ${live.descriptions}", live.descriptions.none { it in lineNames })
+		val failures = binderFailures().drop(failuresBefore)
+		assertTrue("No widget update may fail in the binder: $failures", failures.isEmpty())
 		val largest = widget.view.largestUpdate
-		network.evidence.note("largest RemoteViews update: $largest bytes over ${widget.view.updates} updates")
+		network.evidence.note("live board delivered by update ${live.updates} of ${widget.view.updates} (cached copy before ${cachedUpdates + 1}); its size ${widget.view.lastUpdate} bytes, largest RemoteViews update $largest bytes")
 		widget.save("01-busy-board")
 		assertTrue("The largest widget update is $largest bytes; keep it under $MAX_UPDATE_BYTES", largest in 1 until MAX_UPDATE_BYTES)
 	}
+
+	/** Binder failures logcat still holds; compared before and after, so older lines do not count. */
+	private fun binderFailures(): List<String> = runCatching { network.shell("logcat -d -t 4000") }.getOrDefault("").lines()
+		.filter { "FAILED BINDER TRANSACTION" in it || "TransactionTooLarge" in it }
 
 	// MARK: Fixture
 
@@ -286,6 +304,8 @@ class WidgetHostAcceptanceTest {
 			listOf("NORTH", "SOUTH").flatMap { direction -> (0 until 3).map { k -> row(busy, route, if (direction == "NORTH") "Uptown $route" else "Downtown $route", direction, 120 + i * 37 + k * 600) } }
 		}
 		val busyBoard = board(busy, busyRows)
+		/** The same trains as the live refresh: every destination is marked, so cached rows cannot pass for live ones. */
+		val liveBusyBoard = board(busy, busyRows.map { it.copy(destination = it.destination + LIVE_MARK) })
 		val unionRows = listOf(
 			row(union, "L", "8 Av", "NORTH", 240), row(union, "Q", "96 St", "NORTH", 420), row(union, "L", "8 Av", "NORTH", 780),
 			row(union, "L", "Canarsie-Rockaway Pkwy", "SOUTH", 300), row(union, "Q", "Coney Island-Stillwell Av", "SOUTH", 540),
@@ -508,11 +528,13 @@ class WidgetHostAcceptanceTest {
 		@Volatile var updates = 0; private set
 		/** Bytes of the largest RemoteViews received, as parceled for the binder call that delivered it. */
 		@Volatile var largestUpdate = 0; private set
+		/** Bytes of the most recent RemoteViews received. */
+		@Volatile var lastUpdate = 0; private set
 		override fun updateAppWidget(remoteViews: RemoteViews?) {
 			super.updateAppWidget(remoteViews)
 			remoteViews?.let { views ->
 				val parcel = Parcel.obtain()
-				try { views.writeToParcel(parcel, 0); largestUpdate = maxOf(largestUpdate, parcel.dataSize()) } finally { parcel.recycle() }
+				try { views.writeToParcel(parcel, 0); lastUpdate = parcel.dataSize(); largestUpdate = maxOf(largestUpdate, lastUpdate) } finally { parcel.recycle() }
 			}
 			updates += 1
 		}
@@ -523,6 +545,8 @@ class WidgetHostAcceptanceTest {
 		const val HOST_ID = 0x53464E45
 		const val WIDTH_DP = 320f
 		const val HEIGHT_DP = 380f
+		/** Appended to every destination on the live busy board. */
+		const val LIVE_MARK = " (live)"
 		/**
 		 * One-way binder calls fail above about 512 KB. Before widget bullets were bitmaps this board's
 		 * update measured 255,944 bytes, so the limit leaves room for bitmaps without nearing the failure.

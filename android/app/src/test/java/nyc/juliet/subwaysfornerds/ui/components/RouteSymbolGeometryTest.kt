@@ -2,6 +2,7 @@ package nyc.juliet.subwaysfornerds.ui.components
 
 import nyc.juliet.subwaysfornerds.core.Display
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,6 +37,30 @@ class RouteSymbolGeometryTest {
 		// Circles keep the padding they had before express diamonds.
 		assertEquals(3f, RouteSymbolGeometry.selectionPadding(Display.routeSymbol("6")!!, 26f, ring), 0f)
 		assertEquals(3f, RouteSymbolGeometry.selectionPadding(null, 26f, ring), 0f)
+	}
+
+	@Test fun theRingClearsThePointsAfterComposeRoundsToPixels() {
+		// Compose rounds the frame and the padding to whole pixels separately; the 2 dp stroke is drawn
+		// unrounded inside the ring's bounds. The gap left at the points must stay positive and close to
+		// 1 dp at every density, including 440 and 560 dpi where a dp-based width check came up short.
+		val ring = 2f
+		for (density in listOf(0.75f, 1f, 1.5f, 2f, 2.625f, 2.75f, 3f, 3.25f, 3.5f, 4f)) {
+			for (side in listOf(26f, 30.3f, 34f, 36.666668f, 39f, 52f)) {
+				for (route in listOf("6", "6X", "7X", "FX", "Q")) {
+					val symbol = Display.routeSymbol(route)!!
+					val frame = Math.round(side * density)
+					val padding = Math.round(RouteSymbolGeometry.selectionPadding(symbol, side, ring) * density)
+					val gap = padding - ring * density - (RouteSymbolGeometry.drawnSide(symbol, frame.toFloat()) - frame) / 2
+					assertTrue("$route at $side dp, density $density: gap $gap px", gap > 0f && gap >= density - 0.6f)
+				}
+			}
+		}
+	}
+
+	@Test fun namesTooLongForACircleGetAMeasuredBadge() {
+		assertFalse(RouteSymbolGeometry.fitsInSymbol(routeSymbolFor("NJT-FUTURE")))
+		assertFalse(RouteSymbolGeometry.fitsInSymbol(routeSymbolFor("ABCD")))
+		for (route in listOf("A", "6X", "GS", "SI", "SIR", "SS")) assertTrue(route, RouteSymbolGeometry.fitsInSymbol(routeSymbolFor(route)))
 	}
 
 	@Test fun drawnSideIsPointToPointForDiamonds() {

@@ -1,5 +1,12 @@
 package nyc.juliet.subwaysfornerds
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.CompositionLocalProvider
@@ -50,6 +57,11 @@ class RouteBulletLayoutTest {
 				SubwaysTheme(subway) { content() }
 			}
 		}
+	}
+
+	private fun sizePx(tag: String): Pair<Int, Int> {
+		val node = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
+		return node.size.width to node.size.height
 	}
 
 	private fun sizeDp(tag: String): Pair<Float, Float> {
@@ -115,17 +127,57 @@ class RouteBulletLayoutTest {
 		assertTrue("The top point of the faded 6X is ${hex(top)}, expected about ${hex(expected)} over ${hex(background)}", close(top, expected, 40))
 	}
 
-	@Test fun lineFiltersHoldTheirBulletsAtTwiceTheFontSize() {
-		showFilters(selected = listOf("6X"), fontScale = 2f)
-		// The bullet's side follows text: 26 sp at twice the font size. The selected ring needs the drawn
-		// shape (a diamond reaches 9% past each side) plus its 2 dp stroke and a 1 dp gap on each side.
-		val side = Density(compose.density.density, 2f).run { 26.sp.toDp().value }
-		for ((route, drawn) in listOf("6" to side, "6X" to side * 1.18f)) {
-			val (width, height) = sizeDp("routeFilter_$route")
-			android.util.Log.i("RouteBulletLayoutTest", "$route filter at twice the font size: ${width}x$height dp; bullet side $side dp")
-			assertEquals("$route filter is ${width}x$height dp", width, height, 0.75f)
-			assertTrue("$route filter is ${width}x$height dp, too small for its $drawn dp shape and ring", width >= drawn + 6f - 0.1f)
+	@Test fun theRingClearsThePointsInWholePixelsAtEveryDensity() {
+		// Compose rounds the frame and the padding to pixels separately, so this measures the laid-out
+		// pixels rather than comparing to ideal dp. The 2 dp stroke is drawn inside the ring's bounds.
+		var density by mutableStateOf(Density(1f, 1f))
+		compose.setContent {
+			CompositionLocalProvider(LocalDensity provides density) {
+				SubwaysTheme(subway) {
+					StationFilterRow(
+						directions = listOf(DirectionOption("ALL", "All directions")), direction = "ALL", onDirection = {},
+						routes = listOf("6", "6X", "FX"), selectedRoutes = listOf("6", "6X", "FX"), onToggleRoute = {}, onAllRoutes = {},
+					)
+				}
+			}
 		}
+		for (scale in listOf(1f, 2f)) {
+			for (d in listOf(1f, 1.5f, 2.625f, 2.75f, 3.375f, 3.5f)) {
+				density = Density(d, scale)
+				compose.waitForIdle()
+				for (route in listOf("6", "6X", "FX")) {
+					val frame = sizePx("routeBullet_$route")
+					val ring = sizePx("routeFilterRing_$route")
+					val target = sizePx("routeFilter_$route")
+					val what = "$route at density $d, font $scale: frame $frame, ring $ring, target $target px"
+					android.util.Log.i("RouteBulletLayoutTest", what)
+					assertEquals("square frame, $what", frame.first, frame.second)
+					assertEquals("round ring, $what", ring.first, ring.second)
+					val overhang = if (route.endsWith("X")) 0.09f * frame.first else 0f
+					val gap = (ring.first - frame.first) / 2f - 2f * d - overhang
+					assertTrue("the ring must clear the drawn shape by about 1 dp (gap $gap px), $what", gap > 0f && gap >= d - 0.6f)
+					assertTrue("the touch target must hold the ring, $what", target.first >= ring.first && target.second >= ring.second)
+				}
+			}
+		}
+	}
+
+	@Test fun aNameTooLongForACircleStaysInsideItsBadge() {
+		show(1f) {
+			Row(Modifier.testTag("strip").background(Color.White)) {
+				RouteBullet("NJT-FUTURE", Modifier.testTag("fallback"), small = true)
+				Spacer(Modifier.width(24.dp))
+			}
+		}
+		val bullet = compose.onNodeWithTag("fallback").fetchSemanticsNode()
+		assertEquals(listOf("Line NJT-FUTURE"), names(bullet))
+		val strip = compose.onNodeWithTag("strip").fetchSemanticsNode()
+		val image = compose.onNodeWithTag("strip").captureToImage().asAndroidBitmap()
+		val right = (bullet.boundsInRoot.right - strip.boundsInRoot.left).roundToInt()
+		val gapEnd = minOf(image.width, right + (20 * compose.density.density).roundToInt())
+		var painted = 0
+		for (x in (right + 1) until gapEnd) for (y in 0 until image.height) if (!close(image.getPixel(x, y), android.graphics.Color.WHITE, 24)) painted++
+		assertEquals("Pixels drawn past the badge's right edge (${bullet.size} px badge)", 0, painted)
 	}
 
 	private fun showFilters(selected: List<String>, fontScale: Float) = show(fontScale) {

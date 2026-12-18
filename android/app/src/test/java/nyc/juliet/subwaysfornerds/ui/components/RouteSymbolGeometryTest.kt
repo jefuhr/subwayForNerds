@@ -42,4 +42,14 @@ class RouteSymbolGeometryTest {
 		assertEquals(30.68f, RouteSymbolGeometry.drawnSide(Display.routeSymbol("6X")!!, 26f), 0.001f)
 		assertEquals(26f, RouteSymbolGeometry.drawnSide(Display.routeSymbol("6")!!, 26f), 0f)
 	}
+
+	@Test fun widgetBitmapsAreSharedPerLineAndSizeAndCapped() {
+		// One bitmap per line and pixel size, however many rows and responsive sizes draw it.
+		assertEquals(RouteSymbolGeometry.bitmapKey("6X", 47), RouteSymbolGeometry.bitmapKey("6X", 47))
+		assertTrue(RouteSymbolGeometry.bitmapKey("6X", 47) != RouteSymbolGeometry.bitmapKey("6", 47))
+		assertTrue(RouteSymbolGeometry.bitmapKey("6X", 47) != RouteSymbolGeometry.bitmapKey("6X", 48))
+		assertEquals(47, RouteSymbolGeometry.widgetBitmapPx(47))
+		assertEquals(RouteSymbolGeometry.maxWidgetBitmapPx, RouteSymbolGeometry.widgetBitmapPx(500))
+		assertEquals(1, RouteSymbolGeometry.widgetBitmapPx(0))
+	}
 }

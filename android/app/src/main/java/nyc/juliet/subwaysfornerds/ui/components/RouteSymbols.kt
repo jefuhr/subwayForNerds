@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.util.LruCache
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
@@ -34,6 +35,12 @@ object RouteSymbolGeometry {
 	const val regularSide = 34f
 	/** The diamond is drawn this far past each edge of its frame so it reads at the same weight as the round bullets. */
 	const val diamondOverhang = 0.09f
+	/**
+	 * Widget bitmaps stop growing here: a 20 dp bullet at 135% text on a 420 dpi screen is 71 px.
+	 * Every bitmap travels inside the widget's RemoteViews, which must stay well under the binder limit.
+	 */
+	const val maxWidgetBitmapPx = 72
+
 	/** Letters fill about half the circle, like the MTA's; diamonds and three-letter names use less. */
 	fun labelSize(symbol: RouteSymbol, side: Float): Float =
 		side * 0.62f * (if (symbol.express) 0.78f else 1f) * (if (symbol.label.length > 1) 0.56f else 1f)
@@ -54,6 +61,11 @@ object RouteSymbolGeometry {
 		val dx = width * diamondOverhang; val dy = height * diamondOverhang
 		return listOf(width / 2 to -dy, width + dx to height / 2, width / 2 to height + dy, -dx to height / 2)
 	}
+
+	fun widgetBitmapPx(px: Int): Int = px.coerceIn(1, maxWidgetBitmapPx)
+
+	/** Widget bitmaps depend only on the line and the size: colors and letters are the same in every theme. */
+	fun bitmapKey(route: String, px: Int): String = "$route@$px"
 }
 
 object RouteDiamondShape : Shape {
@@ -67,8 +79,21 @@ object RouteDiamondShape : Shape {
 	}
 }
 
+/**
+ * Drawn widget bullets, shared by every row and every responsive size. RemoteViews sends each
+ * distinct Bitmap object once, so a new bitmap per row per size multiplied the update's size.
+ */
+private val widgetBitmaps = object : LruCache<String, Bitmap>(64) {}
+
 /** The bullet as a bitmap, for widgets: Glance can neither load a bundled font nor clip to a diamond. */
 fun routeSymbolBitmap(context: Context, route: String, sizePx: Int): Bitmap {
+	val px = RouteSymbolGeometry.widgetBitmapPx(sizePx)
+	val key = RouteSymbolGeometry.bitmapKey(route, px)
+	widgetBitmaps.get(key)?.let { return it }
+	return drawRouteSymbol(context, route, px).also { widgetBitmaps.put(key, it) }
+}
+
+private fun drawRouteSymbol(context: Context, route: String, sizePx: Int): Bitmap {
 	val symbol = routeSymbolFor(route)
 	val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
 	val canvas = Canvas(bitmap)

@@ -66,6 +66,9 @@ import nyc.juliet.subwaysfornerds.R
 import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.WidgetDisplay
 import nyc.juliet.subwaysfornerds.ui.components.regionalInk
+import nyc.juliet.subwaysfornerds.ui.components.routeInk
+import nyc.juliet.subwaysfornerds.ui.components.routeColor
+import nyc.juliet.subwaysfornerds.ui.components.RouteSymbolGeometry
 import nyc.juliet.subwaysfornerds.ui.components.routeSymbolBitmap
 import nyc.juliet.subwaysfornerds.ui.components.routeSymbolFor
 import nyc.juliet.subwaysfornerds.ui.theme.AppPalette
@@ -412,17 +415,21 @@ private fun ColumnScope.RideBody(snapshot: WidgetSnapshot, colors: WidgetColors,
 @Composable
 private fun Bullet(route: String, diameter: androidx.compose.ui.unit.Dp, named: Boolean = true) {
 	val regional = Display.regionalRoute(route)
-	if (regional != null) {
+	val symbol = routeSymbolFor(route)
+	if (regional != null || !RouteSymbolGeometry.fitsInSymbol(symbol)) {
+		// PATH and light rail names, and route names too long for a circle, in a badge that fits the name.
+		val fill = regional?.let { Color(0xFF000000 or it.colors.first()) } ?: routeColor(route)
+		val ink = if (regional != null) regionalInk(route) else routeInk(route)
 		Box(
-			GlanceModifier.height(diameter).background(ColorProvider(Color(0xFF000000 or regional.colors.first()))).cornerRadius(diameter * 0.3f).padding(horizontal = 4.dp),
+			GlanceModifier.height(diameter).background(ColorProvider(fill)).cornerRadius(diameter * 0.3f).padding(horizontal = 4.dp),
 			contentAlignment = Alignment.Center,
 		) {
-			Text(regional.label, style = TextStyle(color = ColorProvider(regionalInk(route)), fontSize = (diameter.value * 0.5f).sp, fontWeight = FontWeight.Bold), maxLines = 1)
+			Text(regional?.label ?: symbol.label, style = TextStyle(color = ColorProvider(ink), fontSize = (diameter.value * 0.5f).sp, fontWeight = FontWeight.Bold), maxLines = 1)
 		}
 	} else {
 		// Drawn as a bitmap so the widget matches the MTA route symbols: Helvetica-style letters and express diamonds.
 		val context = LocalContext.current
 		val px = (diameter.value * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
-		Image(ImageProvider(routeSymbolBitmap(context, route, px)), contentDescription = if (named) routeSymbolFor(route).accessibilityName else null, modifier = GlanceModifier.size(diameter))
+		Image(ImageProvider(routeSymbolBitmap(context, route, px)), contentDescription = if (named) symbol.accessibilityName else null, modifier = GlanceModifier.size(diameter))
 	}
 }

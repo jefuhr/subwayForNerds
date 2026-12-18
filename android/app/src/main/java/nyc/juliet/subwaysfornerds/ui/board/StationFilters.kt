@@ -80,6 +80,7 @@ fun StationFilterRow(
 							// includes the padding, so it does not cut off a diamond's points.
 							.then(if (selectedRoutes.isEmpty() || on) Modifier else Modifier.alpha(0.4f))
 							.then(if (on) Modifier.border(SELECTION_RING.dp, palette.accent, CircleShape) else Modifier)
+							.testTag("${tagPrefix}routeFilterRing_$route")
 							.padding(padding),
 						contentAlignment = Alignment.Center,
 					) {

@@ -62,6 +62,9 @@ object RouteSymbolGeometry {
 		return listOf(width / 2 to -dy, width + dx to height / 2, width / 2 to height + dy, -dx to height / 2)
 	}
 
+	/** Up to three letters fit a circle or diamond ("SIR"); longer names are drawn as a measured badge. */
+	fun fitsInSymbol(symbol: RouteSymbol): Boolean = symbol.label.length <= 3
+
 	fun widgetBitmapPx(px: Int): Int = px.coerceIn(1, maxWidgetBitmapPx)
 
 	/** Widget bitmaps depend only on the line and the size: colors and letters are the same in every theme. */

@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -100,22 +101,15 @@ fun routeBulletSide(small: Boolean): Dp = with(LocalDensity.current) { (if (smal
 @Composable
 fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = false, named: Boolean = true) {
 	val regional = Display.regionalRoute(route)
+	val symbol = routeSymbolFor(route)
 	if (regional != null) {
 		val colors = regional.colors.map { Color(0xFF000000 or it) }
 		val fill = if (colors.size == 2) Brush.linearGradient(0f to colors[0], 0.5f to colors[0], 0.5f to colors[1], 1f to colors[1]) else Brush.linearGradient(listOf(colors[0], colors[0]))
-		Text(
-			regional.label,
-			style = (if (small) TextRoles.caption2 else TextRoles.caption).copy(fontWeight = FontWeight.Black),
-			color = regionalInk(route),
-			textAlign = TextAlign.Center,
-			modifier = modifier
-				.clip(RoundedCornerShape(7.dp))
-				.background(fill)
-				.padding(horizontal = 8.dp, vertical = if (small) 5.dp else 8.dp)
-				.clearAndSetSemantics { if (named) contentDescription = regional.name },
-		)
+		RouteBadge(regional.label, fill, regionalInk(route), if (named) regional.name else null, modifier, small)
+	} else if (!RouteSymbolGeometry.fitsInSymbol(symbol)) {
+		// An unknown route with a long name, such as a new NJ Transit line: a badge that fits its name.
+		RouteBadge(symbol.label, SolidColor(routeColor(route)), routeInk(route), if (named) symbol.accessibilityName else null, modifier, small)
 	} else {
-		val symbol = routeSymbolFor(route)
 		val side = routeBulletSide(small)
 		// The letter is sized from the drawn side, so it cannot outgrow the frame at large font sizes.
 		val label = with(LocalDensity.current) { RouteSymbolGeometry.labelSize(symbol, side.value).dp.toSp() }
@@ -137,6 +131,22 @@ fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = f
 			)
 		}
 	}
+}
+
+/** A name badge measured to its text, for PATH, light rail and route names too long for a circle. */
+@Composable
+private fun RouteBadge(label: String, fill: Brush, ink: Color, name: String?, modifier: Modifier, small: Boolean) {
+	Text(
+		label,
+		style = (if (small) TextRoles.caption2 else TextRoles.caption).copy(fontWeight = FontWeight.Black),
+		color = ink,
+		textAlign = TextAlign.Center,
+		modifier = modifier
+			.clip(RoundedCornerShape(7.dp))
+			.background(fill)
+			.padding(horizontal = 8.dp, vertical = if (small) 5.dp else 8.dp)
+			.clearAndSetSemantics { if (name != null) contentDescription = name },
+	)
 }
 
 /** Wraps bullets onto further lines instead of truncating them. */

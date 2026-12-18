@@ -19,7 +19,7 @@ final class RouteBulletUITests: XCTestCase {
 	/// staying narrow while the letter grows past it.
 	func testBulletGrowsWithItsLetterAtTheLargestTextSize() {
 		let app = launch(contentSize: largest)
-		for name in ["Line 4", "Line Q"] {
+		for name in ["Line 4", "Line 6"] {
 			let frame = departureBullet(name, in: app).frame
 			XCTAssertEqual(frame.width, frame.height, accuracy: 1, "\(name) stays round: \(frame)")
 			XCTAssertGreaterThan(frame.height, 2 * side, "\(name) grows with its letter: \(frame)")
@@ -33,7 +33,7 @@ final class RouteBulletUITests: XCTestCase {
 		for (size, contentSize) in [("default", nil), ("ax5", largest)] as [(String, String?)] {
 			let app = launch(contentSize: contentSize)
 			app.buttons["toggleFavorite"].tap()
-			selectStation("path-hob", query: "Hoboken", in: app)
+			selectStation("path-hob", query: "Hoboken PATH", in: app)
 			app.buttons["toggleFavorite"].tap()
 			tab("Settings", in: app).tap()
 			let lines = app.buttons["lineVisibilitySettings"]
@@ -114,13 +114,13 @@ final class RouteBulletUITests: XCTestCase {
 				app.navigationBars.buttons.firstMatch.tap()
 				tab("Board", in: app).tap()
 				let filter = app.buttons["routeFilter_6X"]
-				scrollTo(filter, in: app, towardTop: true)
+				revealFilter(filter, in: app)
 				filter.tap()
 				screenshot("\(size)-\(appearance)-board-6X", app: app)
 				let bullet = departureBullet("Line 6 express", in: app)
 				if !bullet.isHittable { scrollTo(bullet, in: app) }
 				screenshot("\(size)-\(appearance)-board-6X-departure", app: app)
-				scrollTo(filter, in: app, towardTop: true)
+				revealFilter(filter, in: app)
 				filter.tap()
 			}
 			if contentSize == nil {
@@ -161,11 +161,32 @@ final class RouteBulletUITests: XCTestCase {
 		app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'departure_'"))
 	}
 
-	/// The bullet inside a departure row, scrolled on screen.
+	/// The bullet inside a departure row, scrolled vertically on screen. Its size is measured, so it
+	/// need not be hittable: a wide row at the largest text size can push it past the left edge.
 	private func departureBullet(_ name: String, in app: XCUIApplication) -> XCUIElement {
 		let bullet = departures(in: app).staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
-		scrollTo(bullet, in: app)
+		for _ in 0..<12 {
+			let y = bullet.exists ? bullet.frame.midY : .infinity
+			if (120...720).contains(y) { break }
+			if y < 120 { app.swipeDown() } else { app.swipeUp() }
+		}
+		XCTAssertTrue(bullet.waitForExistence(timeout: 10), "\(name) is on screen")
 		return bullet
+	}
+
+	/// Scrolls the board to its top, then drags the horizontal line filter strip until the filter shows.
+	private func revealFilter(_ filter: XCUIElement, in app: XCUIApplication) {
+		let all = app.buttons["allLines"]
+		for _ in 0..<8 where !(all.exists && all.isHittable) { app.swipeDown() }
+		XCTAssertTrue(all.waitForExistence(timeout: 10))
+		let y = all.frame.midY, window = app.windows.firstMatch, width = window.frame.width
+		for _ in 0..<12 where !(filter.isHittable && filter.frame.maxX <= width - 16) {
+			// Short drags toward the filter, so the strip cannot overshoot it.
+			let left = filter.isHittable || filter.frame.midX > width / 2
+			let start = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: width * (left ? 0.85 : 0.6), dy: y))
+			start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: left ? -50 : 50, dy: 0)))
+		}
+		XCTAssertTrue(filter.isHittable, "The 6X filter is on screen")
 	}
 
 	/// Identifier and label of every switch with the prefix, scrolling through the list.

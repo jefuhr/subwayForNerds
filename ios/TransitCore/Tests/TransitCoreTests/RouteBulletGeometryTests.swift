@@ -34,6 +34,22 @@ struct RouteBulletGeometryTests {
 		}
 	}
 
+	/// The selection ring leaves the same gap around a diamond's points as around a circle.
+	@Test func selectionRingClearsTheDrawnShape() {
+		let ring = 2.0
+		for side in sides {
+			for route in ["6", "6X", "7X", "FX", "Q"] {
+				let symbol = Display.routeSymbol(route)!
+				let padding = RouteBulletGeometry.selectionPadding(symbol, side: side, ring: ring)
+				let innerRadius = side / 2 + padding - ring
+				let drawnRadius = RouteBulletGeometry.drawnSide(symbol, side: side) / 2
+				#expect(innerRadius - drawnRadius >= 1 - 1e-9, "\(route) at \(side)")
+			}
+			// Circles keep the padding they had before express diamonds.
+			#expect(RouteBulletGeometry.selectionPadding(Display.routeSymbol("6")!, side: 25, ring: ring) == 3)
+		}
+	}
+
 	#if canImport(CoreText)
 	/// The rendered Helvetica Bold glyphs stay inside the circle or diamond at every size.
 	@Test func helveticaBoldLabelsStayInsideTheirShape() throws {

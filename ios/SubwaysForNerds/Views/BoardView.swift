@@ -307,6 +307,8 @@ struct BoardFilterControls: View {
 	let clearRoutes: () -> Void
 	/// Prefixes accessibility identifiers so transfer controls stay distinct from the board's.
 	var identifierPrefix = ""
+	/// The small route bullet's side at the current text size, so the selection ring clears it.
+	@ScaledMetric(relativeTo: .caption) private var bulletSide = RouteBulletGeometry.smallSide
 	var body: some View {
 		HStack(spacing: 0) {
 			directionFilters
@@ -355,7 +357,7 @@ struct BoardFilterControls: View {
 					let on = selectedRoutes.contains(route)
 					Button { toggleRoute(route) } label: {
 						RouteBullet(route: route, small: true)
-							.padding(3)
+							.padding(RouteBulletGeometry.selectionPadding(Display.routeSymbol(route), side: bulletSide, ring: 2))
 							.overlay { Capsule().strokeBorder(app.theme.accent, lineWidth: 2).opacity(on ? 1 : 0) }
 							.opacity(selectedRoutes.isEmpty || on ? 1 : 0.4)
 							.frame(minWidth: 44, minHeight: 44)

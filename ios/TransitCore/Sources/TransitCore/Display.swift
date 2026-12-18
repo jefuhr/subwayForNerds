@@ -36,6 +36,11 @@ public enum RouteBulletGeometry {
 	public static func drawnSide(_ symbol: RouteSymbol, side: Double) -> Double {
 		symbol.express ? side * (1 + 2 * diamondOverhang) : side
 	}
+	/// Padding between the bullet's frame and a selection ring of the given stroke width
+	/// that leaves a 1 pt gap around the drawn circle or the diamond's points.
+	public static func selectionPadding(_ symbol: RouteSymbol?, side: Double, ring: Double) -> Double {
+		(symbol.map { drawnSide($0, side: side) - side } ?? 0) / 2 + ring + 1
+	}
 }
 
 public struct RegionalRoute: Sendable, Equatable {

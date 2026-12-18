@@ -247,6 +247,14 @@ mockedTest('line filter buttons are named the way their bullets are', async ({ p
   for (const name of ['Line 6 to ', 'Line 6 express to ', 'Line 7 express to ', 'Line F express to ', 'Line S to ', 'Line SIR to ']) {
     expect(rowNames.filter(row => row.startsWith(name)), name).toHaveLength(1);
   }
+  // The service view names each service region and heading by the same line name, not its feed code.
+  await page.getByRole('button', { name: /^View:/ }).click();
+  await page.getByRole('menuitemradio', { name: 'By service', exact: true }).click();
+  const services = page.locator('.service-section');
+  await expect(services).toHaveCount(routes.length);
+  const regions = await services.evaluateAll(els => els.map(el => el.getAttribute('aria-label') ?? ''));
+  expect(regions.sort()).toEqual(['Line 6 express service', 'Line 6 service', 'Line 7 express service', 'Line F express service', 'Line S service', 'Line SIR service']);
+  for (const heading of await page.locator('.service-heading').allInnerTexts()) expect(heading).not.toMatch(/\b(6X|7X|FX|GS|SI)\b/);
 });
 test('all themes and station context render without overflow', async ({ page }) => {
   await page.goto('./?station=602');

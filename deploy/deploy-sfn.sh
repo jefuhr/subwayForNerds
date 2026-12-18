@@ -109,7 +109,45 @@ elif ! compgen -G "$REPO/test/*.test.ts" >/dev/null; then
   say "no test/*.test.ts yet — skipping tests"
 else
   say "running tests"
-  ( cd "$REPO" && npm test 2>&1 | tail -12 ) || die "tests failed — not deploying"
+  (
+    TEST_LOG=$(mktemp "${TMPDIR:-/tmp}/sfn-tests.XXXXXX") || exit 1
+    trap 'rm -f -- "$TEST_LOG"' EXIT
+    cd "$REPO" || exit 1
+    if npm test >"$TEST_LOG" 2>&1; then
+      tail -12 "$TEST_LOG"
+    else
+      # Only report failed TAP results and their error headlines. Test output,
+      # assertion payloads and stack traces can contain private data.
+      awk '
+        /^[ ]*(not )?ok [0-9]+ - / {
+          match($0, /^ */)
+          failed = ($0 ~ /^ *not ok /)
+          field_indent = RLENGTH + 2
+          multiline = 0
+          if (failed) print "TAP | " $0
+          next
+        }
+        /^ *\.\.\.$/ { failed = multiline = 0 }
+        failed && /[^ ]/ {
+          match($0, /^ */)
+          if (multiline && RLENGTH == field_indent + 2) {
+            print "TAP | " $0
+            multiline = 0
+          } else if (RLENGTH <= field_indent) {
+            multiline = 0
+            if (RLENGTH == field_indent && $0 ~ /^ *error: /) {
+              print "TAP | " $0
+              multiline = ($0 ~ /: [|>][-+]?$/)
+            }
+          }
+        }
+        /^(1\.\.[0-9]+|# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [0-9.]+)$/ {
+          print "TAP | " $0
+        }
+      ' "$TEST_LOG"
+      exit 1
+    fi
+  ) || die "tests failed — not deploying"
 fi
 
 # --- build --------------------------------------------------------------------

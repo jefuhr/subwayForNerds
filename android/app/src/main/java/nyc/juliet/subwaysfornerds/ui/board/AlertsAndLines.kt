@@ -120,8 +120,9 @@ fun LinesScreen(model: AppModel, exit: ScreenExit, close: () -> Unit) {
 							verticalAlignment = Alignment.CenterVertically,
 							horizontalArrangement = Arrangement.spacedBy(10.dp),
 						) {
-							RouteBullet(route, small = true)
-							Text(Display.regionalRoute(route)?.name ?: "Line $route", style = TextRoles.subheadline, modifier = Modifier.weight(1f))
+							// The visible name is the switch's name; the bullet would only repeat it.
+							RouteBullet(route, small = true, named = false)
+							Text(Display.routeAccessibilityName(route), style = TextRoles.subheadline, modifier = Modifier.weight(1f))
 							Switch(checked = enabled, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.selection, checkedThumbColor = androidx.compose.ui.graphics.Color.White))
 						}
 					}

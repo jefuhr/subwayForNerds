@@ -9,12 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -85,9 +86,19 @@ fun routeColor(route: String): Color = when (route) {
 fun routeInk(route: String): Color = if (Display.routeSymbol(route)?.darkInk == true) Color.Black else Color.White
 fun regionalInk(route: String): Color = if (route.startsWith("PATH-") && route != "PATH-NWK-WTC") Color.Black else Color.White
 
-/** A subway bullet, or a PATH/light rail name badge. Text scales with the rider's font size. */
+/**
+ * A bullet's side at the rider's font size. The side follows the font scale like text does, so the
+ * letter, sized from the side, grows with it and the circle or diamond keeps its proportions.
+ */
 @Composable
-fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = false) {
+fun routeBulletSide(small: Boolean): Dp = with(LocalDensity.current) { (if (small) RouteSymbolGeometry.smallSide else RouteSymbolGeometry.regularSide).sp.toDp() }
+
+/**
+ * A subway bullet, or a PATH/light rail name badge. Text scales with the rider's font size.
+ * `named = false` hides it from accessibility where the control around it already says the line's name.
+ */
+@Composable
+fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = false, named: Boolean = true) {
 	val regional = Display.regionalRoute(route)
 	if (regional != null) {
 		val colors = regional.colors.map { Color(0xFF000000 or it) }
@@ -101,24 +112,28 @@ fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = f
 				.clip(RoundedCornerShape(7.dp))
 				.background(fill)
 				.padding(horizontal = 8.dp, vertical = if (small) 5.dp else 8.dp)
-				.clearAndSetSemantics { contentDescription = regional.name },
+				.clearAndSetSemantics { if (named) contentDescription = regional.name },
 		)
 	} else {
 		val symbol = routeSymbolFor(route)
-		val size = if (small) 26.dp else 34.dp
+		val side = routeBulletSide(small)
+		// The letter is sized from the drawn side, so it cannot outgrow the frame at large font sizes.
+		val label = with(LocalDensity.current) { RouteSymbolGeometry.labelSize(symbol, side.value).dp.toSp() }
 		Box(
 			modifier
-				.defaultMinSize(minWidth = size, minHeight = size)
+				.size(side)
 				.background(routeColor(route), if (symbol.express) RouteDiamondShape else CircleShape)
-				.clearAndSetSemantics { contentDescription = symbol.accessibilityName },
+				.testTag("routeBullet_$route")
+				.clearAndSetSemantics { if (named) contentDescription = symbol.accessibilityName },
 			contentAlignment = Alignment.Center,
 		) {
 			Text(
 				symbol.label,
 				color = routeInk(route),
-				style = (if (small) TextRoles.caption else TextRoles.subheadline).copy(fontFamily = RouteFont, fontWeight = FontWeight.Bold, fontSize = RouteSymbolGeometry.labelSize(symbol, size.value).sp),
+				style = (if (small) TextRoles.caption else TextRoles.subheadline).copy(fontFamily = RouteFont, fontWeight = FontWeight.Bold, fontSize = label),
 				maxLines = 1,
-				modifier = Modifier.padding(horizontal = 3.dp),
+				softWrap = false,
+				modifier = Modifier.wrapContentSize(unbounded = true),
 			)
 		}
 	}

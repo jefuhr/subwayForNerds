@@ -334,7 +334,7 @@ private fun TrainRow(row: WidgetDeparture, colors: WidgetColors, metrics: Metric
 	val description = WidgetLayout.rowDescription(row, now, format, detail)
 	Column(GlanceModifier.fillMaxWidth().padding(bottom = if (metrics.compact) 3.dp else 5.dp).semantics { contentDescription = description }) {
 		Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-			if (showBullet) { Bullet(row.route, metrics.bullet); Spacer(GlanceModifier.width(4.dp)) }
+			if (showBullet) { Bullet(row.route, metrics.bullet, named = false); Spacer(GlanceModifier.width(4.dp)) }
 			if (!small && WidgetLayout.shows(display, "destination")) {
 				Text(row.destination, style = TextStyle(color = colors.ink, fontSize = metrics.destination, fontWeight = FontWeight.Medium), maxLines = 1, modifier = GlanceModifier.defaultWeight())
 			} else Spacer(GlanceModifier.defaultWeight())
@@ -361,7 +361,7 @@ private fun ColumnScope.MixedBody(snapshot: WidgetSnapshot, colors: WidgetColors
 			val detail = listOfNotNull(WidgetLayout.shortDirection(row.departure.direction), row.originLabel).joinToString(" · ")
 			Column(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp).semantics { contentDescription = WidgetLayout.rowDescription(row, now, snapshot.timeFormat, detail) }) {
 				Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-					Bullet(row.route, metrics.bullet)
+					Bullet(row.route, metrics.bullet, named = false)
 					Spacer(GlanceModifier.width(4.dp))
 					Text(if (WidgetLayout.shows(display, "destination")) row.destination else Display.routeLabel(row.route), style = TextStyle(color = colors.ink, fontSize = metrics.destination), maxLines = 1, modifier = GlanceModifier.defaultWeight())
 					Text(WidgetLayout.arrival(row, now, snapshot.timeFormat), style = TextStyle(color = if (row.cached) colors.muted else colors.ink, fontSize = metrics.time, fontWeight = FontWeight.Bold))
@@ -405,9 +405,12 @@ private fun ColumnScope.RideBody(snapshot: WidgetSnapshot, colors: WidgetColors,
 	if (!lockScreen) WidgetLayout.reportLabel(snapshot, now)?.let { Text(it, style = TextStyle(color = colors.muted, fontSize = metrics.footer), maxLines = 2) }
 }
 
-/** A line bullet: subway letters in their color, PATH and light rail names in a rounded badge. */
+/**
+ * A line bullet: subway letters in their color, PATH and light rail names in a rounded badge.
+ * Rows already start their description with the line's name, so their bullets pass `named = false`.
+ */
 @Composable
-private fun Bullet(route: String, diameter: androidx.compose.ui.unit.Dp) {
+private fun Bullet(route: String, diameter: androidx.compose.ui.unit.Dp, named: Boolean = true) {
 	val regional = Display.regionalRoute(route)
 	if (regional != null) {
 		Box(
@@ -420,6 +423,6 @@ private fun Bullet(route: String, diameter: androidx.compose.ui.unit.Dp) {
 		// Drawn as a bitmap so the widget matches the MTA route symbols: Helvetica-style letters and express diamonds.
 		val context = LocalContext.current
 		val px = (diameter.value * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
-		Image(ImageProvider(routeSymbolBitmap(context, route, px)), contentDescription = routeSymbolFor(route).accessibilityName, modifier = GlanceModifier.size(diameter))
+		Image(ImageProvider(routeSymbolBitmap(context, route, px)), contentDescription = if (named) routeSymbolFor(route).accessibilityName else null, modifier = GlanceModifier.size(diameter))
 	}
 }

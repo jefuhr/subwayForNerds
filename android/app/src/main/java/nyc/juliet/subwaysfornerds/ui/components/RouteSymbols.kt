@@ -29,13 +29,29 @@ val RouteFont = FontFamily(Font(R.font.tex_gyre_heros_bold, FontWeight.Bold))
 fun routeSymbolFor(route: String): RouteSymbol = Display.routeSymbol(route) ?: RouteSymbol(Display.displayRoute(route), express = false, darkInk = false)
 
 object RouteSymbolGeometry {
+	/** Sides at the default text size, in dp; the app scales them with the rider's font size. */
+	const val smallSide = 26f
+	const val regularSide = 34f
+	/** The diamond is drawn this far past each edge of its frame so it reads at the same weight as the round bullets. */
+	const val diamondOverhang = 0.09f
 	/** Letters fill about half the circle, like the MTA's; diamonds and three-letter names use less. */
 	fun labelSize(symbol: RouteSymbol, side: Float): Float =
 		side * 0.62f * (if (symbol.express) 0.78f else 1f) * (if (symbol.label.length > 1) 0.56f else 1f)
 
+	/** Width and height of the drawn shape, point to point for a diamond. */
+	fun drawnSide(symbol: RouteSymbol, side: Float): Float = if (symbol.express) side * (1 + 2 * diamondOverhang) else side
+
+	/**
+	 * Padding between the bullet's frame and a selection ring of the given stroke width that leaves a
+	 * 1 dp gap around the drawn circle or the diamond's points. It also holds the points inside a faded
+	 * bullet's layer. Circles keep the 3 dp they had before express diamonds.
+	 */
+	fun selectionPadding(symbol: RouteSymbol?, side: Float, ring: Float): Float =
+		(symbol?.let { drawnSide(it, side) - side } ?: 0f) / 2 + ring + 1
+
 	/** A square standing on its corner, drawn slightly outside its frame so it reads at the same weight as the round bullets. */
 	fun diamond(width: Float, height: Float = width): List<Pair<Float, Float>> {
-		val dx = width * 0.09f; val dy = height * 0.09f
+		val dx = width * diamondOverhang; val dy = height * diamondOverhang
 		return listOf(width / 2 to -dy, width + dx to height / 2, width / 2 to height + dy, -dx to height / 2)
 	}
 }
@@ -57,8 +73,8 @@ fun routeSymbolBitmap(context: Context, route: String, sizePx: Int): Bitmap {
 	val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
 	val canvas = Canvas(bitmap)
 	val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = routeColor(route).toArgb() }
-	// The diamond reaches 9% past its frame, so shrink the frame until it fits the bitmap.
-	val frame = if (symbol.express) sizePx / 1.18f else sizePx.toFloat()
+	// The diamond reaches past its frame, so shrink the frame until it fits the bitmap.
+	val frame = if (symbol.express) sizePx / (1 + 2 * RouteSymbolGeometry.diamondOverhang) else sizePx.toFloat()
 	val offset = (sizePx - frame) / 2
 	if (symbol.express) {
 		val points = RouteSymbolGeometry.diamond(frame)

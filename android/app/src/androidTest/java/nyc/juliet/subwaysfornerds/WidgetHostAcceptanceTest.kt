@@ -31,6 +31,7 @@ import androidx.test.runner.lifecycle.Stage
 import androidx.work.WorkInfo
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.Departure
+import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.OfflineSettings
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.SourceState
@@ -142,7 +143,7 @@ class WidgetHostAcceptanceTest {
 		val widget = bindWidget()
 		settleRefreshWork()
 		network.io { WidgetRuntime.boardSaved(context, fixture.unionBoard) }
-		awaitWidget(widget, "the live board") { it.showsUnionRows(fixture, cached = false) && it.descriptions.any { row -> row.startsWith("Q to ") } }
+		awaitWidget(widget, "the live board") { it.showsUnionRows(fixture, cached = false) && it.descriptions.any { row -> row.startsWith("Line Q to ") } }
 		assertColor(widget, "subway")
 		widget.save("01-before-theme-filter")
 
@@ -153,7 +154,7 @@ class WidgetHostAcceptanceTest {
 			AppWidgetHooks(context).settingsChanged()
 		}
 		val filtered = awaitWidget(widget, "the hello-kitty theme and the L-only filter") { rendered ->
-			rendered.rows().isNotEmpty() && rendered.rows().none { it.startsWith("Q to ") } && rendered.showsUnionRows(fixture, cached = false, routes = setOf("L")) && widget.background() matches "hello-kitty"
+			rendered.rows().isNotEmpty() && rendered.rows().none { it.startsWith("Line Q to ") } && rendered.showsUnionRows(fixture, cached = false, routes = setOf("L")) && widget.background() matches "hello-kitty"
 		}
 		assertTrue("Filtered widget keeps both directions: $filtered", filtered.rows().any { ", Northbound, " in it } && filtered.rows().any { ", Southbound, " in it })
 		widget.save("02-theme-filter")
@@ -327,7 +328,7 @@ class WidgetHostAcceptanceTest {
 		val label = if (cached) ", offline estimate" else ", estimated arrival"
 		return expected.all { row ->
 			val direction = if (row.direction == "NORTH") "Northbound" else "Southbound"
-			rows().any { it.startsWith("${row.route} to ${row.destination}, $direction, arriving ${fixture.clock(row.time!!, false)}$label") }
+			rows().any { it.startsWith("${Display.routeAccessibilityName(row.route)} to ${row.destination}, $direction, arriving ${fixture.clock(row.time!!, false)}$label") }
 		} && expected.all { has(fixture.clock(it.time!!, false)) }
 	}
 

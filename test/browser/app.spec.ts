@@ -217,6 +217,27 @@ mockedTest('subway bullets match the MTA route symbols', async ({ page }, testIn
   expect(await page.evaluate(() => document.fonts.check('700 16px "TeX Gyre Heros"'))).toBe(true);
   await page.locator('.platform-groups').screenshot({ path: `artifacts/browser/route-bullets-${testInfo.project.name}.png` });
 });
+mockedTest('line filter buttons are named the way their bullets are', async ({ page }) => {
+  // A filter button and the bullet it holds must give screen readers the same line name.
+  const routes = ['6', '6X', '7X', 'FX', 'GS', 'SI'];
+  await page.route('**/api/v1/stations/602/board', async route => {
+    const response = await route.fetch(), board = await response.json();
+    const seed = board.departures[0];
+    board.departures = routes.map((line, i) => ({ ...seed, key: `NORTH-${line}`, direction: 'NORTH', route: line, time: 1788656500 + i * 60 }));
+    await route.fulfill({ response, json: board });
+  });
+  await page.goto('./?station=602');
+  const lines = page.getByRole('group', { name: 'Line filters' });
+  for (const name of ['Line 6', 'Line 6 express', 'Line 7 express', 'Line F express', 'Line S', 'Line SIR']) {
+    const button = lines.getByRole('button', { name, exact: true });
+    await expect(button, name).toHaveCount(1);
+    await expect(button.locator('.route-bullet'), name).toHaveAttribute('aria-label', name);
+  }
+  const named = await lines.locator('button:has(.route-bullet)').evaluateAll(buttons => buttons.map(button => [button.getAttribute('aria-label'), button.querySelector('.route-bullet')?.getAttribute('aria-label') ?? button.querySelector('.route-bullet')?.getAttribute('title')]));
+  for (const [button, bullet] of named) expect(button).toBe(bullet);
+  await lines.getByRole('button', { name: 'Line 6 express', exact: true }).click();
+  await expect(lines.getByRole('button', { name: 'Line 6 express', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
 test('all themes and station context render without overflow', async ({ page }) => {
   await page.goto('./?station=602');
   await expect(page.locator('.train-row').first()).toBeVisible();

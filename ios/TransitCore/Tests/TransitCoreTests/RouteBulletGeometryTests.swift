@@ -50,6 +50,19 @@ struct RouteBulletGeometryTests {
 		}
 	}
 
+	/// A departure row has room for the diamond's points at the default size. As the side
+	/// grows, the extra room keeps the points that same distance inside the row.
+	@Test func expressPointsGetRoomBeyondTheDefaultSize() {
+		let express = Display.routeSymbol("7X")!, local = Display.routeSymbol("7")!
+		#expect(RouteBulletGeometry.extraPointRoom(express, side: 25) == 0)
+		#expect(RouteBulletGeometry.extraPointRoom(local, side: 90) == 0)
+		#expect(RouteBulletGeometry.extraPointRoom(nil, side: 90) == 0)
+		for side in sides {
+			let overhang = (RouteBulletGeometry.drawnSide(express, side: side) - side) / 2
+			#expect(abs(overhang - RouteBulletGeometry.extraPointRoom(express, side: side) - 25 * RouteBulletGeometry.diamondOverhang) < 1e-9, "at \(side)")
+		}
+	}
+
 	#if canImport(CoreText)
 	/// The rendered Helvetica Bold glyphs stay inside the circle or diamond at every size.
 	@Test func helveticaBoldLabelsStayInsideTheirShape() throws {

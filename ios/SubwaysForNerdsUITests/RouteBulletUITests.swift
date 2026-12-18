@@ -86,6 +86,9 @@ final class RouteBulletUITests: XCTestCase {
 		let large = departureBullet("Line 6 express", in: app).frame
 		XCTAssertEqual(large.width, large.height, accuracy: 1, "The diamond keeps its proportions: \(large)")
 		XCTAssertGreaterThan(large.height, 2 * side * 1.18, "The diamond grows with its number: \(large)")
+		// The drawn points stay inside their departure row, which clips at its edges.
+		let row = departures(in: app).matching(NSPredicate(format: "label BEGINSWITH 'Line 6 express'")).firstMatch.frame
+		XCTAssertGreaterThanOrEqual(large.minY, row.minY, "The top point stays inside the row: \(large) in \(row)")
 		screenshot("ax5-6X-departure", app: app)
 	}
 

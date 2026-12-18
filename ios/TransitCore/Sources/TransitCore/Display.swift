@@ -36,6 +36,13 @@ public enum RouteBulletGeometry {
 	public static func drawnSide(_ symbol: RouteSymbol, side: Double) -> Double {
 		symbol.express ? side * (1 + 2 * diamondOverhang) : side
 	}
+	/// Room a small bullet needs above and below beyond what a row gives it at the default
+	/// size: a diamond's points reach further past its frame as the side grows. Zero at the
+	/// default size and for circles, so default layouts are unchanged.
+	public static func extraPointRoom(_ symbol: RouteSymbol?, side: Double) -> Double {
+		guard let symbol, symbol.express else { return 0 }
+		return max(0, side - smallSide) * diamondOverhang
+	}
 	/// Padding between the bullet's frame and a selection ring of the given stroke width
 	/// that leaves a 1 pt gap around the drawn circle or the diamond's points.
 	public static func selectionPadding(_ symbol: RouteSymbol?, side: Double, ring: Double) -> Double {

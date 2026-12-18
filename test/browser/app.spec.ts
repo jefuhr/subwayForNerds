@@ -237,6 +237,16 @@ mockedTest('line filter buttons are named the way their bullets are', async ({ p
   for (const [button, bullet] of named) expect(button).toBe(bullet);
   await lines.getByRole('button', { name: 'Line 6 express', exact: true }).click();
   await expect(lines.getByRole('button', { name: 'Line 6 express', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  // Departure rows start with the same line name as the filter that selects them.
+  await lines.getByRole('button', { name: 'All lines', exact: true }).click();
+  const rows = page.locator('.train-row');
+  await expect(rows.first()).toBeVisible();
+  if (await page.locator('.more-trains').isVisible()) await page.locator('.more-trains').click();
+  await expect(rows).toHaveCount(routes.length);
+  const rowNames = await rows.evaluateAll(els => els.map(el => el.getAttribute('aria-label') ?? ''));
+  for (const name of ['Line 6 to ', 'Line 6 express to ', 'Line 7 express to ', 'Line F express to ', 'Line S to ', 'Line SIR to ']) {
+    expect(rowNames.filter(row => row.startsWith(name)), name).toHaveLength(1);
+  }
 });
 test('all themes and station context render without overflow', async ({ page }) => {
   await page.goto('./?station=602');

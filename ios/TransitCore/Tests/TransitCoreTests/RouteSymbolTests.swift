@@ -33,3 +33,24 @@ struct RouteSymbolTests {
 		#expect(Display.routeSymbol("NJT-HBLR") == nil)
 	}
 }
+
+/// VoiceOver names a line the same way wherever it appears: on its bullet, in a
+/// departure row and on the board's filter buttons.
+struct RouteAccessibilityNameTests {
+	@Test func namesFollowTheBulletRule() {
+		#expect(Display.routeAccessibilityName("6X") == "Line 6 express")
+		#expect(Display.routeAccessibilityName("6") == "Line 6")
+		#expect(Display.routeAccessibilityName("GS") == "Line S")
+		#expect(Display.routeAccessibilityName("SI") == "Line SIR")
+		#expect(Display.routeAccessibilityName("NJT-HBLR") == "NJ Transit Hudson–Bergen Light Rail")
+		#expect(Display.routeAccessibilityName("PATH-NWK-WTC") == "PATH NWK–WTC")
+	}
+
+	@Test func filterButtonsNameTheLineLikeItsBullet() {
+		#expect(Display.routeFilterAccessibilityName("6X") == "Filter line 6 express")
+		#expect(Display.routeFilterAccessibilityName("7X") == "Filter line 7 express")
+		#expect(Display.routeFilterAccessibilityName("4") == "Filter line 4")
+		#expect(Display.routeFilterAccessibilityName("SI") == "Filter line SIR")
+		#expect(Display.routeFilterAccessibilityName("NJT-HBLR") == "Filter NJ Transit Hudson–Bergen Light Rail")
+	}
+}

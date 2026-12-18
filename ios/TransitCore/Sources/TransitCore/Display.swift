@@ -15,7 +15,8 @@ public struct RouteSymbol: Sendable, Equatable {
 	public let express: Bool
 	public let darkInk: Bool
 	public init(label: String, express: Bool, darkInk: Bool) { self.label = label; self.express = express; self.darkInk = darkInk }
-	public var accessibilityName: String { "Line \(label)\(express ? " express" : "")" }
+	public var accessibilityName: String { "Line \(spokenLabel)" }
+	var spokenLabel: String { "\(label)\(express ? " express" : "")" }
 }
 
 /// Sizes of a drawn route symbol. Every measure is proportional to the bullet's side,
@@ -248,6 +249,23 @@ public enum Display {
 		case "PATH-JSQ-33-HOB": RegionalRoute(label: "JSQ–33 via HOB", name: "PATH JSQ–33 via HOB", colors: [0x4D92FB, 0xFF9900])
 		default: route.hasPrefix("PATH") ? RegionalRoute(label: "PATH", name: "PATH", colors: [0x62666B]) : nil
 		}
+	}
+
+	/// What VoiceOver calls a line everywhere it appears: "Line 6 express", "Line SIR",
+	/// or a regional route's full name, matching its bullet.
+	public static func routeAccessibilityName(_ route: String) -> String {
+		if let regional = regionalRoute(route) { return regional.name }
+		return "Line \(spokenRouteLabel(route))"
+	}
+
+	/// A board filter button's name, using the same rule: "Filter line 6 express".
+	public static func routeFilterAccessibilityName(_ route: String) -> String {
+		if let regional = regionalRoute(route) { return "Filter \(regional.name)" }
+		return "Filter line \(spokenRouteLabel(route))"
+	}
+
+	private static func spokenRouteLabel(_ route: String) -> String {
+		routeSymbol(route)?.spokenLabel ?? displayRoute(route)
 	}
 
 	public static func routeLabel(_ route: String) -> String {

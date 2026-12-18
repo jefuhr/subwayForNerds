@@ -27,17 +27,42 @@ final class RouteBulletUITests: XCTestCase {
 		screenshot("ax5-union-board", app: app)
 	}
 
+	func testLineSettingsReadEachNameOnce() {
+		let app = launch()
+		app.buttons["toggleFavorite"].tap()
+		tab("Settings", in: app).tap()
+		let lines = app.buttons["lineVisibilitySettings"]
+		scrollTo(lines, in: app)
+		lines.tap()
+		XCTAssertTrue(app.buttons["enableAllLines"].waitForExistence(timeout: 5))
+		for (key, name) in [("A", "Line A"), ("Q", "Line Q"), ("S", "Line S"), ("SIR", "Line SIR")] {
+			let control = app.switches["globalLine_" + key]
+			scrollTo(control, in: app)
+			XCTAssertEqual(control.label, name)
+		}
+		app.navigationBars.buttons.firstMatch.tap()
+		let filters = app.buttons["widgetFilters_602"]
+		scrollTo(filters, in: app)
+		filters.tap()
+		let route = app.switches["widgetRoute_4"]
+		XCTAssertTrue(route.waitForExistence(timeout: 5))
+		XCTAssertEqual(route.label, "Line 4")
+	}
+
 	/// Needs the fixture server started with FIXTURE_EXPRESS=1, which relabels two 6 trains at Union Sq.
-	func testExpressDiamondKeepsItsProportions() throws {
+	func testExpressDiamondKeepsItsProportionsAndItsName() throws {
 		try requireExpressFixture()
 		var app = launch()
 		let filter = app.buttons["routeFilter_6X"]
 		XCTAssertTrue(filter.waitForExistence(timeout: 20))
+		XCTAssertEqual(filter.label, "Filter line 6 express")
+		XCTAssertEqual(app.buttons["routeFilter_4"].label, "Filter line 4")
 		filter.tap()
 		XCTAssertTrue(filter.isSelected)
 		let frame = departureBullet("Line 6 express", in: app).frame
 		XCTAssertEqual(frame.width, side * 1.18, accuracy: 0.5)
 		XCTAssertEqual(frame.height, side * 1.18, accuracy: 0.5)
+		XCTAssertTrue(departures(in: app).firstMatch.label.hasPrefix("Line 6 express"))
 		screenshot("default-6X-filter", app: app)
 		app.terminate()
 

@@ -361,7 +361,7 @@ struct BoardFilterControls: View {
 							.frame(minWidth: 44, minHeight: 44)
 							.contentShape(Rectangle())
 					}
-					.buttonStyle(.plain).accessibilityLabel("Filter line \(Display.routeLabel(route))")
+					.buttonStyle(.plain).accessibilityLabel(Display.routeFilterAccessibilityName(route))
 					.accessibilityIdentifier(identifier("routeFilter_\(route)"))
 					.accessibilityAddTraits(on ? .isSelected : [])
 				}

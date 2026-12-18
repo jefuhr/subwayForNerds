@@ -8,6 +8,10 @@ struct RouteBullet: View {
 	var diameter: Double?
 	/// Tinted widgets draw every view in one color, so the label is cut out of its badge instead.
 	var knockout = false
+	/// The bullet's side follows Dynamic Type, and its label is sized from the side, so
+	/// the letter and its circle or diamond grow together instead of separately.
+	@ScaledMetric(relativeTo: .caption) private var smallSide = RouteBulletGeometry.smallSide
+	@ScaledMetric(relativeTo: .body) private var regularSide = RouteBulletGeometry.regularSide
 	private var color: Color { Color(hex: TrackMapRoutes.color(route)) }
 	var body: some View {
 		if let diameter { sized(diameter) }
@@ -22,12 +26,13 @@ struct RouteBullet: View {
 				.accessibilityLabel(regional.name)
 		} else {
 			let symbol = self.symbol
-			let side: Double = small ? 25 : 34
+			let side = small ? smallSide : regularSide
 			Text(symbol.label)
-				.font(.custom(Self.face, size: Self.labelSize(symbol, side: side), relativeTo: small ? .caption : .body))
+				.font(.custom(Self.face, fixedSize: RouteBulletGeometry.labelSize(symbol, side: side)))
 				.foregroundStyle(lineInk)
 				.lineLimit(1)
-				.frame(minWidth: side, minHeight: side)
+				.minimumScaleFactor(0.5)
+				.frame(width: side, height: side)
 				.background(color, in: shape)
 				.accessibilityLabel(symbol.accessibilityName)
 		}
@@ -37,10 +42,6 @@ struct RouteBullet: View {
 	private static let face = "Helvetica-Bold"
 	private var symbol: RouteSymbol { Display.routeSymbol(route) ?? RouteSymbol(label: Display.displayRoute(route), express: false, darkInk: false) }
 	private var shape: AnyShape { symbol.express ? AnyShape(RouteDiamond()) : AnyShape(Circle()) }
-	/// Letters fill about half the circle, like the MTA's; diamonds and three-letter names use less.
-	private static func labelSize(_ symbol: RouteSymbol, side: Double) -> Double {
-		side * 0.62 * (symbol.express ? 0.78 : 1) * (symbol.label.count > 1 ? 0.56 : 1)
-	}
 	private var regionalInk: Color { route.hasPrefix("PATH-") && route != "PATH-NWK-WTC" ? .black : .white }
 	private var lineInk: Color { symbol.darkInk ? .black : .white }
 	@ViewBuilder private func regionalFill(_ regional: RegionalRoute) -> some View {
@@ -64,7 +65,7 @@ struct RouteBullet: View {
 			.accessibilityElement(children: .ignore)
 			.accessibilityLabel(regional.name)
 		} else {
-			cutout(Text(symbol.label).font(.custom(Self.face, fixedSize: Self.labelSize(symbol, side: diameter))).foregroundStyle(lineInk).lineLimit(1).minimumScaleFactor(0.6))
+			cutout(Text(symbol.label).font(.custom(Self.face, fixedSize: RouteBulletGeometry.labelSize(symbol, side: diameter))).foregroundStyle(lineInk).lineLimit(1).minimumScaleFactor(0.6))
 				.frame(width: diameter, height: diameter)
 				.background(knockout ? Color.white : color, in: shape)
 				.compositingGroup()
@@ -80,7 +81,7 @@ struct RouteBullet: View {
 /// larger than its frame so it reads at the same weight as the round bullets.
 struct RouteDiamond: Shape {
 	func path(in rect: CGRect) -> Path {
-		let r = rect.insetBy(dx: -rect.width * 0.09, dy: -rect.height * 0.09)
+		let r = rect.insetBy(dx: -rect.width * RouteBulletGeometry.diamondOverhang, dy: -rect.height * RouteBulletGeometry.diamondOverhang)
 		var path = Path()
 		path.move(to: CGPoint(x: r.midX, y: r.minY))
 		path.addLine(to: CGPoint(x: r.maxX, y: r.midY))

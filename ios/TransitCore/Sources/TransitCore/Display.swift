@@ -18,6 +18,25 @@ public struct RouteSymbol: Sendable, Equatable {
 	public var accessibilityName: String { "Line \(label)\(express ? " express" : "")" }
 }
 
+/// Sizes of a drawn route symbol. Every measure is proportional to the bullet's side,
+/// so the label and its circle or diamond grow together at every Dynamic Type size.
+public enum RouteBulletGeometry {
+	/// Sides at the default text size; the app scales them with the caption and body styles.
+	public static let smallSide = 25.0
+	public static let regularSide = 34.0
+	/// The diamond is drawn this far past each edge of its frame so it reads at the
+	/// same weight as the round bullets.
+	public static let diamondOverhang = 0.09
+	/// Letters fill about half the circle, like the MTA's; diamonds and three-letter names use less.
+	public static func labelSize(_ symbol: RouteSymbol, side: Double) -> Double {
+		side * 0.62 * (symbol.express ? 0.78 : 1) * (symbol.label.count > 1 ? 0.56 : 1)
+	}
+	/// Width and height of the drawn shape, point to point for a diamond.
+	public static func drawnSide(_ symbol: RouteSymbol, side: Double) -> Double {
+		symbol.express ? side * (1 + 2 * diamondOverhang) : side
+	}
+}
+
 public struct RegionalRoute: Sendable, Equatable {
 	public let label: String
 	public let name: String

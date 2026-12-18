@@ -1,0 +1,148 @@
+import XCTest
+
+/// Route bullets keep their MTA shape at every text size, and VoiceOver names each
+/// line once, the same way on its bullet, its departure rows and its filter button.
+@MainActor
+final class RouteBulletUITests: XCTestCase {
+	private let largest = "UICTContentSizeCategoryAccessibilityXXXL"
+	/// The small bullet's side at the default text size; the diamond is drawn 18% wider.
+	private let side = 25.0
+
+	func testBulletKeepsItsDefaultSize() {
+		let app = launch()
+		let frame = departureBullet("Line 4", in: app).frame
+		XCTAssertEqual(frame.width, side, accuracy: 0.5)
+		XCTAssertEqual(frame.height, side, accuracy: 0.5)
+	}
+
+	/// At the largest accessibility size the circle grows with its letter instead of
+	/// staying narrow while the letter grows past it.
+	func testBulletGrowsWithItsLetterAtTheLargestTextSize() {
+		let app = launch(contentSize: largest)
+		for name in ["Line 4", "Line Q"] {
+			let frame = departureBullet(name, in: app).frame
+			XCTAssertEqual(frame.width, frame.height, accuracy: 1, "\(name) stays round: \(frame)")
+			XCTAssertGreaterThan(frame.height, 2 * side, "\(name) grows with its letter: \(frame)")
+		}
+		screenshot("ax5-union-board", app: app)
+	}
+
+	/// Needs the fixture server started with FIXTURE_EXPRESS=1, which relabels two 6 trains at Union Sq.
+	func testExpressDiamondKeepsItsProportions() throws {
+		try requireExpressFixture()
+		var app = launch()
+		let filter = app.buttons["routeFilter_6X"]
+		XCTAssertTrue(filter.waitForExistence(timeout: 20))
+		filter.tap()
+		XCTAssertTrue(filter.isSelected)
+		let frame = departureBullet("Line 6 express", in: app).frame
+		XCTAssertEqual(frame.width, side * 1.18, accuracy: 0.5)
+		XCTAssertEqual(frame.height, side * 1.18, accuracy: 0.5)
+		screenshot("default-6X-filter", app: app)
+		app.terminate()
+
+		app = launch(contentSize: largest)
+		let large = departureBullet("Line 6 express", in: app).frame
+		XCTAssertEqual(large.width, large.height, accuracy: 1, "The diamond keeps its proportions: \(large)")
+		XCTAssertGreaterThan(large.height, 2 * side * 1.18, "The diamond grows with its number: \(large)")
+		screenshot("ax5-6X-departure", app: app)
+	}
+
+	/// Screens for visual review, not assertions: Settings > Lines and a selected express filter
+	/// in a dark and a light theme, and the medium widget preview in Default and Tinted.
+	func testCaptureRouteBulletScreens() throws {
+		try requireExpressFixture()
+		for (size, contentSize) in [("default", nil), ("ax5", largest)] as [(String, String?)] {
+			let app = launch(contentSize: contentSize)
+			for (appearance, theme) in [("dark", "subway"), ("light", "nyc-ferry")] {
+				tab("Settings", in: app).tap()
+				let choice = app.buttons["theme_" + theme]
+				scrollTo(choice, in: app)
+				choice.tap()
+				let lines = app.buttons["lineVisibilitySettings"]
+				scrollTo(lines, in: app)
+				lines.tap()
+				for key in ["J", "N", "S"] {
+					let control = app.switches["globalLine_" + key]
+					scrollTo(control, in: app)
+					screenshot("\(size)-\(appearance)-lines-\(key)", app: app)
+				}
+				app.navigationBars.buttons.firstMatch.tap()
+				tab("Board", in: app).tap()
+				let filter = app.buttons["routeFilter_6X"]
+				scrollTo(filter, in: app, towardTop: true)
+				filter.tap()
+				screenshot("\(size)-\(appearance)-board-6X", app: app)
+				let bullet = departureBullet("Line 6 express", in: app)
+				if !bullet.isHittable { scrollTo(bullet, in: app) }
+				screenshot("\(size)-\(appearance)-board-6X-departure", app: app)
+				scrollTo(filter, in: app, towardTop: true)
+				filter.tap()
+			}
+			if contentSize == nil {
+				tab("Settings", in: app).tap()
+				let previews = app.buttons["widgetPreviews"]
+				scrollTo(previews, in: app)
+				previews.tap()
+				app.buttons["widgetPreviewFamily"].firstMatch.tap()
+				app.buttons["Medium"].firstMatch.tap()
+				screenshot("default-widget-medium-default", app: app)
+				app.switches["widgetPreviewTinted"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+				screenshot("default-widget-medium-tinted", app: app)
+			}
+			app.terminate()
+		}
+	}
+
+	private func requireExpressFixture() throws {
+		guard ProcessInfo.processInfo.environment["SFN_EXPRESS_UI_FIXTURE"] == "1" else { throw XCTSkip("Requires FIXTURE_EXPRESS=1 fixture server") }
+	}
+
+	private func launch(contentSize: String? = nil) -> XCUIApplication {
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchEnvironment["SFN_API_BASE_URL"] = ProcessInfo.processInfo.environment["SFN_WIDGET_QA_API"] ?? "http://127.0.0.1:8092/subwaysForNerds/api/v1/"
+		app.launchEnvironment["SFN_SIMULATE_OUTAGE"] = "0"
+		app.launchEnvironment["SFN_RESET_STATE"] = "1"
+		app.launchEnvironment["SFN_DISABLE_LOCATION"] = "1"
+		app.launchEnvironment["SFN_TEST_NOW"] = String(ISO8601DateFormatter().date(from: "2026-09-06T00:59:40Z")!.timeIntervalSince1970)
+		if let contentSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", contentSize] }
+		app.launch()
+		XCTAssertTrue(app.buttons["selectedStation"].waitForExistence(timeout: 20))
+		XCTAssertTrue(app.buttons["direction_ALL"].waitForExistence(timeout: 20))
+		return app
+	}
+
+	private func departures(in app: XCUIApplication) -> XCUIElementQuery {
+		app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'departure_'"))
+	}
+
+	/// The bullet inside a departure row, scrolled on screen.
+	private func departureBullet(_ name: String, in app: XCUIApplication) -> XCUIElement {
+		let bullet = departures(in: app).staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+		scrollTo(bullet, in: app)
+		return bullet
+	}
+
+	private func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {
+		app.tabBars.buttons[name].exists ? app.tabBars.buttons[name] : app.buttons[name].firstMatch
+	}
+
+	private func scrollTo(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
+		for upward in [towardTop, !towardTop] {
+			for _ in 0..<12 {
+				if element.exists && element.isHittable { return }
+				if upward { app.swipeDown() } else { app.swipeUp() }
+			}
+		}
+		XCTAssertTrue(element.waitForExistence(timeout: 10))
+		XCTAssertTrue(element.isHittable)
+	}
+
+	private func screenshot(_ name: String, app: XCUIApplication) {
+		let attachment = XCTAttachment(screenshot: app.screenshot())
+		attachment.name = name
+		attachment.lifetime = .keepAlways
+		add(attachment)
+	}
+}

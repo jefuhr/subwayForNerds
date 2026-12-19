@@ -25,7 +25,7 @@ export function Bullet({ route, small = false }: { route: string; small?: boolea
     accessibilityName: `Line ${label}`,
   };
   // Drawn to match the MTA route symbols: official color, Helvetica Bold, express diamonds, black letters only on N/Q/R/W.
-  return <span className={`route-bullet subway ${symbol.express ? 'express' : ''} ${symbol.darkInk ? 'dark-ink' : ''} ${symbol.label.length > 1 ? 'long' : ''} ${small ? 'small' : ''}`} style={{ '--route-bg': symbol.color } as React.CSSProperties} title={route} role="img" aria-label={symbol.accessibilityName}><span>{symbol.label}</span></span>;
+  return <span className={`route-bullet subway ${symbol.express ? 'express' : ''} ${symbol.darkInk ? 'dark-ink' : ''} ${symbol.label.length > 1 ? 'long' : ''} ${small ? 'small' : ''}`} style={{ '--route-bg': symbol.color } as React.CSSProperties} data-route={route} title={symbol.accessibilityName} role="img" aria-label={symbol.accessibilityName}><span>{symbol.label}</span></span>;
 }
 export function DirectionFilters({ stationId, direction, setDirection, label = 'Direction filters' }: { stationId: string; direction: string; setDirection: (value: string) => void; label?: string }) {
   return <div className="direction-filters" role="group" aria-label={label}>{(stationId.startsWith('path-') ? [['ALL', 'All directions'], ['TO_NY', 'To New York'], ['TO_NJ', 'To New Jersey']] : [['ALL', 'All directions'], ['NORTH', 'Northbound'], ['SOUTH', 'Southbound']]).map(([id, name]) => <button key={id} aria-label={name} title={name} aria-pressed={direction === id} onClick={() => setDirection(id)}>{id === 'ALL' ? <MoveVertical size={19} /> : (id === 'NORTH' || id === 'TO_NY') ? <ArrowUp size={19} /> : <ArrowDown size={19} />}</button>)}</div>;

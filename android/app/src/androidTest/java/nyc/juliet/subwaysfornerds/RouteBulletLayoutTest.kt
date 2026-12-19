@@ -163,8 +163,14 @@ class RouteBulletLayoutTest {
 		}
 	}
 
-	/** The bullet inside a line filter: the filter's deepest semantics node (the bullet clears its letters'). */
-	private fun innermost(node: SemanticsNode): SemanticsNode = node.children.singleOrNull()?.let { innermost(it) } ?: node
+	/**
+	 * The bullet inside a line filter: the deepest node above the bullet's letter. The unmerged tree still
+	 * lists the letter's text node under the bullet even though the bullet clears its semantics.
+	 */
+	private fun innermost(node: SemanticsNode): SemanticsNode {
+		val child = node.children.singleOrNull() ?: return node
+		return if (SemanticsProperties.Text in child.config) node else innermost(child)
+	}
 
 	@Test fun aNameTooLongForACircleStaysInsideItsBadge() {
 		// Magenta is no route's fill or ink, so overflowing white or black letters both show up against it.

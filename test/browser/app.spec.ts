@@ -201,14 +201,14 @@ mockedTest('subway bullets match the MTA route symbols', async ({ page }, testIn
   await page.evaluate(() => document.fonts.ready);
   const rendered = await bullets.evaluateAll(els => els.map(el => {
     const style = getComputedStyle(el);
-    return { route: el.getAttribute('title') || '', label: el.textContent, name: el.getAttribute('aria-label'), fill: style.backgroundColor, ink: style.color, shape: style.clipPath === 'none' ? 'circle' : 'diamond', font: style.fontFamily, weight: style.fontWeight };
+    return { route: el.getAttribute('data-route') || el.getAttribute('title') || '', title: el.getAttribute('title'), label: el.textContent, name: el.getAttribute('aria-label'), fill: style.backgroundColor, ink: style.color, shape: style.clipPath === 'none' ? 'circle' : 'diamond', font: style.fontFamily, weight: style.fontWeight };
   }));
   const rgb = (hex: string) => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
   const express = new Set(['6X', '7X', 'FX']);
   for (const bullet of rendered) {
     const label = express.has(bullet.route) ? bullet.route[0] : ({ GS: 'S', SI: 'SIR' } as Record<string, string>)[bullet.route] ?? bullet.route;
     expect(bullet, bullet.route).toMatchObject({
-      label, name: `Line ${label}${express.has(bullet.route) ? ' express' : ''}`,
+      label, name: `Line ${label}${express.has(bullet.route) ? ' express' : ''}`, title: `Line ${label}${express.has(bullet.route) ? ' express' : ''}`,
       fill: rgb(routeColor(bullet.route)), ink: /^[NQRW]$/.test(label) ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)',
       shape: express.has(bullet.route) ? 'diamond' : 'circle', weight: '700',
     });
@@ -254,7 +254,19 @@ mockedTest('line filter buttons are named the way their bullets are', async ({ p
   await expect(services).toHaveCount(routes.length);
   const regions = await services.evaluateAll(els => els.map(el => el.getAttribute('aria-label') ?? ''));
   expect(regions.sort()).toEqual(['Line 6 express service', 'Line 6 service', 'Line 7 express service', 'Line F express service', 'Line S service', 'Line SIR service']);
-  for (const heading of await page.locator('.service-heading').allInnerTexts()) expect(heading).not.toMatch(/\b(6X|7X|FX|GS|SI)\b/);
+  const raw = /\b(6X|7X|FX|GS|SI)\b/;
+  for (const heading of await page.locator('.service-heading').allInnerTexts()) expect(heading).not.toMatch(raw);
+  await expect(services.filter({ has: page.locator('.route-bullet[aria-label="Line 6 express"]') }).locator('.service-heading')).toHaveAccessibleName(/^Line 6 express\s*Service$/);
+  // The direction card inside each service names the line the same way, never by its feed code.
+  const subheadings = await page.locator('.service-section .platform-subheading > span:first-child').allInnerTexts();
+  expect(subheadings).toHaveLength(routes.length);
+  for (const text of subheadings) expect(text).not.toMatch(raw);
+  for (const name of ['Line 6 express', 'Line 6', 'Line 7 express', 'Line F express', 'Line S', 'Line SIR']) {
+    expect(subheadings.filter(text => text.trim() === name), name).toHaveLength(1);
+  }
+  // Hovering a bullet shows the same name it gives screen readers.
+  const titles = await page.locator('.route-bullet.subway').evaluateAll(els => els.map(el => el.getAttribute('title') ?? ''));
+  for (const title of titles) expect(title).toMatch(/^Line /);
 });
 test('all themes and station context render without overflow', async ({ page }) => {
   await page.goto('./?station=602');

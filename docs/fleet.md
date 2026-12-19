@@ -124,7 +124,7 @@ reused regardless of its allocated size. Deleted events free pages inside
 database file size.
 
 `/api/v1/fleet/health` reports database initialization/errors independently of
-train-feed health. `lastCheckpoint` gives the latest cleanup checkpoint result
+train-feed health. `lastCheckpoint` gives the latest checkpoint result
 in this process, with `busy` (1 when blocked), `logFrames`, `checkpointedFrames`,
 and an ISO 8601 `ranAt` timestamp. It is null when the worker is unavailable or
 has yet to record a checkpoint result. `walSizeBytes` is the last sampled WAL
@@ -163,8 +163,31 @@ temporary databases, never the production state directory.
   raw gaps, and freshness. An ambiguous or removed visit returns an explanation.
 
 These endpoints live under the existing `/subwaysForNerds/api/v1` prefix. None
-fetch upstream data on request. The deprecated `Departure.onward` payload remains
-for existing clients; the comparison UI and ranking logic are removed.
+fetch upstream data on request. Fleet inventory and detail share one read-only
+process with one active read, four distinct waiting reads and at most 32 live
+subscribers. Saturation, read deadlines and WAL pressure return `503` with
+`Retry-After: 1`. At 16 MiB of active WAL frames with pending
+backfill, reads pause while the writer attempts a zero-busy-timeout checkpoint
+subject to its disk headroom guard. Fully backfilled or reused WAL space can
+remain allocated without blocking reads when SQLite reports frame counts.
+Checkpoint retries back off to eight seconds and expose the last blocking
+reason in fleet health.
+
+Set `SFN_FLEET_READ_DEADLINE_MS` in the server environment to a decimal integer
+from `1000` to `30000` milliseconds. The default is `3000` when the value is
+missing or invalid. For example, set `SFN_FLEET_READ_DEADLINE_MS=15000` before
+starting the service to allow up to 15 seconds per attempt. The deadline starts
+when a snapshot attempt is sent to the reader, after the initial writer wait.
+A snapshot retry starts a new deadline. On timeout, only subscribers to that
+read receive `503`. Waiting reads continue on the replacement reader.
+
+The reader has a 12 MiB V8 old-generation limit, a 1 MiB semi-space setting and
+an 8 MiB SQLite heap limit. A reader above 64 MiB RSS at an idle boundary is
+recycled before it can take another job. Reader readiness is reflected in fleet
+health. Read deadlines, client aborts and planned memory recycling do not consume
+the failure budget. After three failed restarts, the next request after a
+30-second cooldown can reopen the reader. The deprecated `Departure.onward`
+payload remains for existing clients; the comparison UI and ranking logic are removed.
 
 No deployment is part of this change.
 

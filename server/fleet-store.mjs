@@ -16,10 +16,185 @@ const journalSizeLimit = 64 * 1024 ** 2;
 const stateDiskReserve = 2 * 1024 ** 3;
 const ingestHeadroom = 256 * 1024 ** 2;
 const checkpointBacklogLimit = 16 * 1024 ** 2;
-export class FleetStore {
-  constructor(file) {
+class FleetQueries {
+  constructor(db) {
     this.current = new Map();
-    this.db = new DatabaseSync(file);
+    this.db = db;
+  }
+  all(now) { return readFleetCars(this.db, now, this.current); }
+  list(query, now) {
+    const cars = this.all(now), groups = new Map();
+    for (const car of cars) {
+      // Never resurrect a historical formation as a current linked set.
+      const group = query.view === 'cars' ? car.id : car.reporting ? car.last.consistId : car.fixedSet || car.id;
+      const a = groups.get(group) || []; a.push(car); groups.set(group, a);
+    }
+    const terms = String(query.q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const rows = [...groups].map(([id, members]) => {
+      const order = members.find(c => c.reporting)?.last.cars;
+      members.sort((a, b) => order ? order.indexOf(a.id) - order.indexOf(b.id) : carNumberOrder.compare(a.number, b.number));
+      return { id, cars: members, kind: id.startsWith('observed:') || id.startsWith('set:') ? 'consist' : 'car', reporting: members.some(c => c.reporting) };
+    }).filter(row => row.cars.some(car => matchesCar(car, query, terms)))
+      .sort((a, b) => Number(b.reporting) - Number(a.reporting) || carNumberOrder.compare(a.cars[0].number, b.cars[0].number) || a.id.localeCompare(b.id));
+    const pages = Math.max(1, Math.ceil(rows.length / 100));
+    const page = Math.min(pages, Math.max(1, Number(query.page) || 1));
+    const facets = { equipment: new Set(), route: new Set(), yard: new Set() }, coverage = new Map();
+    for (const car of cars) recordFacets(facets, coverage, car);
+    return fleetPage(this.db, rows.slice((page - 1) * 100, page * 100), page, pages, rows.length, now, facets, coverage);
+  }
+  detail(id, now) {
+    const members = JSON.parse(this.db.prepare('SELECT data FROM consists WHERE id=?').get(id)?.data || '[]');
+    const cars = this.all(now).filter(c => c.id === id || c.fixedSet === id || members.includes(c.id));
+    return fleetDetail(this.db, id, members, cars, now);
+  }
+  close() { this.db.close(); }
+}
+
+function matchesCar(c, query, terms) {
+  return (!query.category || c.category === query.category) &&
+    (!query.equipment || (query.equipment === 'unknown' ? !c.equipment : c.equipment.toLowerCase().includes(query.equipment.toLowerCase()))) &&
+    (!query.route || (query.route === 'unknown' ? !c.last?.route : c.last?.route === query.route)) &&
+    (!query.yard || (query.yard === 'unknown' ? !c.estimatedYard : c.estimatedYard?.name.toLowerCase().includes(query.yard.toLowerCase()))) &&
+    (query.retired === 'true' || c.reporting || !/retired|scrapped|^\d{2}\/\d{2}\/\d{4}$/.test(c.lifecycle.toLowerCase())) &&
+    (query.status !== 'reporting' || c.reporting) && (query.status !== 'unreported' || !c.reporting) &&
+    terms.every(t => `${c.number} ${c.aliases.join(' ')} ${c.equipment} ${c.last?.location || ''} ${c.estimatedYard?.name || ''}`.toLowerCase().includes(t));
+}
+
+function recordFacets(facets, coverage, car) {
+  if (car.equipment) facets.equipment.add(car.equipment);
+  if (car.last?.route) facets.route.add(car.last.route);
+  if (car.estimatedYard?.name) facets.yard.add(car.estimatedYard.name);
+  coverage.set(car.category, (coverage.get(car.category) || 0) + 1);
+}
+function fleetPage(db, rows, page, pages, total, now, facets, coverage) {
+  return { rows, page, pages, total, generatedAt: now,
+    facets: { equipment: [...facets.equipment].sort(), route: [...facets.route].sort(), yard: [...facets.yard].sort() },
+    coverage: ['passenger', 'sir', 'work', 'museum'].map(category => ({ category, count: coverage.get(category) || 0,
+      note: category === 'passenger' ? 'Published NYCT roster plus observed cars; roster status may conflict.' : 'Partial documented inventory; live reporting is not guaranteed.' })),
+    sources: [JSON.parse(db.prepare("SELECT data FROM meta WHERE key='roster'").get()?.data || 'null'), ...JSON.parse(db.prepare("SELECT data FROM meta WHERE key='supplement'").get()?.data || '[]')].filter(Boolean) };
+}
+function fleetDetail(db, id, members, cars, now, omitSingleCarDistinct = false) {
+  if (members.length) {
+    const order = cars.find(c => c.reporting && c.last?.consistId === id)?.last.cars || members;
+    cars.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  }
+  if (!cars.length) return undefined;
+  const ids = cars.map(c => c.id), params = ids.map(() => '?').join(',');
+  // A single car can link to each event at most once by the event_cars primary key.
+  const distinct = omitSingleCarDistinct && ids.length === 1 ? '' : 'DISTINCT ';
+  const history = db.prepare(`SELECT ${distinct}e.id,e.data,e.timestamp FROM events e JOIN event_cars ec ON ec.event_id=e.id WHERE ec.car_id IN (${params}) AND e.timestamp>=? ${members.length ? "AND json_extract(e.data, '$.consistId')=?" : ''} ORDER BY e.timestamp DESC LIMIT 200`).all(...ids, now - eventRetentionSeconds, ...(members.length ? [id] : [])).map(r => JSON.parse(r.data));
+  return { cars, history, generatedAt: now };
+}
+
+export class FleetReader extends FleetQueries {
+  constructor(file) {
+    super(new DatabaseSync(file, { readOnly: true }));
+    // Limit the second connection’s page cache and fail promptly on lock contention.
+    this.db.exec('PRAGMA cache_size=-768; PRAGMA busy_timeout=0; PRAGMA temp_store=FILE; PRAGMA hard_heap_limit=8388608');
+  }
+
+  list(query, now) {
+    const rules = readYardRules(this.db);
+    const terms = String(query.q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const facets = { equipment: new Set(), route: new Set(), yard: new Set() };
+    const coverage = new Map(), groups = new Map(), numbers = new Map();
+    const formation = this.db.prepare("SELECT json_extract(last, '$.cars') AS cars FROM cars WHERE id=?");
+    // Scan only the scalar fields needed for filters and grouping.
+    // Full car and last-observation objects are decoded for the selected page.
+    const states = this.db.prepare(`SELECT id,
+      json_extract(data, '$.number') AS number, json_extract(data, '$.fixedSet') AS fixedSet,
+      json_extract(data, '$.equipment') AS equipment, json_extract(data, '$.category') AS category,
+      json_extract(data, '$.lifecycle') AS lifecycle, json_extract(data, '$.yard.name') AS yard,
+      CASE WHEN ? THEN json_extract(data, '$.aliases') END AS aliases,
+      json_extract(last, '$.timestamp') AS timestamp, json_extract(last, '$.consistId') AS consist,
+      json_extract(last, '$.route') AS route, CASE WHEN ? THEN json_extract(last, '$.location') END AS location
+      FROM cars ORDER BY rowid`).iterate(terms.length, terms.length);
+    for (const state of states) {
+      const reporting = isReporting(this.current, state.id, state.consist, state.timestamp, now);
+      const groupId = query.view === 'cars' ? state.id : reporting ? state.consist : state.fixedSet || state.id;
+      let group = groups.get(groupId);
+      if (!group) {
+        group = { id: groupId, reporting: false, matches: false, members: [] };
+        groups.set(groupId, group);
+      }
+      if (reporting && !group.reporting && query.view !== 'cars') group.order = JSON.parse(formation.get(state.id).cars || 'null');
+      group.reporting ||= reporting;
+      group.members.push([state.id, state.number]);
+      const estimated = state.yard || yardRule(rules, state.equipment, state.route, state.timestamp, now)?.name;
+      const info = { number: state.number, equipment: state.equipment, category: state.category, lifecycle: state.lifecycle,
+        reporting, last: { route: state.route, location: state.location }, estimatedYard: estimated ? { name: estimated } : undefined,
+        aliases: terms.length ? JSON.parse(state.aliases) : [] };
+      group.matches ||= matchesCar(info, query, terms);
+      recordFacets(facets, coverage, info);
+      const key = numberKey(state.id, state.number);
+      numbers.set(key, (numbers.get(key) || 0) + 1);
+    }
+
+    const ordered = [...groups.values()].filter(group => group.matches);
+    for (const group of ordered) {
+      group.members.sort((a, b) => group.order
+        ? group.order.indexOf(a[0]) - group.order.indexOf(b[0])
+        : carNumberOrder.compare(a[1], b[1]));
+    }
+    ordered.sort((a, b) => Number(b.reporting) - Number(a.reporting) ||
+      carNumberOrder.compare(a.members[0][1], b.members[0][1]) || a.id.localeCompare(b.id));
+    const pages = Math.max(1, Math.ceil(ordered.length / 100));
+    const page = Math.min(pages, Math.max(1, Number(query.page) || 1));
+    const total = ordered.length;
+    const selected = ordered.slice((page - 1) * 100, page * 100);
+    ordered.length = 0;
+    groups.clear();
+    const loadCar = this.db.prepare('SELECT data,last FROM cars WHERE id=?');
+    const rows = selected.map(group => ({
+      id: group.id,
+      cars: group.members.map(([id]) => addConflict(readFleetCar(loadCar.get(id), now, this.current, rules), numbers)),
+      kind: group.id.startsWith('observed:') || group.id.startsWith('set:') ? 'consist' : 'car',
+      reporting: group.reporting,
+    }));
+    return fleetPage(this.db, rows, page, pages, total, now, facets, coverage);
+  }
+
+  detail(id, now) {
+    const members = JSON.parse(this.db.prepare('SELECT data FROM consists WHERE id=?').get(id)?.data || '[]');
+    const rules = readYardRules(this.db);
+    const matches = this.db.prepare(`SELECT data,last FROM cars
+      WHERE id IN (SELECT value FROM json_each(?)) OR json_extract(data, '$.fixedSet')=? ORDER BY rowid`);
+    const cars = Array.from(matches.iterate(JSON.stringify([id, ...members]), id), row => readFleetCar(row, now, this.current, rules));
+    if (!cars.length) return undefined;
+    const keys = cars.map(car => numberKey(car.id, car.number));
+    const numbers = new Map(this.db.prepare(`SELECT (CASE WHEN instr(id,':') > 0 THEN substr(id,1,instr(id,':')-1) ELSE id END)
+      || ':' || json_extract(data, '$.number') AS key, count(*) AS count
+      FROM cars WHERE key IN (SELECT value FROM json_each(?)) GROUP BY key`).all(JSON.stringify(keys)).map(row => [row.key, row.count]));
+    return fleetDetail(this.db, id, members, cars.map(car => addConflict(car, numbers)), now, true);
+  }
+
+  pin() {
+    this.db.exec('BEGIN');
+    try {
+      // BEGIN is deferred until this SELECT establishes the WAL snapshot.
+      this.db.prepare("SELECT data FROM meta WHERE key='observedAt'").get();
+      return Math.floor(Date.now() / 1000);
+    } catch (error) {
+      this.release();
+      throw error;
+    }
+  }
+
+  release() { this.db.exec('ROLLBACK'); }
+
+  read(action, input, now, current) {
+    this.current = current;
+    try { return this[action](input, now); }
+    finally {
+      this.current = new Map();
+      this.release();
+    }
+  }
+}
+
+export class FleetStore extends FleetQueries {
+  constructor(file) {
+    super(new DatabaseSync(file));
     if (this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='migrations'").get()) {
       const version = this.db.prepare('SELECT MAX(version) AS v FROM migrations').get().v;
       if (version !== 1) { this.db.close(); throw new Error('Unsupported fleet schema; restore a compatible backup'); }
@@ -148,46 +323,6 @@ export class FleetStore {
     this.current = current;
   }
   clearCurrent() { this.current.clear(); }
-  all(now) { return readFleetCars(this.db, now, this.current); }
-  list(query, now) {
-    const cars = this.all(now), groups = new Map();
-    for (const car of cars) {
-      // Never resurrect a historical formation as a current linked set.
-      const group = query.view === 'cars' ? car.id : car.reporting ? car.last.consistId : car.fixedSet || car.id;
-      const a = groups.get(group) || []; a.push(car); groups.set(group, a);
-    }
-    const terms = String(query.q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const rows = [...groups].map(([id, members]) => {
-      const order = members.find(c => c.reporting)?.last.cars;
-      members.sort((a, b) => order ? order.indexOf(a.id) - order.indexOf(b.id) : carNumberOrder.compare(a.number, b.number));
-      return { id, cars: members, kind: id.startsWith('observed:') || id.startsWith('set:') ? 'consist' : 'car', reporting: members.some(c => c.reporting) };
-    }).filter(row => row.cars.some(c =>
-      (!query.category || c.category === query.category) && (!query.equipment || (query.equipment === 'unknown' ? !c.equipment : c.equipment.toLowerCase().includes(query.equipment.toLowerCase()))) &&
-      (!query.route || (query.route === 'unknown' ? !c.last?.route : c.last?.route === query.route)) && (!query.yard || (query.yard === 'unknown' ? !c.estimatedYard : c.estimatedYard?.name.toLowerCase().includes(query.yard.toLowerCase()))) &&
-      (query.retired === 'true' || c.reporting || !/retired|scrapped|^\d{2}\/\d{2}\/\d{4}$/.test(c.lifecycle.toLowerCase())) &&
-      (query.status !== 'reporting' || c.reporting) && (query.status !== 'unreported' || !c.reporting) &&
-      terms.every(t => `${c.number} ${c.aliases.join(' ')} ${c.equipment} ${c.last?.location || ''} ${c.estimatedYard?.name || ''}`.toLowerCase().includes(t))))
-      .sort((a, b) => Number(b.reporting) - Number(a.reporting) || carNumberOrder.compare(a.cars[0].number, b.cars[0].number) || a.id.localeCompare(b.id));
-    const pages = Math.max(1, Math.ceil(rows.length / 100));
-    const page = Math.min(pages, Math.max(1, Number(query.page) || 1));
-    return { rows: rows.slice((page - 1) * 100, page * 100), page, pages, total: rows.length, generatedAt: now,
-      facets: { equipment: [...new Set(cars.map(c => c.equipment).filter(Boolean))].sort(), route: [...new Set(cars.map(c => c.last?.route).filter(Boolean))].sort(), yard: [...new Set(cars.map(c => c.estimatedYard?.name).filter(Boolean))].sort() },
-      coverage: ['passenger', 'sir', 'work', 'museum'].map(category => ({ category, count: cars.filter(c => c.category === category).length,
-        note: category === 'passenger' ? 'Published NYCT roster plus observed cars; roster status may conflict.' : 'Partial documented inventory; live reporting is not guaranteed.' })),
-      sources: [JSON.parse(this.db.prepare("SELECT data FROM meta WHERE key='roster'").get()?.data || 'null'), ...JSON.parse(this.db.prepare("SELECT data FROM meta WHERE key='supplement'").get()?.data || '[]')].filter(Boolean) };
-  }
-  detail(id, now) {
-    const members = JSON.parse(this.db.prepare('SELECT data FROM consists WHERE id=?').get(id)?.data || '[]');
-    const cars = this.all(now).filter(c => c.id === id || c.fixedSet === id || members.includes(c.id));
-    if (members.length) {
-      const order = cars.find(c => c.reporting && c.last?.consistId === id)?.last.cars || members;
-      cars.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-    }
-    if (!cars.length) return undefined;
-    const ids = cars.map(c => c.id), params = ids.map(() => '?').join(',');
-    const history = this.db.prepare(`SELECT DISTINCT e.id,e.data,e.timestamp FROM events e JOIN event_cars ec ON ec.event_id=e.id WHERE ec.car_id IN (${params}) AND e.timestamp>=? ${members.length ? "AND json_extract(e.data, '$.consistId')=?" : ''} ORDER BY e.timestamp DESC LIMIT 200`).all(...ids, now - eventRetentionSeconds, ...(members.length ? [id] : [])).map(r => JSON.parse(r.data));
-    return { cars, history, generatedAt: now };
-  }
   async cleanup(now, { defer = false, stopping = () => false, publish = () => {} } = {}) {
     const cutoff = now - eventRetentionSeconds;
     let batchSize = cleanupBatchLimit;
@@ -237,9 +372,7 @@ export class FleetStore {
           if (this.freeDiskBytes() <= stateDiskReserve + ingestHeadroom + batchHeadroom + this.checkpointGrowthBytes()) {
             return update('deferred', 'checkpoint-low-space');
           }
-          const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get());
-          this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
-          walTruncated = busy === 0 && log === 0 && checkpointed === 0;
+          walTruncated = this.checkpointTruncate();
           return update('completed');
         }
 
@@ -255,6 +388,27 @@ export class FleetStore {
       update('failed', null, String(error));
       throw error;
     }
+  }
+  readWalStatus(limit, bytes = this.walSizeBytes()) {
+    if (bytes === null) return 'wal-size-unavailable';
+    if (bytes < limit) return 'below-limit';
+    if (this.supportsCheckpointNoop) {
+      const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(NOOP)').get());
+      if (!busy && log >= 0 && checkpointed >= 0 && (log === checkpointed || log * this.walFrameBytes + 32 < limit)) return 'reusable';
+    }
+    return 'wal-pressure';
+  }
+  checkpointForReads(limit) {
+    const status = this.readWalStatus(limit);
+    if (status === 'below-limit' || status === 'reusable') return status;
+    const reserve = stateDiskReserve + ingestHeadroom + journalSizeLimit;
+    if (this.freeDiskBytes() <= reserve + this.checkpointGrowthBytes()) return 'checkpoint-low-space';
+    return this.checkpointTruncate() ? 'below-limit' : 'checkpoint-busy';
+  }
+  checkpointTruncate() {
+    const { busy, log, checkpointed } = this.withoutBusyWait(() => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get());
+    this.lastCheckpoint = { busy, logFrames: log, checkpointedFrames: checkpointed, ranAt: new Date().toISOString() };
+    return busy === 0 && log === 0 && checkpointed === 0;
   }
   withoutBusyWait(fn) {
     this.db.exec('PRAGMA busy_timeout=0');
@@ -298,21 +452,43 @@ export class FleetStore {
       cleanup: this.cleanupStatus, sampledAt: new Date().toISOString() };
   }
   backup(destination) { this.db.prepare('VACUUM INTO ?').run(destination); }
-  close() { this.db.close(); }
+}
+
+function readYardRules(db) {
+  return JSON.parse(db.prepare("SELECT data FROM meta WHERE key='yardRules'").get()?.data || '[]');
+}
+function isReporting(current, id, consist, timestamp, now) {
+  return !!consist && current.get(id) === consist && now >= timestamp - 60 && now - timestamp <= 90;
+}
+function yardRule(rules, equipment, route, timestamp, now) {
+  let match;
+  for (const rule of rules) {
+    const applies = rule.rosterAssignment ? rule.equipment?.includes(equipment)
+      : route !== undefined && now - timestamp <= 30 * 86400 && rule.routes.includes(route) && (!rule.equipment || rule.equipment.includes(equipment));
+    if (!applies) continue;
+    if (match && match.name !== rule.name) return;
+    match ||= rule;
+  }
+  return match;
+}
+function readFleetCar(row, now, current, rules) {
+  const car = JSON.parse(row.data), last = row.last ? JSON.parse(row.last) : undefined;
+  const reporting = isReporting(current, car.id, last?.consistId, last?.timestamp, now);
+  const inferred = car.yard ? undefined : yardRule(rules, car.equipment, last?.route, last?.timestamp, now);
+  return { ...car, last, reporting, estimatedYard: car.yard || (inferred ? { name: inferred.name, url: inferred.url, date: inferred.date, note: `Estimated from ${inferred.rosterAssignment ? `documented ${car.equipment} fleet assignment` : `last observed ${last.route} route`}; not a yard location report. ${inferred.note}` } : undefined) };
+}
+const numberKey = (id, number) => id.split(':')[0] + ':' + number;
+function addConflict(car, numbers) {
+  if (numbers.get(numberKey(car.id, car.number)) > 1) car.conflicts = [...(car.conflicts || []), 'Number reused or conflicting roster identity; equipment identities kept separate.'];
+  return car;
 }
 
 // Shared materialization keeps public snapshots aligned with the live fleet model.
 export function readFleetCars(db, now, current = new Map()) {
-  const yardRules = JSON.parse(db.prepare("SELECT data FROM meta WHERE key='yardRules'").get()?.data || '[]');
-  const cars = db.prepare('SELECT data,last FROM cars').all().map(row => {
-    const car = JSON.parse(row.data), last = row.last ? JSON.parse(row.last) : undefined;
-    const reporting = !!last && current.get(car.id) === last.consistId && now >= last.timestamp - 60 && now - last.timestamp <= 90;
-    const candidates = yardRules.filter(r => r.rosterAssignment ? r.equipment?.includes(car.equipment) : last && now - last.timestamp <= 30 * 86400 && r.routes.includes(last.route) && (!r.equipment || r.equipment.includes(car.equipment)));
-    const inferred = new Set(candidates.map(r => r.name)).size === 1 ? candidates[0] : undefined;
-    return { ...car, last, reporting, estimatedYard: car.yard || (inferred ? { name: inferred.name, url: inferred.url, date: inferred.date, note: `Estimated from ${inferred.rosterAssignment ? `documented ${car.equipment} fleet assignment` : `last observed ${last.route} route`}; not a yard location report. ${inferred.note}` } : undefined) };
-  });
+  const rules = readYardRules(db);
+  const cars = db.prepare('SELECT data,last FROM cars').all().map(row => readFleetCar(row, now, current, rules));
   const numbers = new Map();
-  for (const car of cars) { const key = car.id.split(':')[0] + ':' + car.number; numbers.set(key, (numbers.get(key) || 0) + 1); }
-  for (const car of cars) if (numbers.get(car.id.split(':')[0] + ':' + car.number) > 1) car.conflicts = [...(car.conflicts || []), 'Number reused or conflicting roster identity; equipment identities kept separate.'];
+  for (const car of cars) { const key = numberKey(car.id, car.number); numbers.set(key, (numbers.get(key) || 0) + 1); }
+  for (const car of cars) addConflict(car, numbers);
   return cars;
 }

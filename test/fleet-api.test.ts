@@ -64,6 +64,7 @@ test('fleet health reports a pinned checkpoint, a clear checkpoint, and the live
     });
     service.fleet = new FleetService(file);
     await service.fleet.ready;
+    await service.fleet.list({ q: 'handshake' }, 1800000000);
     assert.equal((await health()).lastCheckpoint, null);
     const now = 1800000000, old = now - 8 * 86400;
     const observe = (timestamp: number) => service.fleet!.call('observe', [{ namespace: 'nyct',
@@ -334,6 +335,7 @@ test('fleet health stays responsive under a write lock and clears the cleanup er
   let lock: DatabaseSync | undefined;
   try {
     await fleet.ready;
+    await fleet.list({ q: 'handshake' }, cleanupNow);
     lock = new DatabaseSync(file);
     lock.exec('BEGIN IMMEDIATE');
     await assert.rejects(fleet.call('cleanup', cleanupNow), /database is locked/);

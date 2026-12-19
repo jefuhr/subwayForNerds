@@ -9,10 +9,10 @@ const page = read('public/privacy.html');
 const text = page.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 const section = (id: string) => page.match(new RegExp(`<h2 id="${id}">[\\s\\S]*?(?=<h2|</main>)`))?.[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') ?? '';
 
-test('the policy identifies the app, platforms, widgets and covered beta builds', () => {
+test('the policy covers the App Store release, beta builds, Android, the website and widgets', () => {
 	assert.match(page, /<title>Privacy · Subway Nerds<\/title>/);
 	assert.doesNotMatch(text, /Subways for Nerds/);
-	assert.match(text, /This policy covers the website, the Android app, the iOS and Android widgets, and the 0\.1\.0 and 0\.8\.0 iOS TestFlight builds/);
+	assert.match(text, /This policy covers the website, the Android app, the iPhone and iPad app \(including App Store releases and TestFlight beta builds\), and the iOS and Android widgets/);
 });
 
 test('background location is disclosed for Android widgets and never leaves the device', () => {
@@ -36,9 +36,16 @@ test('every data type the iOS privacy manifest declares is described', () => {
 	for (const type of declared) assert.match(section('accounts'), described[type], type);
 });
 
-test('disabled accounts and the three log retention windows are disclosed', () => {
-	assert.match(section('accounts'), /Sign-in and settings sync are currently turned off/);
-	assert.match(section('delete-account'), /no account to delete/);
+test('current iOS sign-in is off and account disclosures are conditional', () => {
+	const accounts = section('accounts');
+	assert.match(accounts, /Sign-in and settings sync are turned off in the current iPhone and iPad release/);
+	assert.match(accounts, /website and Android app also require an enabled account service/);
+	assert.match(accounts, /described below apply only if sign-in is offered later/);
+	assert.match(accounts, /current iPhone and iPad release and the 0\.8\.0 iOS beta check/);
+	assert.match(section('delete-account'), /use the service without an account, there is no account to delete/);
+});
+
+test('the three log retention windows are disclosed', () => {
 	const logs = section('usage');
 	assert.match(logs, /IP address/);
 	assert.match(logs, /user agent/);
@@ -63,16 +70,17 @@ test('trip keys and fleet search text appear in web access logs, outside the app
 
 test('the availability check and build configuration limit account features', () => {
 	const accounts = section('accounts');
-	assert.match(accounts, /fresh install.*checks whether accounts are available/);
+	assert.match(accounts, /fresh install.*check whether accounts are available/);
 	assert.match(accounts, /no sign-in buttons/);
 	assert.match(accounts, /creates neither an account nor a provider identity/);
 	assert.match(accounts, /previously saved session token/);
-	assert.match(accounts, /compatible app build configured for that provider/);
+	assert.match(accounts, /iOS app needs a build configured for that provider/);
 	assert.match(accounts, /0\.1\.0 TestFlight build is not configured for either/);
 });
 
 test('TestFlight reports identify the device and direct data requests to Juliet', () => {
 	const beta = section('testflight');
+	assert.match(beta, /This section applies when you use a TestFlight beta build/);
 	assert.match(beta, /automatically collects crash and usage reports and shares them with Juliet/);
 	assert.match(beta, /device identifier/);
 	assert.match(beta, /connection type, app uptime, free disk space and battery level/);

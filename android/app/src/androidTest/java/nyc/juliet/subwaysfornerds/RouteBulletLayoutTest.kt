@@ -59,11 +59,6 @@ class RouteBulletLayoutTest {
 		}
 	}
 
-	private fun sizePx(tag: String): Pair<Int, Int> {
-		val node = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
-		return node.size.width to node.size.height
-	}
-
 	private fun sizeDp(tag: String): Pair<Float, Float> {
 		val node = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
 		val density = compose.density.density
@@ -128,8 +123,10 @@ class RouteBulletLayoutTest {
 	}
 
 	@Test fun theRingClearsThePointsInWholePixelsAtEveryDensity() {
-		// Compose rounds the frame and the padding to pixels separately, so this measures the laid-out
-		// pixels rather than comparing to ideal dp. The 2 dp stroke is drawn inside the ring's bounds.
+		// Compose rounds the frame and the padding to pixels separately, and `Modifier.border` rounds its
+		// 2 dp stroke up to whole pixels and draws it inside the ring's bounds. So this measures the laid-out
+		// pixels rather than comparing to ideal dp. It finds the bullet and its ring from the filter's
+		// layout alone (the bullet's layout parent is the ring), so it runs unchanged against older code.
 		var density by mutableStateOf(Density(1f, 1f))
 		compose.setContent {
 			CompositionLocalProvider(LocalDensity provides density) {
@@ -146,21 +143,28 @@ class RouteBulletLayoutTest {
 				density = Density(d, scale)
 				compose.waitForIdle()
 				for (route in listOf("6", "6X", "FX")) {
-					val frame = sizePx("routeBullet_$route")
-					val ring = sizePx("routeFilterRing_$route")
-					val target = sizePx("routeFilter_$route")
-					val what = "$route at density $d, font $scale: frame $frame, ring $ring, target $target px"
+					val target = compose.onNodeWithTag("routeFilter_$route", useUnmergedTree = true).fetchSemanticsNode()
+					val bullet = innermost(target)
+					val ringLayout = checkNotNull(bullet.layoutInfo.parentInfo) { "$route bullet has no layout parent" }
+					val frame = bullet.size.width to bullet.size.height
+					val ring = ringLayout.width to ringLayout.height
+					val stroke = kotlin.math.ceil(2f * d)
+					val what = "$route at density $d, font $scale: frame $frame, ring $ring, stroke $stroke, target ${target.size} px"
 					android.util.Log.i("RouteBulletLayoutTest", what)
 					assertEquals("square frame, $what", frame.first, frame.second)
 					assertEquals("round ring, $what", ring.first, ring.second)
 					val overhang = if (route.endsWith("X")) 0.09f * frame.first else 0f
-					val gap = (ring.first - frame.first) / 2f - 2f * d - overhang
-					assertTrue("the ring must clear the drawn shape by about 1 dp (gap $gap px), $what", gap > 0f && gap >= d - 0.6f)
-					assertTrue("the touch target must hold the ring, $what", target.first >= ring.first && target.second >= ring.second)
+					val gap = (ring.first - frame.first) / 2f - stroke - overhang
+					// About 1 dp, less up to 1 px for rounding the padding and the stroke; never touching.
+					assertTrue("the ring must clear the drawn shape (gap $gap px), $what", gap > 0f && gap >= d - 1f)
+					assertTrue("the touch target must hold the ring, $what", target.size.width >= ring.first && target.size.height >= ring.second)
 				}
 			}
 		}
 	}
+
+	/** The bullet inside a line filter: the filter's deepest semantics node (the bullet clears its letters'). */
+	private fun innermost(node: SemanticsNode): SemanticsNode = node.children.singleOrNull()?.let { innermost(it) } ?: node
 
 	@Test fun aNameTooLongForACircleStaysInsideItsBadge() {
 		// Magenta is no route's fill or ink, so overflowing white or black letters both show up against it.

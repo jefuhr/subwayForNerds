@@ -29,6 +29,9 @@ val RouteFont = FontFamily(Font(R.font.tex_gyre_heros_bold, FontWeight.Bold))
 
 fun routeSymbolFor(route: String): RouteSymbol = Display.routeSymbol(route) ?: RouteSymbol(Display.displayRoute(route), express = false, darkInk = false)
 
+/** What a widget shows for a line ([badge] text, or a drawn symbol when null) and what it says ([description]). */
+data class WidgetBullet(val badge: String?, val description: String?)
+
 object RouteSymbolGeometry {
 	/** Sides at the default text size, in dp; the app scales them with the rider's font size. */
 	const val smallSide = 26f
@@ -66,6 +69,17 @@ object RouteSymbolGeometry {
 	fun fitsInSymbol(symbol: RouteSymbol): Boolean = symbol.label.length <= 3
 
 	fun widgetBitmapPx(px: Int): Int = px.coerceIn(1, maxWidgetBitmapPx)
+
+	/**
+	 * A widget bullet: a drawn symbol, or a text badge for PATH, light rail and names too long for a
+	 * circle. It is named only when asked; departure rows already start with the line's name.
+	 */
+	fun widgetBullet(route: String, named: Boolean): WidgetBullet {
+		val regional = Display.regionalRoute(route)
+		val symbol = routeSymbolFor(route)
+		val badge = regional?.label ?: symbol.label.takeUnless { fitsInSymbol(symbol) }
+		return WidgetBullet(badge, if (named) regional?.name ?: symbol.accessibilityName else null)
+	}
 
 	/** Widget bitmaps depend only on the line and the size: colors and letters are the same in every theme. */
 	fun bitmapKey(route: String, px: Int): String = "$route@$px"

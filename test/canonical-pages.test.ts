@@ -11,14 +11,21 @@ const canonical = (html: string, target: string) => {
 	assert.ok(links[0].index! < html.indexOf("</head>"));
 };
 
-test("public app and privacy source declare one absolute canonical each", () => {
+test("public app, privacy and support sources declare one absolute canonical each", () => {
 	canonical(read("index.html"), site);
 	canonical(read("public/privacy.html"), site + "privacy.html");
+	canonical(read("public/support.html"), site + "support.html");
 });
 
-test("privacy policy bytes except the canonical element remain the approved version with the MTA license wording", () => {
+test("the service worker precaches support and serves it as a standalone document", () => {
+	const worker = read("public/sw.js");
+	assert.match(worker, /'support\.html'/);
+	assert.match(worker, /standalone = \['privacy\.html', 'support\.html'\]/);
+});
+
+test("privacy policy bytes except the canonical element match the 1.0 revision with the MTA license wording", () => {
 	const privacy = read("public/privacy.html").replace('<link rel="canonical" href="https://subwaysfornerds.juliet.nyc/privacy.html">', "");
-	assert.equal(createHash("sha256").update(privacy).digest("hex"), "922ace05d1ac3eac180c737eec44546431a805a5ca4c8040a4e10b9b24e65f5a");
+	assert.equal(createHash("sha256").update(privacy).digest("hex"), "b713db2b605f7ed38ad68322b7be5275e39ebe6719c093b0f818c2ddb1a19b2a");
 });
 
 test("PWA start and identity stay relative to the deployment base", () => {

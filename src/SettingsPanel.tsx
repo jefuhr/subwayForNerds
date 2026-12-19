@@ -56,7 +56,7 @@ export default function SettingsPanel({stationNames,onTheme,onFleet}:{stationNam
 				{(deleting||unlink)&&<div className="notice"><p>{deleting?'Delete your account and all synced settings? Settings already on devices will remain there.':'Unlink '+human(unlink!)+'? You will be signed out on all devices. Sign in with your remaining login method.'}</p><button className="text-button danger" onClick={()=>{void accounts.remove(deleting?undefined:unlink);setDeleting(false);setUnlink(undefined);}}>Confirm {deleting?'deletion':'unlink'}</button><button className="text-button" onClick={()=>{setDeleting(false);setUnlink(undefined);}}>Cancel</button></div>}
 			</>}
 			{account.error&&<div role="alert" className="notice">{account.error}{account.account&&<div className="settings-actions">{account.account.identities.map(i=><button key={i.provider} className="text-button" onClick={()=>void accounts.login(i.provider,'reauth')}>Verify again with {human(i.provider)}</button>)}</div>}</div>}
-			<p className="fine-print">Your current station stays separate on each device. Signing out keeps local settings. <a href={import.meta.env.BASE_URL+'privacy.html'} target="_blank" rel="noreferrer">Privacy</a></p>
+			<p className="fine-print">Your current station stays separate on each device. Signing out keeps local settings. <a href={import.meta.env.BASE_URL+'privacy.html'} target="_blank" rel="noreferrer">Privacy</a> · <a href={import.meta.env.BASE_URL+'support.html'} target="_blank" rel="noreferrer">Support</a></p>
 		</section>
 	</div>;
 }

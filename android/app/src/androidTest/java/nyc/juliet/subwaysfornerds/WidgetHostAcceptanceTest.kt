@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Parcel
 import android.os.Process
+import android.util.Log
 import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
@@ -247,7 +248,7 @@ class WidgetHostAcceptanceTest {
 		val widget = bindWidget()
 		settleRefreshWork()
 		// The cached copy may already show; only a newer update carrying the live board's marked rows counts.
-		val failuresBefore = binderFailures().size
+		val binderMark = markBinderLog()
 		val cachedUpdates = widget.view.updates
 		network.io { WidgetRuntime.boardSaved(context, fixture.liveBusyBoard) }
 		val live = try {
@@ -258,15 +259,15 @@ class WidgetHostAcceptanceTest {
 					rows.any { ", Northbound, " in it } && rows.any { ", Southbound, " in it }
 			}
 		} catch (error: AssertionError) {
-			val binder = binderFailures()
-			network.evidence.note("live busy board did not render; binder failures in logcat: ${binder.takeLast(6)}")
+			val binder = runCatching { binderFailuresSince(binderMark) }.getOrElse { listOf("(${it.message})") }
+			network.evidence.note("live busy board did not render; binder failures since this run's mark: ${binder.takeLast(6)}")
 			throw AssertionError("${error.message}; binder failures: ${binder.takeLast(3)}")
 		}
 		val rows = live.rows()
 		assertEquals("Each train is described once: $rows", rows.size, rows.toSet().size)
 		val lineNames = fixture.busy.routes.map { Display.routeAccessibilityName(it) }.toSet()
 		assertTrue("Row bullets must not repeat the line name the row already says: ${live.descriptions}", live.descriptions.none { it in lineNames })
-		val failures = binderFailures().drop(failuresBefore)
+		val failures = binderFailuresSince(binderMark)
 		assertTrue("No widget update may fail in the binder: $failures", failures.isEmpty())
 		val largest = widget.view.largestUpdate
 		network.evidence.note("live board delivered by update ${live.updates} of ${widget.view.updates} (cached copy before ${cachedUpdates + 1}); its size ${widget.view.lastUpdate} bytes, largest RemoteViews update $largest bytes")
@@ -274,9 +275,27 @@ class WidgetHostAcceptanceTest {
 		assertTrue("The largest widget update is $largest bytes; keep it under $MAX_UPDATE_BYTES", largest in 1 until MAX_UPDATE_BYTES)
 	}
 
-	/** Binder failures logcat still holds; compared before and after, so older lines do not count. */
-	private fun binderFailures(): List<String> = runCatching { network.shell("logcat -d -t 4000") }.getOrDefault("").lines()
-		.filter { "FAILED BINDER TRANSACTION" in it || "TransactionTooLarge" in it }
+	/** Writes a line only this run can have written; binder failures are read from after it. */
+	private fun markBinderLog(): String = "sfn-binder-mark-${java.util.UUID.randomUUID()}".also { Log.i(BINDER_TAG, it) }
+
+	/**
+	 * Failed binder transactions logged after [mark] by this app or by system_server, which sends each
+	 * update on to the widget host (the oversized update failed there: "FAILED BINDER TRANSACTION (parcel size = …)").
+	 * Other processes are not counted. A missing log or a mark that has rolled out of the buffer is its own failure.
+	 */
+	private fun binderFailuresSince(mark: String): List<String> {
+		val log = try { network.shell("logcat -d -v threadtime") } catch (error: Exception) {
+			throw AssertionError("logcat is unavailable, so binder failures cannot be checked: $error")
+		}
+		val lines = log.lines()
+		val start = lines.indexOfLast { mark in it }
+		if (start < 0) throw AssertionError("logcat no longer holds this run's mark $mark (${lines.size} lines read), so binder failures cannot be checked")
+		val systemServer = runCatching { network.shell("pidof system_server").trim() }.getOrDefault("")
+		val pids = setOf(Process.myPid().toString(), systemServer).filter { it.isNotEmpty() }
+		return lines.drop(start + 1)
+			.filter { "FAILED BINDER TRANSACTION" in it || "TransactionTooLarge" in it }
+			.filter { line -> line.trim().split(Regex("\\s+")).getOrNull(2) in pids }
+	}
 
 	// MARK: Fixture
 
@@ -547,6 +566,7 @@ class WidgetHostAcceptanceTest {
 		const val HEIGHT_DP = 380f
 		/** Appended to every destination on the live busy board. */
 		const val LIVE_MARK = " (live)"
+		const val BINDER_TAG = "SfnBinderGuard"
 		/**
 		 * One-way binder calls fail above about 512 KB. Before widget bullets were bitmaps this board's
 		 * update measured 255,944 bytes, so the limit leaves room for bitmaps without nearing the failure.

@@ -11,7 +11,8 @@ data class Countdown(val value: String, val unit: String)
 data class RegionalRoute(val label: String, val name: String, val colors: List<Long>)
 /** How an MTA route symbol is drawn (issue #38): a circle, or a diamond for express service, with black letters only on the yellow N/Q/R/W. */
 data class RouteSymbol(val label: String, val express: Boolean, val darkInk: Boolean) {
-	val accessibilityName: String get() = "Line $label" + if (express) " express" else ""
+	val accessibilityName: String get() = "Line $spokenLabel"
+	val spokenLabel: String get() = label + if (express) " express" else ""
 }
 data class VehiclePositionDisplay(val location: String, val age: String, val lastKnown: Boolean)
 object TransitLinks {
@@ -124,6 +125,11 @@ open class DisplayRules {
 		else -> if (route.startsWith("PATH")) RegionalRoute("PATH", "PATH", listOf(0x62666B)) else null
 	}
 	fun routeLabel(route: String): String = regionalRoute(route)?.label ?: displayRoute(route)
+	/** What TalkBack calls a line everywhere it appears: "Line 6 express", "Line SIR", or a regional route's full name, matching its bullet. */
+	fun routeAccessibilityName(route: String): String = regionalRoute(route)?.name ?: "Line ${spokenRouteLabel(route)}"
+	/** A board filter button's name, using the same rule: "Filter line 6 express". */
+	fun routeFilterAccessibilityName(route: String): String = regionalRoute(route)?.let { "Filter ${it.name}" } ?: "Filter line ${spokenRouteLabel(route)}"
+	private fun spokenRouteLabel(route: String): String = routeSymbol(route)?.spokenLabel ?: displayRoute(route)
 	fun directionLabel(direction: String): String = when (direction) { "NORTH" -> "Northbound"; "SOUTH" -> "Southbound"; "TO_NY" -> "To New York"; "TO_NJ" -> "To New Jersey"; "ALL" -> "All directions"; else -> "Direction unknown" }
 	fun stationMatches(station: Station, query: String): Boolean {
 		val boroughs = mapOf("NJ" to "New Jersey", "M" to "Manhattan", "B" to "Brooklyn", "Bk" to "Brooklyn", "Bx" to "Bronx", "Q" to "Queens", "SI" to "Staten Island")

@@ -153,8 +153,9 @@ fun WidgetFiltersScreen(model: AppModel, stationID: String, exit: ScreenExit, cl
 							.padding(horizontal = 16.dp, vertical = 6.dp).testTag("widgetRoute_$route"),
 						verticalAlignment = Alignment.CenterVertically,
 					) {
-						RouteBullet(route, small = true)
-						Text("  Line $route", style = TextRoles.subheadline, modifier = Modifier.weight(1f))
+						// The visible name is the switch's name; the bullet would only repeat it.
+						RouteBullet(route, small = true, named = false)
+						Text(Display.routeAccessibilityName(route), style = TextRoles.subheadline, modifier = Modifier.padding(start = 8.dp).weight(1f))
 						androidx.compose.material3.Switch(checked = on, onCheckedChange = null, colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = palette.selection, checkedThumbColor = androidx.compose.ui.graphics.Color.White))
 					}
 				}

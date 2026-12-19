@@ -144,6 +144,8 @@ class TrackMapE2ETest {
 		val label = row.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString(" ")
 		assertTrue("Track certainty must be spoken: $label", label.contains("track", ignoreCase = true))
 		assertTrue("Position certainty must be spoken: $label", label.contains("position", ignoreCase = true) || label.contains("estimated", ignoreCase = true) || label.contains("reported", ignoreCase = true))
+		assertTrue("The row must start with the line's name: $label", label.startsWith("Line L to "))
+		assertEquals("The row must name its line once, not again for its bullet: $label", 1, label.split("Line L").size - 1)
 		val byKey = trains.associate { it.getString("key") to it.getString("route") }
 		compose.onAllNodes(prefix("track-map-train-") and hasClickAction()).fetchSemanticsNodes().forEach {
 			val key = it.config[SemanticsProperties.TestTag].removePrefix("track-map-train-")

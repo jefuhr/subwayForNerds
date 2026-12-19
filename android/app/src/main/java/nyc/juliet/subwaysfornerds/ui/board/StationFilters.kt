@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -33,6 +34,8 @@ import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.ui.components.ChipRow
 import nyc.juliet.subwaysfornerds.ui.components.ChoiceChip
 import nyc.juliet.subwaysfornerds.ui.components.RouteBullet
+import nyc.juliet.subwaysfornerds.ui.components.RouteSymbolGeometry
+import nyc.juliet.subwaysfornerds.ui.components.routeBulletSide
 import nyc.juliet.subwaysfornerds.ui.theme.TextRoles
 import nyc.juliet.subwaysfornerds.ui.theme.palette
 
@@ -59,21 +62,29 @@ fun StationFilterRow(
 		VerticalDivider(Modifier.height(24.dp).padding(horizontal = 6.dp), color = palette.line)
 		ChipRow {
 			ChoiceChip("All", selectedRoutes.isEmpty(), onAllRoutes, Modifier.testTag("${tagPrefix}allLines"), contentDescription = "All lines")
+			val side = routeBulletSide(small = true)
 			routes.forEach { route ->
 				val on = route in selectedRoutes
+				// The ring clears a diamond's points as well as a circle, at every font size.
+				val padding = RouteSymbolGeometry.selectionPadding(Display.routeSymbol(route), side.value, SELECTION_RING).dp
 				Box(
-					Modifier.size(48.dp)
+					Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 						.clickable(role = Role.Checkbox) { onToggleRoute(route) }
-						.semantics { contentDescription = "Filter line ${Display.routeLabel(route)}"; selected = on }
+						.semantics { contentDescription = Display.routeFilterAccessibilityName(route); selected = on }
 						.testTag("${tagPrefix}routeFilter_$route"),
 					contentAlignment = Alignment.Center,
 				) {
 					Box(
-						Modifier.then(if (on) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier).padding(3.dp),
+						Modifier
+							// Unselected lines fade while another line filter is active. The faded layer
+							// includes the padding, so it does not cut off a diamond's points.
+							.then(if (selectedRoutes.isEmpty() || on) Modifier else Modifier.alpha(0.4f))
+							.then(if (on) Modifier.border(SELECTION_RING.dp, palette.accent, CircleShape) else Modifier)
+							.testTag("${tagPrefix}routeFilterRing_$route")
+							.padding(padding),
 						contentAlignment = Alignment.Center,
 					) {
-						// Unselected lines fade while another line filter is active.
-						RouteBullet(route, small = true, modifier = if (selectedRoutes.isEmpty() || on) Modifier else Modifier.alpha(0.4f))
+						RouteBullet(route, small = true, named = false)
 					}
 				}
 			}
@@ -108,3 +119,6 @@ private fun DirectionChip(option: DirectionOption, isSelected: Boolean, tag: Str
 		}
 	}
 }
+
+/** Stroke width of the ring around a selected line filter, in dp. */
+private const val SELECTION_RING = 2f

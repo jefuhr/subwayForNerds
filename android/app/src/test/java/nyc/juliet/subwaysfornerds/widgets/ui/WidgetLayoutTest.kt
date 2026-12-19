@@ -12,8 +12,8 @@ import org.junit.Test
 
 class WidgetLayoutTest {
 	private val now = 1_800_000_000.0
-	private fun row(direction: String, minutes: Int, cached: Boolean = false) = WidgetDeparture(
-		Departure(key = "$direction$minutes", tripKey = "t$direction$minutes", route = "Q", destination = if (direction == "NORTH") "96 St" else "Coney Island", direction = direction,
+	private fun row(direction: String, minutes: Int, cached: Boolean = false, route: String = "Q") = WidgetDeparture(
+		Departure(key = "$direction$minutes", tripKey = "t$direction$minutes", route = route, destination = if (direction == "NORTH") "96 St" else "Coney Island", direction = direction,
 			stopId = "D28", partId = "D28", area = "Brighton", time = now + minutes * 60, pattern = "Local", patternSource = "reported", location = "", feed = "gtfs-nqrw", timestamp = now - 20),
 		cached = cached,
 	)
@@ -38,6 +38,11 @@ class WidgetLayoutTest {
 		assertEquals(listOf("TO_NY", "TO_NJ"), WidgetLayout.columns(path, lockScreen = false).map { it.direction })
 	}
 
+	@Test fun rowsNameTheirLineTheWayTheBulletDoes() {
+		val description = WidgetLayout.rowDescription(row("NORTH", 5, route = "7X"), now, "12", "")
+		assertTrue(description, description.startsWith("Line 7 express to 96 St, Northbound"))
+		assertTrue(WidgetLayout.rowDescription(row("NORTH", 5, route = "SI"), now, "12", "").startsWith("Line SIR to "))
+	}
 	@Test fun rowsFitTheHeightAndRespectTheChosenLimit() {
 		assertEquals(3, WidgetLayout.rowsThatFit(heightDp = 150f, headerDp = 24f, footerDp = 0f, rowDp = 34f, limit = 0, maximum = 14))
 		assertEquals(2, WidgetLayout.rowsThatFit(heightDp = 400f, headerDp = 24f, footerDp = 14f, rowDp = 34f, limit = 2, maximum = 14))

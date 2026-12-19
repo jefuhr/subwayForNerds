@@ -312,6 +312,16 @@ class TrackMapModel(
 		fun routeOrder(route: String): Int = order.indexOf(route).let { if (it < 0) order.size else it }
 		private fun normalize(value: String): String = value.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
 		fun routeLabel(route: String): String = Display.displayRoute(route)
+		/** A line chip's name, the way the line's bullet and the board filters say it: "Line 6 express, shown". */
+		fun chipDescription(route: String, shown: Boolean): String = Display.routeAccessibilityName(route) + if (shown) ", shown" else ""
+		/** A train row's one name: "Line 7 express to 34 St-Hudson Yards", then its known details. */
+		fun trainDescription(route: String, destination: String, details: List<String?>): String =
+			(listOf("${Display.routeAccessibilityName(route)} to $destination") + details.filterNotNull()).joinToString(". ")
+		/** The row's map button: "Show line 6 express to Pelham Bay Park on the map". */
+		fun showOnMapDescription(route: String, destination: String): String {
+			val name = Display.routeAccessibilityName(route).let { if (it.startsWith("Line ")) "line " + it.removePrefix("Line ") else it }
+			return "Show $name to $destination on the map"
+		}
 		private val boroughs = mapOf("M" to "Manhattan", "B" to "Brooklyn", "Bk" to "Brooklyn", "Bx" to "Bronx", "Q" to "Queens", "SI" to "Staten Island", "NJ" to "New Jersey")
 		/** A readable borough, or null for a code this app does not know; codes are never shown as is. */
 		fun boroughName(code: String): String? = boroughs[code] ?: code.takeIf { it.length > 3 }

@@ -53,14 +53,14 @@ class RouteSymbolGeometryTest {
 		return padding - stroke - (RouteSymbolGeometry.drawnSide(symbol, frame.toFloat()) - frame) / 2
 	}
 
-	private val sides = listOf(26f, 30.3f, 34f, 36.666668f, 39f, 52f)
-	private val routes = listOf("6", "6X", "7X", "FX", "Q")
+	private val roundedSides = listOf(26f, 30.3f, 34f, 36.666668f, 39f, 52f)
+	private val ringRoutes = listOf("6", "6X", "7X", "FX", "Q")
 
 	@Test fun theRingClearsThePointsAfterComposeRoundsToPixels() {
 		// mdpi and up (every Android phone): the ring never touches the circle or a diamond's points.
 		// Rounding the padding and the stroke can take up to about 1 px off the 1 dp the padding budgets.
 		for (density in listOf(1f, 1.5f, 2f, 2.625f, 2.75f, 3f, 3.25f, 3.375f, 3.5f, 4f)) {
-			for (side in sides) for (route in routes) {
+			for (side in roundedSides) for (route in ringRoutes) {
 				val gap = ringGapPx(route, side, density)
 				assertTrue("$route at $side dp, density $density: gap $gap px", gap > 0f && gap >= density - 1f)
 			}
@@ -70,7 +70,7 @@ class RouteSymbolGeometryTest {
 	@Test fun atLowDensityTheRingCanTouchTheShape() {
 		// ldpi (0.75): 2 dp rounds to a 2 px stroke inside 2 px of padding, so a circle touches its ring
 		// and one diamond size overlaps by 0.07 px. Pinned here so a change at this density is deliberate.
-		val gaps = sides.flatMap { side -> routes.map { route -> Triple(route, side, ringGapPx(route, side, 0.75f)) } }
+		val gaps = roundedSides.flatMap { side -> ringRoutes.map { route -> Triple(route, side, ringGapPx(route, side, 0.75f)) } }
 		for ((route, side, gap) in gaps.filter { it.first == "6" || it.first == "Q" }) assertEquals("$route at $side dp", 0f, gap, 1e-4f)
 		assertEquals(-0.07f, gaps.minOf { it.third }, 0.005f)
 		assertTrue("No ring covers a shape by a visible amount at ldpi: $gaps", gaps.all { it.third > -0.5f })

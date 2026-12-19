@@ -11,9 +11,16 @@ const canonical = (html: string, target: string) => {
 	assert.ok(links[0].index! < html.indexOf("</head>"));
 };
 
-test("public app and privacy source declare one absolute canonical each", () => {
+test("public app, privacy and support sources declare one absolute canonical each", () => {
 	canonical(read("index.html"), site);
 	canonical(read("public/privacy.html"), site + "privacy.html");
+	canonical(read("public/support.html"), site + "support.html");
+});
+
+test("the service worker precaches support and serves it as a standalone document", () => {
+	const worker = read("public/sw.js");
+	assert.match(worker, /'support\.html'/);
+	assert.match(worker, /standalone = \['privacy\.html', 'support\.html'\]/);
 });
 
 test("privacy policy bytes except the canonical element remain the approved version with the MTA license wording", () => {

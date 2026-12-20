@@ -8,6 +8,48 @@ public struct Countdown: Sendable, Equatable {
 	public init(value: String, unit: String) { self.value = value; self.unit = unit }
 }
 
+/// How an MTA route symbol is drawn (issue #38): a circle, or a diamond for
+/// express service, with black letters only on the yellow N/Q/R/W.
+public struct RouteSymbol: Sendable, Equatable {
+	public let label: String
+	public let express: Bool
+	public let darkInk: Bool
+	public init(label: String, express: Bool, darkInk: Bool) { self.label = label; self.express = express; self.darkInk = darkInk }
+	public var accessibilityName: String { "Line \(spokenLabel)" }
+	var spokenLabel: String { "\(label)\(express ? " express" : "")" }
+}
+
+/// Sizes of a drawn route symbol. Every measure is proportional to the bullet's side,
+/// so the label and its circle or diamond grow together at every Dynamic Type size.
+public enum RouteBulletGeometry {
+	/// Sides at the default text size; the app scales them with the caption and body styles.
+	public static let smallSide = 25.0
+	public static let regularSide = 34.0
+	/// The diamond is drawn this far past each edge of its frame so it reads at the
+	/// same weight as the round bullets.
+	public static let diamondOverhang = 0.09
+	/// Letters fill about half the circle, like the MTA's; diamonds and three-letter names use less.
+	public static func labelSize(_ symbol: RouteSymbol, side: Double) -> Double {
+		side * 0.62 * (symbol.express ? 0.78 : 1) * (symbol.label.count > 1 ? 0.56 : 1)
+	}
+	/// Width and height of the drawn shape, point to point for a diamond.
+	public static func drawnSide(_ symbol: RouteSymbol, side: Double) -> Double {
+		symbol.express ? side * (1 + 2 * diamondOverhang) : side
+	}
+	/// Room a small bullet needs above and below beyond what a row gives it at the default
+	/// size: a diamond's points reach further past its frame as the side grows. Zero at the
+	/// default size and for circles, so default layouts are unchanged.
+	public static func extraPointRoom(_ symbol: RouteSymbol?, side: Double) -> Double {
+		guard let symbol, symbol.express else { return 0 }
+		return max(0, side - smallSide) * diamondOverhang
+	}
+	/// Padding between the bullet's frame and a selection ring of the given stroke width
+	/// that leaves a 1 pt gap around the drawn circle or the diamond's points.
+	public static func selectionPadding(_ symbol: RouteSymbol?, side: Double, ring: Double) -> Double {
+		(symbol.map { drawnSide($0, side: side) - side } ?? 0) / 2 + ring + 1
+	}
+}
+
 public struct RegionalRoute: Sendable, Equatable {
 	public let label: String
 	public let name: String
@@ -199,6 +241,14 @@ public enum Display {
 		["GS": "S", "FS": "S", "H": "S", "SI": "SIR"][route] ?? route
 	}
 
+	/// The MTA route symbol for a subway route; nil for PATH and NJ Transit, which use name badges.
+	public static func routeSymbol(_ route: String) -> RouteSymbol? {
+		guard regionalRoute(route) == nil, !route.hasPrefix("NJT-") else { return nil }
+		let express = route.count == 2 && route.hasSuffix("X")
+		let label = express ? String(route.prefix(1)) : displayRoute(route)
+		return RouteSymbol(label: label, express: express, darkInk: ["N", "Q", "R", "W"].contains(label))
+	}
+
 	public static func regionalRoute(_ route: String) -> RegionalRoute? {
 		switch route {
 		case "NJT-HBLR": RegionalRoute(label: "HBLR", name: "NJ Transit Hudson–Bergen Light Rail", colors: [0x70452B])
@@ -211,6 +261,23 @@ public enum Display {
 		case "PATH-JSQ-33-HOB": RegionalRoute(label: "JSQ–33 via HOB", name: "PATH JSQ–33 via HOB", colors: [0x4D92FB, 0xFF9900])
 		default: route.hasPrefix("PATH") ? RegionalRoute(label: "PATH", name: "PATH", colors: [0x62666B]) : nil
 		}
+	}
+
+	/// What VoiceOver calls a line everywhere it appears: "Line 6 express", "Line SIR",
+	/// or a regional route's full name, matching its bullet.
+	public static func routeAccessibilityName(_ route: String) -> String {
+		if let regional = regionalRoute(route) { return regional.name }
+		return "Line \(spokenRouteLabel(route))"
+	}
+
+	/// A board filter button's name, using the same rule: "Filter line 6 express".
+	public static func routeFilterAccessibilityName(_ route: String) -> String {
+		if let regional = regionalRoute(route) { return "Filter \(regional.name)" }
+		return "Filter line \(spokenRouteLabel(route))"
+	}
+
+	private static func spokenRouteLabel(_ route: String) -> String {
+		routeSymbol(route)?.spokenLabel ?? displayRoute(route)
 	}
 
 	public static func routeLabel(_ route: String) -> String {

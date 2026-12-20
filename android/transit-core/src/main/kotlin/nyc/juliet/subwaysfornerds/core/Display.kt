@@ -9,6 +9,11 @@ import kotlin.math.*
 enum class Freshness(val id: String) { LIVE("live"), STALE("stale"), EXPIRED("expired"), UNAVAILABLE("unavailable") }
 data class Countdown(val value: String, val unit: String)
 data class RegionalRoute(val label: String, val name: String, val colors: List<Long>)
+/** How an MTA route symbol is drawn (issue #38): a circle, or a diamond for express service, with black letters only on the yellow N/Q/R/W. */
+data class RouteSymbol(val label: String, val express: Boolean, val darkInk: Boolean) {
+	val accessibilityName: String get() = "Line $spokenLabel"
+	val spokenLabel: String get() = label + if (express) " express" else ""
+}
 data class VehiclePositionDisplay(val location: String, val age: String, val lastKnown: Boolean)
 object TransitLinks {
 	const val njtDepartures = "https://www.njtransit.com/dv-to"
@@ -101,6 +106,13 @@ open class DisplayRules {
 		return ranges.joinToString(", ")
 	}
 	fun displayRoute(route: String): String = mapOf("GS" to "S", "FS" to "S", "H" to "S", "SI" to "SIR")[route] ?: route
+	/** The MTA route symbol for a subway route; null for PATH and NJ Transit, which use name badges. */
+	fun routeSymbol(route: String): RouteSymbol? {
+		if (regionalRoute(route) != null || route.startsWith("NJT-")) return null
+		val express = route.length == 2 && route.endsWith("X")
+		val label = if (express) route.take(1) else displayRoute(route)
+		return RouteSymbol(label, express, label in setOf("N", "Q", "R", "W"))
+	}
 	fun regionalRoute(route: String): RegionalRoute? = when (route) {
 		"NJT-HBLR" -> RegionalRoute("HBLR", "NJ Transit Hudson–Bergen Light Rail", listOf(0x70452B))
 		"NJT-NLR" -> RegionalRoute("NLR", "NJ Transit Newark Light Rail", listOf(0x2767AD))
@@ -113,6 +125,11 @@ open class DisplayRules {
 		else -> if (route.startsWith("PATH")) RegionalRoute("PATH", "PATH", listOf(0x62666B)) else null
 	}
 	fun routeLabel(route: String): String = regionalRoute(route)?.label ?: displayRoute(route)
+	/** What TalkBack calls a line everywhere it appears: "Line 6 express", "Line SIR", or a regional route's full name, matching its bullet. */
+	fun routeAccessibilityName(route: String): String = regionalRoute(route)?.name ?: "Line ${spokenRouteLabel(route)}"
+	/** A board filter button's name, using the same rule: "Filter line 6 express". */
+	fun routeFilterAccessibilityName(route: String): String = regionalRoute(route)?.let { "Filter ${it.name}" } ?: "Filter line ${spokenRouteLabel(route)}"
+	private fun spokenRouteLabel(route: String): String = routeSymbol(route)?.spokenLabel ?: displayRoute(route)
 	fun directionLabel(direction: String): String = when (direction) { "NORTH" -> "Northbound"; "SOUTH" -> "Southbound"; "TO_NY" -> "To New York"; "TO_NJ" -> "To New Jersey"; "ALL" -> "All directions"; else -> "Direction unknown" }
 	fun stationMatches(station: Station, query: String): Boolean {
 		val boroughs = mapOf("NJ" to "New Jersey", "M" to "Manhattan", "B" to "Brooklyn", "Bk" to "Brooklyn", "Bx" to "Bronx", "Q" to "Queens", "SI" to "Staten Island")

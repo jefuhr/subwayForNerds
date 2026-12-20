@@ -377,8 +377,7 @@ private fun RouteFilter(map: TrackMapModel) {
 	ChipRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
 		ChoiceChip("All lines", map.routeFilter.isEmpty(), { map.clearRoutes() })
 		map.routes.forEach { route ->
-			val label = Display.displayRoute(route)
-			ChoiceChip(label, route in map.routeFilter, { map.toggleRoute(route) }, contentDescription = "Line $label${if (route in map.routeFilter) ", shown" else ""}")
+			ChoiceChip(Display.displayRoute(route), route in map.routeFilter, { map.toggleRoute(route) }, contentDescription = TrackMapModel.chipDescription(route, route in map.routeFilter))
 		}
 	}
 }
@@ -395,14 +394,14 @@ private fun TrainRow(map: TrackMapModel, row: TrackMapRow, marker: TrackMapMarke
 	val position = if (marker != null) TrackMapCertainty.position(train) else "Not on the map"
 	val freshness = TrackMapCertainty.freshness(row.evidence)
 	val reason = if (marker == null) train.reason ?: "No reliable current position" else null
-	val label = Display.displayRoute(train.route)
 	Row(
 		Modifier.fillMaxWidth().clickable { onOpen(train.key) }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("track-map-train-${train.key}")
-			.semantics(mergeDescendants = true) { contentDescription = listOfNotNull("Line $label to ${train.destination}", track, position, freshness, reason).joinToString(". ") },
+			.semantics(mergeDescendants = true) { contentDescription = TrackMapModel.trainDescription(train.route, train.destination, listOf(track, position, freshness, reason)) },
 		verticalAlignment = Alignment.CenterVertically,
 		horizontalArrangement = Arrangement.spacedBy(10.dp),
 	) {
-		RouteBullet(train.route, small = true)
+		// The row's description already starts with the line's name.
+		RouteBullet(train.route, small = true, named = false)
 		Column(Modifier.weight(1f)) {
 			Text(train.destination, style = TextRoles.subheadline.copy(fontWeight = FontWeight.SemiBold), color = palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
 			Text(track, style = TextRoles.caption, color = palette.ink, modifier = Modifier.testTag("track-map-track-certainty"))
@@ -411,7 +410,7 @@ private fun TrainRow(map: TrackMapModel, row: TrackMapRow, marker: TrackMapMarke
 			Text(freshness, style = TextRoles.caption, color = if (row.evidence.freshness == nyc.juliet.subwaysfornerds.core.TrackMapFreshness.LIVE) palette.muted else palette.warning)
 		}
 		if (marker != null) IconButton(onClick = { val topology = map.topology ?: return@IconButton; map.camera = TrackMapCamera.centered(marker.display.point, maxOf(map.camera?.scale ?: 0.0, TrackMapCamera.DETAIL_SCALE), topology.page) }) {
-			Icon(Icons.Filled.MyLocation, contentDescription = "Show line $label to ${train.destination} on the map", tint = palette.action)
+			Icon(Icons.Filled.MyLocation, contentDescription = TrackMapModel.showOnMapDescription(train.route, train.destination), tint = palette.action)
 		}
 	}
 }

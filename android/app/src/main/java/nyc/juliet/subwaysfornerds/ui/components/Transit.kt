@@ -9,12 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -63,60 +65,88 @@ import nyc.juliet.subwaysfornerds.core.TripChange
 import nyc.juliet.subwaysfornerds.ui.theme.TextRoles
 import nyc.juliet.subwaysfornerds.ui.theme.palette
 
-/** Official MTA line colors. Regional colors come from core's route table. */
+/**
+ * Official MTA line colors (data.ny.gov MTA Colors, 3uhz-sej2), matching the main Android app.
+ * Regional colors come from core's route table.
+ */
 fun routeColor(route: String): Color = when (route) {
-	"1", "2", "3" -> Color(0xFFEE352E)
-	"4", "5", "6", "6X" -> Color(0xFF00933C)
-	"7", "7X" -> Color(0xFFB933AD)
-	"A", "C", "E" -> Color(0xFF0039A6)
-	"B", "D", "F", "FX", "M" -> Color(0xFFFF6319)
-	"N", "Q", "R", "W" -> Color(0xFFFCCC0A)
-	"G" -> Color(0xFF6CBE45)
-	"J", "Z" -> Color(0xFF996633)
-	else -> Color(0xFF62666B)
+	"1", "2", "3" -> Color(0xFFD82233)
+	"4", "4X", "5", "5X", "6", "6X" -> Color(0xFF009952)
+	"7", "7X" -> Color(0xFF9A38A1)
+	"A", "C", "E" -> Color(0xFF0062CF)
+	"B", "D", "F", "FX", "M" -> Color(0xFFEB6800)
+	"N", "Q", "R", "W" -> Color(0xFFF6BC26)
+	"G" -> Color(0xFF799534)
+	"J", "Z" -> Color(0xFF8E5C33)
+	"L", "S", "GS", "FS", "H" -> Color(0xFF7C858C)
+	"SI", "SIR" -> Color(0xFF08179C)
+	else -> Color(0xFF7C858C)
 }
 
-/** Yellow, orange and light green bullets carry black letters, as on station signs. */
-fun routeInk(route: String): Color = if (route in setOf("N", "Q", "R", "W", "G", "B", "D", "F", "FX", "M")) Color.Black else Color.White
+/** Only the yellow N/Q/R/W bullets carry black letters, as on the MTA route symbols. */
+fun routeInk(route: String): Color = if (Display.routeSymbol(route)?.darkInk == true) Color.Black else Color.White
 fun regionalInk(route: String): Color = if (route.startsWith("PATH-") && route != "PATH-NWK-WTC") Color.Black else Color.White
 
-/** A subway bullet, or a PATH/light rail name badge. Text scales with the rider's font size. */
+/**
+ * A bullet's side at the rider's font size. The side follows the font scale like text does, so the
+ * letter, sized from the side, grows with it and the circle or diamond keeps its proportions.
+ */
 @Composable
-fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = false) {
+fun routeBulletSide(small: Boolean): Dp = with(LocalDensity.current) { (if (small) RouteSymbolGeometry.smallSide else RouteSymbolGeometry.regularSide).sp.toDp() }
+
+/**
+ * A subway bullet, or a PATH/light rail name badge. Text scales with the rider's font size.
+ * `named = false` hides it from accessibility where the control around it already says the line's name.
+ */
+@Composable
+fun RouteBullet(route: String, modifier: Modifier = Modifier, small: Boolean = false, named: Boolean = true) {
 	val regional = Display.regionalRoute(route)
+	val symbol = routeSymbolFor(route)
 	if (regional != null) {
 		val colors = regional.colors.map { Color(0xFF000000 or it) }
 		val fill = if (colors.size == 2) Brush.linearGradient(0f to colors[0], 0.5f to colors[0], 0.5f to colors[1], 1f to colors[1]) else Brush.linearGradient(listOf(colors[0], colors[0]))
-		Text(
-			regional.label,
-			style = (if (small) TextRoles.caption2 else TextRoles.caption).copy(fontWeight = FontWeight.Black),
-			color = regionalInk(route),
-			textAlign = TextAlign.Center,
-			modifier = modifier
-				.clip(RoundedCornerShape(7.dp))
-				.background(fill)
-				.padding(horizontal = 8.dp, vertical = if (small) 5.dp else 8.dp)
-				.clearAndSetSemantics { contentDescription = regional.name },
-		)
+		RouteBadge(regional.label, fill, regionalInk(route), if (named) regional.name else null, modifier, small)
+	} else if (!RouteSymbolGeometry.fitsInSymbol(symbol)) {
+		// An unknown route with a long name, such as a new NJ Transit line: a badge that fits its name.
+		RouteBadge(symbol.label, SolidColor(routeColor(route)), routeInk(route), if (named) symbol.accessibilityName else null, modifier, small)
 	} else {
-		val label = Display.displayRoute(route)
-		val size = if (small) 26.dp else 34.dp
+		val side = routeBulletSide(small)
+		// The letter is sized from the drawn side, so it cannot outgrow the frame at large font sizes.
+		val label = with(LocalDensity.current) { RouteSymbolGeometry.labelSize(symbol, side.value).dp.toSp() }
 		Box(
 			modifier
-				.defaultMinSize(minWidth = size, minHeight = size)
-				.background(routeColor(route), CircleShape)
-				.clearAndSetSemantics { contentDescription = "Line $label" },
+				.size(side)
+				.background(routeColor(route), if (symbol.express) RouteDiamondShape else CircleShape)
+				.testTag("routeBullet_$route")
+				.clearAndSetSemantics { if (named) contentDescription = symbol.accessibilityName },
 			contentAlignment = Alignment.Center,
 		) {
 			Text(
-				label,
+				symbol.label,
 				color = routeInk(route),
-				style = (if (small) TextRoles.caption else TextRoles.subheadline).copy(fontWeight = FontWeight.Black, fontSize = if (label.length > 1) (if (small) 10.sp else 13.sp) else (if (small) 13.sp else 17.sp)),
+				style = (if (small) TextRoles.caption else TextRoles.subheadline).copy(fontFamily = RouteFont, fontWeight = FontWeight.Bold, fontSize = label),
 				maxLines = 1,
-				modifier = Modifier.padding(horizontal = 3.dp),
+				softWrap = false,
+				modifier = Modifier.wrapContentSize(unbounded = true),
 			)
 		}
 	}
+}
+
+/** A name badge measured to its text, for PATH, light rail and route names too long for a circle. */
+@Composable
+private fun RouteBadge(label: String, fill: Brush, ink: Color, name: String?, modifier: Modifier, small: Boolean) {
+	Text(
+		label,
+		style = (if (small) TextRoles.caption2 else TextRoles.caption).copy(fontWeight = FontWeight.Black),
+		color = ink,
+		textAlign = TextAlign.Center,
+		modifier = modifier
+			.clip(RoundedCornerShape(7.dp))
+			.background(fill)
+			.padding(horizontal = 8.dp, vertical = if (small) 5.dp else 8.dp)
+			.clearAndSetSemantics { if (name != null) contentDescription = name },
+	)
 }
 
 /** Wraps bullets onto further lines instead of truncating them. */

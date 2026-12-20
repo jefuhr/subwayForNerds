@@ -7,6 +7,37 @@ class DisplayTest {
 	private val now = 1_800_000_000.0
 	private fun station(id: String) = Station(id, id, "M", listOf("A"), 40.7, -74.0)
 	private fun row(key: String, part: String = "one", time: Double? = now + 60) = Departure(key, "trip", "A", "Uptown", "NORTH", "stop", part, "platform", time, time, pattern = "Local", patternSource = "inferred", location = "", feed = "gtfs-ace", timestamp = now)
+	/** Drawn bullets must match the MTA's route symbols (issue #38). */
+	@Test fun expressRoutesAreDiamondsLabeledWithoutTheX() {
+		for ((route, label) in listOf("6X" to "6", "7X" to "7", "FX" to "F")) {
+			val symbol = Display.routeSymbol(route)!!
+			assertEquals(label, symbol.label); assertTrue(symbol.express); assertEquals("Line $label express", symbol.accessibilityName)
+		}
+		assertEquals(RouteSymbol("6", express = false, darkInk = false), Display.routeSymbol("6"))
+		assertEquals("S", Display.routeSymbol("GS")!!.label); assertEquals("SIR", Display.routeSymbol("SI")!!.label)
+		assertEquals("Line A", Display.routeSymbol("A")!!.accessibilityName)
+		assertNull(Display.routeSymbol("PATH-HOB-33")); assertNull(Display.routeSymbol("NJT-HBLR"))
+	}
+	@Test fun everyLineIsNamedTheWayItsBulletIs() {
+		assertEquals("Line 6 express", Display.routeAccessibilityName("6X"))
+		assertEquals("Line 6", Display.routeAccessibilityName("6"))
+		assertEquals("Line S", Display.routeAccessibilityName("GS"))
+		assertEquals("Line SIR", Display.routeAccessibilityName("SI"))
+		assertEquals("NJ Transit Hudson–Bergen Light Rail", Display.routeAccessibilityName("NJT-HBLR"))
+		assertEquals("PATH NWK–WTC", Display.routeAccessibilityName("PATH-NWK-WTC"))
+	}
+	@Test fun filterButtonsNameTheLineLikeItsBullet() {
+		assertEquals("Filter line 6 express", Display.routeFilterAccessibilityName("6X"))
+		assertEquals("Filter line 7 express", Display.routeFilterAccessibilityName("7X"))
+		assertEquals("Filter line F express", Display.routeFilterAccessibilityName("FX"))
+		assertEquals("Filter line 4", Display.routeFilterAccessibilityName("4"))
+		assertEquals("Filter line SIR", Display.routeFilterAccessibilityName("SI"))
+		assertEquals("Filter NJ Transit Hudson–Bergen Light Rail", Display.routeFilterAccessibilityName("NJT-HBLR"))
+	}
+	@Test fun onlyTheBroadwayLinesUseBlackLetters() {
+		val routes = listOf("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "C", "E", "B", "D", "F", "FX", "M", "G", "J", "Z", "L", "N", "Q", "R", "W", "GS", "FS", "H", "SI")
+		assertEquals(listOf("N", "Q", "R", "W"), routes.filter { Display.routeSymbol(it)!!.darkInk })
+	}
 	@Test fun predictionAndGpsClocksStayIndependent() {
 		assertEquals(Freshness.LIVE, TransitDisplay.freshness(now - 60, now, 60.0))
 		assertEquals(Freshness.STALE, TransitDisplay.freshness(now - 61, now, 60.0))

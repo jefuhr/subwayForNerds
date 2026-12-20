@@ -76,7 +76,7 @@ object WidgetLayout {
 		val arrival = arrival(row, now, format)
 		val when_ = if (arrival == "Passed") "estimate passed" else "arriving $arrival"
 		return listOf(
-			"${Display.routeLabel(row.route)} to ${row.destination}",
+			"${Display.routeAccessibilityName(row.route)} to ${row.destination}",
 			Display.directionLabel(row.departure.direction),
 			when_,
 			if (row.cached) "offline estimate" else "estimated arrival",

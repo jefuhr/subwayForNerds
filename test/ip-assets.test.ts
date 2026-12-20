@@ -9,6 +9,7 @@ import { join, relative } from 'node:path';
 // added here with its provenance, so an unlicensed one can't slip into a release unnoticed.
 const root = new URL('../', import.meta.url).pathname;
 const allowed: Record<string, string> = {
+	'android/app/src/main/res/font/tex_gyre_heros_bold.otf': 'TeX Gyre Heros Bold, GUST Font License (android/app/src/main/assets/licenses/GUST-FONT-LICENSE.txt)',
 	'public/fonts/lato-regular-latin.woff2': 'Lato, SIL Open Font License',
 	'public/fonts/lato-bold-latin.woff2': 'Lato, SIL Open Font License',
 	'public/fonts/lato-black-latin.woff2': 'Lato, SIL Open Font License',

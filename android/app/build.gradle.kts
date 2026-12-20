@@ -43,8 +43,8 @@ android {
 		applicationId = "nyc.juliet.subwaysfornerds"
 		minSdk = 31
 		targetSdk = 37
-		versionCode = 1
-		versionName = "0.8.0"
+		versionCode = 2
+		versionName = "1.0.1"
 		testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 		// Leaves out suites bound to another dedicated AVD; the Android Gradle plugin reports
 		// assumption skips as failures.

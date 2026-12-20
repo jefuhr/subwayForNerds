@@ -7,7 +7,9 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
+import android.os.Parcel
 import android.os.Process
+import android.util.Log
 import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +32,7 @@ import androidx.test.runner.lifecycle.Stage
 import androidx.work.WorkInfo
 import nyc.juliet.subwaysfornerds.core.Board
 import nyc.juliet.subwaysfornerds.core.Departure
+import nyc.juliet.subwaysfornerds.core.Display
 import nyc.juliet.subwaysfornerds.core.OfflineSettings
 import nyc.juliet.subwaysfornerds.core.Settings
 import nyc.juliet.subwaysfornerds.core.SourceState
@@ -49,6 +52,7 @@ import nyc.juliet.subwaysfornerds.widgets.ui.TransitWidgetReceiver
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -141,7 +145,7 @@ class WidgetHostAcceptanceTest {
 		val widget = bindWidget()
 		settleRefreshWork()
 		network.io { WidgetRuntime.boardSaved(context, fixture.unionBoard) }
-		awaitWidget(widget, "the live board") { it.showsUnionRows(fixture, cached = false) && it.descriptions.any { row -> row.startsWith("Q to ") } }
+		awaitWidget(widget, "the live board") { it.showsUnionRows(fixture, cached = false) && it.descriptions.any { row -> row.startsWith("Line Q to ") } }
 		assertColor(widget, "subway")
 		widget.save("01-before-theme-filter")
 
@@ -152,7 +156,7 @@ class WidgetHostAcceptanceTest {
 			AppWidgetHooks(context).settingsChanged()
 		}
 		val filtered = awaitWidget(widget, "the hello-kitty theme and the L-only filter") { rendered ->
-			rendered.rows().isNotEmpty() && rendered.rows().none { it.startsWith("Q to ") } && rendered.showsUnionRows(fixture, cached = false, routes = setOf("L")) && widget.background() matches "hello-kitty"
+			rendered.rows().isNotEmpty() && rendered.rows().none { it.startsWith("Line Q to ") } && rendered.showsUnionRows(fixture, cached = false, routes = setOf("L")) && widget.background() matches "hello-kitty"
 		}
 		assertTrue("Filtered widget keeps both directions: $filtered", filtered.rows().any { ", Northbound, " in it } && filtered.rows().any { ", Southbound, " in it })
 		widget.save("02-theme-filter")
@@ -231,6 +235,88 @@ class WidgetHostAcceptanceTest {
 		network.screenshot("02-ride-deep-link")
 	}
 
+	@Test
+	fun syntheticBoardDisplaysRouteBulletsInLightAndDarkThemes() {
+		val fixture = SyntheticTransit(network.deviceNow())
+		val station = fixture.busy.copy(routes = listOf("7", "7X", "Q", "W"))
+		val board = fixture.busyBoard.copy(station = station, departures = fixture.busyRows.filter { it.route in station.routes })
+		for ((label, theme) in listOf("light" to "nyc-ferry", "dark" to "subway")) {
+			prepare(Settings(theme = theme, favorites = listOf(station.id)), lastStation = station.id, catalog = listOf(station), boards = listOf(board))
+			network.installApp()
+			ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+				awaitCompose("the synthetic board with the 7 express filter in $label") {
+					texts("selectedStation").contains(station.name) &&
+						compose.onAllNodesWithTag("routeFilter_7X").fetchSemanticsNodes().isNotEmpty()
+				}
+				scenario.onActivity { activity -> assertEquals(theme, network.model(activity).settings.theme) }
+				assertNotNull("Full-screen $label board capture", network.screenshot("board-$label"))
+			}
+		}
+	}
+
+	/**
+	 * Every RemoteViews update crosses a one-way binder call to the host, which fails above about
+	 * half a megabyte (Launcher3 logged TransactionTooLargeException at about 625 KB). A busy board
+	 * draws a bullet in every row of every responsive size, so this measures the largest update.
+	 */
+	@Test
+	fun busyBoardUpdatesStayWellUnderTheBinderLimit() {
+		val fixture = SyntheticTransit(network.deviceNow())
+		network.evidence.note("coverage: synthetic busy board, ${fixture.busyRows.size} rows on ${fixture.busy.routes.size} lines, on the device clock; closed endpoint")
+		prepare(Settings(favorites = listOf(fixture.busy.id)), lastStation = fixture.busy.id, catalog = fixture.catalog + fixture.busy, boards = listOf(fixture.busyBoard))
+		network.installApp()
+		val widget = bindWidget()
+		settleRefreshWork()
+		// The cached copy may already show; only a newer update carrying the live board's marked rows counts.
+		val binderMark = markBinderLog()
+		val cachedUpdates = widget.view.updates
+		network.io { WidgetRuntime.boardSaved(context, fixture.liveBusyBoard) }
+		val live = try {
+			awaitWidget(widget, "the live busy board", 30_000) { rendered ->
+				val rows = rendered.rows()
+				rendered.updates > cachedUpdates && rendered.has(fixture.busy.name) && rendered.has("As of ${fixture.clock(fixture.source, true)}") &&
+					rows.size >= 6 && rows.all { LIVE_MARK in it && ", estimated arrival" in it } &&
+					rows.any { ", Northbound, " in it } && rows.any { ", Southbound, " in it }
+			}
+		} catch (error: AssertionError) {
+			val binder = runCatching { binderFailuresSince(binderMark) }.getOrElse { listOf("(${it.message})") }
+			network.evidence.note("live busy board did not render; binder failures since this run's mark: ${binder.takeLast(6)}")
+			throw AssertionError("${error.message}; binder failures: ${binder.takeLast(3)}")
+		}
+		val rows = live.rows()
+		assertEquals("Each train is described once: $rows", rows.size, rows.toSet().size)
+		val lineNames = fixture.busy.routes.map { Display.routeAccessibilityName(it) }.toSet()
+		assertTrue("Row bullets must not repeat the line name the row already says: ${live.descriptions}", live.descriptions.none { it in lineNames })
+		val failures = binderFailuresSince(binderMark)
+		assertTrue("No widget update may fail in the binder: $failures", failures.isEmpty())
+		val largest = widget.view.largestUpdate
+		network.evidence.note("live board delivered by update ${live.updates} of ${widget.view.updates} (cached copy before ${cachedUpdates + 1}); its size ${widget.view.lastUpdate} bytes, largest RemoteViews update $largest bytes")
+		widget.save("01-busy-board")
+		assertTrue("The largest widget update is $largest bytes; keep it under $MAX_UPDATE_BYTES", largest in 1 until MAX_UPDATE_BYTES)
+	}
+
+	/** Writes a line only this run can have written; binder failures are read from after it. */
+	private fun markBinderLog(): String = "sfn-binder-mark-${java.util.UUID.randomUUID()}".also { Log.i(BINDER_TAG, it) }
+
+	/**
+	 * Failed binder transactions logged after [mark] by this app or by system_server, which sends each
+	 * update on to the widget host (the oversized update failed there: "FAILED BINDER TRANSACTION (parcel size = …)").
+	 * Other processes are not counted. A missing log or a mark that has rolled out of the buffer is its own failure.
+	 */
+	private fun binderFailuresSince(mark: String): List<String> {
+		val log = try { network.shell("logcat -d -v threadtime") } catch (error: Exception) {
+			throw AssertionError("logcat is unavailable, so binder failures cannot be checked: $error")
+		}
+		val lines = log.lines()
+		val start = lines.indexOfLast { mark in it }
+		if (start < 0) throw AssertionError("logcat no longer holds this run's mark $mark (${lines.size} lines read), so binder failures cannot be checked")
+		val systemServer = runCatching { network.shell("pidof system_server").trim() }.getOrDefault("")
+		val pids = setOf(Process.myPid().toString(), systemServer).filter { it.isNotEmpty() }
+		return lines.drop(start + 1)
+			.filter { "FAILED BINDER TRANSACTION" in it || "TransactionTooLarge" in it }
+			.filter { line -> line.trim().split(Regex("\\s+")).getOrNull(2) in pids }
+	}
+
 	// MARK: Fixture
 
 	private fun prepare(settings: Settings, lastStation: String, catalog: List<Station>, boards: List<Board>, ride: TripDetail? = null) {
@@ -251,6 +337,14 @@ class WidgetHostAcceptanceTest {
 		val union = Station("e2e-synthetic-union", "Synthetic Union Sq", "M", listOf("L", "Q"), 40.7359, -73.9906)
 		val bedford = Station("e2e-synthetic-bedford", "Synthetic Bedford Av", "Bk", listOf("L"), 40.7172, -73.9567)
 		val catalog = listOf(union, bedford)
+		/** Ten lines, three trains each way: every responsive size fills its rows with bullets. */
+		val busy = Station("e2e-synthetic-busy", "Synthetic Times Sq", "M", listOf("1", "2", "3", "7", "7X", "N", "Q", "R", "W", "S"), 40.7557, -73.9871)
+		val busyRows = busy.routes.flatMapIndexed { i, route ->
+			listOf("NORTH", "SOUTH").flatMap { direction -> (0 until 3).map { k -> row(busy, route, if (direction == "NORTH") "Uptown $route" else "Downtown $route", direction, 120 + i * 37 + k * 600) } }
+		}
+		val busyBoard = board(busy, busyRows)
+		/** The same trains as the live refresh: every destination is marked, so cached rows cannot pass for live ones. */
+		val liveBusyBoard = board(busy, busyRows.map { it.copy(destination = it.destination + LIVE_MARK) })
 		val unionRows = listOf(
 			row(union, "L", "8 Av", "NORTH", 240), row(union, "Q", "96 St", "NORTH", 420), row(union, "L", "8 Av", "NORTH", 780),
 			row(union, "L", "Canarsie-Rockaway Pkwy", "SOUTH", 300), row(union, "Q", "Coney Island-Stillwell Av", "SOUTH", 540),
@@ -293,7 +387,7 @@ class WidgetHostAcceptanceTest {
 		val label = if (cached) ", offline estimate" else ", estimated arrival"
 		return expected.all { row ->
 			val direction = if (row.direction == "NORTH") "Northbound" else "Southbound"
-			rows().any { it.startsWith("${row.route} to ${row.destination}, $direction, arriving ${fixture.clock(row.time!!, false)}$label") }
+			rows().any { it.startsWith("${Display.routeAccessibilityName(row.route)} to ${row.destination}, $direction, arriving ${fixture.clock(row.time!!, false)}$label") }
 		} && expected.all { has(fixture.clock(it.time!!, false)) }
 	}
 
@@ -471,8 +565,16 @@ class WidgetHostAcceptanceTest {
 
 	private class RecordingHostView(context: Context) : AppWidgetHostView(context) {
 		@Volatile var updates = 0; private set
+		/** Bytes of the largest RemoteViews received, as parceled for the binder call that delivered it. */
+		@Volatile var largestUpdate = 0; private set
+		/** Bytes of the most recent RemoteViews received. */
+		@Volatile var lastUpdate = 0; private set
 		override fun updateAppWidget(remoteViews: RemoteViews?) {
 			super.updateAppWidget(remoteViews)
+			remoteViews?.let { views ->
+				val parcel = Parcel.obtain()
+				try { views.writeToParcel(parcel, 0); lastUpdate = parcel.dataSize(); largestUpdate = maxOf(largestUpdate, lastUpdate) } finally { parcel.recycle() }
+			}
 			updates += 1
 		}
 	}
@@ -482,6 +584,14 @@ class WidgetHostAcceptanceTest {
 		const val HOST_ID = 0x53464E45
 		const val WIDTH_DP = 320f
 		const val HEIGHT_DP = 380f
+		/** Appended to every destination on the live busy board. */
+		const val LIVE_MARK = " (live)"
+		const val BINDER_TAG = "SfnBinderGuard"
+		/**
+		 * One-way binder calls fail above about 512 KB. Before widget bullets were bitmaps this board's
+		 * update measured 255,944 bytes, so the limit leaves room for bitmaps without nearing the failure.
+		 */
+		const val MAX_UPDATE_BYTES = 400_000
 		val OFFLINE_REPORT = Regex("^Offline estimate · \\d+[smh] ago$")
 		val LAST_KNOWN_REPORT = Regex("^Last known times · \\d+[smh] ago$")
 	}

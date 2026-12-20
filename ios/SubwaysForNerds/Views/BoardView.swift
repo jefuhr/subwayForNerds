@@ -308,6 +308,8 @@ struct BoardFilterControls: View {
 	let clearRoutes: () -> Void
 	/// Prefixes accessibility identifiers so transfer controls stay distinct from the board's.
 	var identifierPrefix = ""
+	/// The small route bullet's side at the current text size, so the selection ring clears it.
+	@ScaledMetric(relativeTo: .caption) private var bulletSide = RouteBulletGeometry.smallSide
 	var body: some View {
 		HStack(spacing: 0) {
 			directionFilters
@@ -356,13 +358,13 @@ struct BoardFilterControls: View {
 					let on = selectedRoutes.contains(route)
 					Button { toggleRoute(route) } label: {
 						RouteBullet(route: route, small: true)
-							.padding(3)
+							.padding(RouteBulletGeometry.selectionPadding(Display.routeSymbol(route), side: bulletSide, ring: 2))
 							.overlay { Capsule().strokeBorder(app.theme.accent, lineWidth: 2).opacity(on ? 1 : 0) }
 							.opacity(selectedRoutes.isEmpty || on ? 1 : 0.4)
 							.frame(minWidth: 44, minHeight: 44)
 							.contentShape(Rectangle())
 					}
-					.buttonStyle(.plain).accessibilityLabel("Filter line \(Display.routeLabel(route))")
+					.buttonStyle(.plain).accessibilityLabel(Display.routeFilterAccessibilityName(route))
 					.accessibilityIdentifier(identifier("routeFilter_\(route)"))
 					.accessibilityAddTraits(on ? .isSelected : [])
 				}
@@ -493,6 +495,8 @@ struct DepartureRow: View {
 	var cached = false
 	var previous: Departure?
 	var showPlatform = false
+	/// The small bullet's side at the current text size, so an express diamond's points stay inside the row.
+	@ScaledMetric(relativeTo: .caption) private var bulletSide = RouteBulletGeometry.smallSide
 	/// Cached rows count down the saved prediction on the device clock and say so.
 	private var countdown: Countdown {
 		// An unassigned train has no saved prediction to count down from.
@@ -515,6 +519,7 @@ struct DepartureRow: View {
 	var body: some View {
 		HStack(alignment: .top, spacing: 8) {
 			RouteBullet(route: departure.route, small: true)
+				.padding(.vertical, RouteBulletGeometry.extraPointRoom(Display.routeSymbol(departure.route), side: bulletSide))
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(alignment: .top, spacing: 6) {
 					VStack(alignment: .leading, spacing: 1) {

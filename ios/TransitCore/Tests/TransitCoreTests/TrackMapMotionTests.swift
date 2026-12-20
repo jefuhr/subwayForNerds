@@ -231,9 +231,11 @@ struct TrackMapMotionTests {
 	}
 
 	@Test func routeColorsMatchTheBullets() {
-		#expect(TrackMapRoutes.color("4") == 0x00933C)
-		#expect(TrackMapRoutes.color("GS") == 0x62666B)
-		#expect(TrackMapRoutes.color("Q") == 0xFCCC0A)
+		#expect(TrackMapRoutes.color("4") == 0x009952)
+		#expect(TrackMapRoutes.color("GS") == 0x7C858C)
+		#expect(TrackMapRoutes.color("L") == 0x7C858C)
+		#expect(TrackMapRoutes.color("SI") == 0x08179C)
+		#expect(TrackMapRoutes.color("Q") == 0xF6BC26)
 		#expect(TrackMapRoutes.darkInk("Q"))
 		#expect(!TrackMapRoutes.darkInk("A"))
 	}

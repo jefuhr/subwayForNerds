@@ -7,6 +7,9 @@ import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetDeparture
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetSnapshot
 import kotlin.math.floor
 
+/** One line of a widget column: a group header or a train. */
+data class WidgetLine(val header: String? = null, val train: WidgetDeparture? = null)
+
 /**
  * Widget presentation rules, kept apart from Glance so they can be tested. Android widgets
  * show arrival clocks, which stay true between refreshes, beside the source report time.
@@ -45,6 +48,11 @@ object WidgetLayout {
 		val fit = if (rowDp <= 0f) maximum else floor(available / rowDp).toInt()
 		val cap = if (limit <= 0) maximum else minOf(limit, maximum)
 		return fit.coerceIn(1, maxOf(1, cap))
+	}
+
+	/** A column's lines in order: a header where the group changes, then its trains. */
+	fun lines(rows: List<WidgetDeparture>, headers: Boolean): List<WidgetLine> = rows.flatMapIndexed { index, row ->
+		if (headers && row.groupLabel != rows.getOrNull(index - 1)?.groupLabel) listOf(WidgetLine(header = row.groupLabel), WidgetLine(train = row)) else listOf(WidgetLine(train = row))
 	}
 
 	fun shows(display: WidgetDisplay, field: String): Boolean = field in display.fields

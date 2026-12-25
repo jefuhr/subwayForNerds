@@ -48,7 +48,11 @@ import nyc.juliet.subwaysfornerds.ui.DeepLink
 import nyc.juliet.subwaysfornerds.ui.DeepLinks
 import nyc.juliet.subwaysfornerds.ui.theme.AppTheme
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetRuntime
+import nyc.juliet.subwaysfornerds.widgets.ui.TransitWidget
 import nyc.juliet.subwaysfornerds.widgets.ui.TransitWidgetReceiver
+import nyc.juliet.subwaysfornerds.widgets.ui.WidgetBudget
+import nyc.juliet.subwaysfornerds.widgets.ui.WidgetLimits
+import nyc.juliet.subwaysfornerds.widgets.ui.WidgetPlan
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -273,6 +277,16 @@ class WidgetHostAcceptanceTest {
 		network.evidence.note("live board delivered by update ${live.updates} of ${widget.view.updates} (cached copy before ${cachedUpdates + 1}); its size ${widget.view.lastUpdate} bytes, largest RemoteViews update $largest bytes")
 		widget.save("01-busy-board")
 		assertTrue("The largest widget update is $largest bytes; keep it under $MAX_UPDATE_BYTES", largest in 1 until MAX_UPDATE_BYTES)
+		// The widget is never told about a dropped update, so its estimate must not come in under the real size.
+		val snapshot = WidgetRuntime.read(context)
+		val resources = context.resources
+		fun estimate(limits: WidgetLimits) = WidgetBudget.estimate(
+			TransitWidget.SIZES.map { WidgetPlan(snapshot, it.width.value, it.height.value, resources.configuration.fontScale, lockScreen = false, now = network.deviceNow(), limits = limits) },
+			resources.displayMetrics.density,
+		)
+		val limits = WidgetBudget.limits { estimate(it) }
+		network.evidence.note("${resources.configuration.densityDpi} dpi, ${resources.configuration.fontScale}x text: $limits, estimated ${estimate(limits)} bytes, sent ${widget.view.lastUpdate}")
+		assertTrue("Estimated ${estimate(limits)} bytes for an update of ${widget.view.lastUpdate}", estimate(limits) >= widget.view.lastUpdate)
 	}
 
 	/** Writes a line only this run can have written; binder failures are read from after it. */

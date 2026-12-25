@@ -1,0 +1,109 @@
+package nyc.juliet.subwaysfornerds.widgets.ui
+
+import nyc.juliet.subwaysfornerds.core.Departure
+import nyc.juliet.subwaysfornerds.core.WidgetDisplay
+import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetColumn
+import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetDeparture
+import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetSnapshot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Text size, large-text layout, row counts and payload of each widget size (issue #56). */
+class WidgetPlanTest {
+	private val now = 1_800_000_000.0
+	private val busyRoutes = listOf("1", "2", "3", "7", "7X", "N", "Q", "R", "W", "S")
+	private val sizes = TransitWidget.SIZES.map { it.width.value to it.height.value }
+
+	private fun row(direction: String, index: Int, route: String, track: String) = WidgetDeparture(
+		Departure(key = "$direction$index", tripKey = "t$direction$index", route = route, destination = "Coney Island-Stillwell Av", direction = direction,
+			stopId = "D28", partId = "D28", area = "Brighton", time = now + index * 60, pattern = "Local", patternSource = "reported", location = "", feed = "gtfs-nqrw", timestamp = now - 20),
+		cached = false, groupLabel = track,
+	)
+	private fun board(count: Int = 14, routes: List<String> = busyRoutes, groupedBy: String = "direction", display: WidgetDisplay = WidgetDisplay(), tracks: Int = 1) = WidgetSnapshot(
+		stationID = "44", stationName = "Times Sq-42 St", sourceTime = now - 20, generatedAt = now, estimated = false, groupedBy = groupedBy, display = display,
+		columns = listOf("NORTH", "SOUTH").map { direction -> WidgetColumn(direction, direction, (0 until count).map { row(direction, it, routes[it % routes.size], "Track ${it % tracks}") }) },
+	)
+	private fun plan(snapshot: WidgetSnapshot, width: Float, height: Float, fontScale: Float, limits: WidgetLimits = WidgetLimits()) =
+		WidgetPlan(snapshot, width, height, fontScale, lockScreen = false, now = now, limits = limits)
+	private fun estimate(snapshot: WidgetSnapshot, density: Float, fontScale: Float, limits: WidgetLimits = WidgetLimits()) =
+		WidgetBudget.estimate(sizes.map { (width, height) -> plan(snapshot, width, height, fontScale, limits) }, density)
+
+	@Test fun textStopsGrowingAt135PercentAfterTheSystemScalesIt() {
+		for ((fontScale, shown) in listOf(0.85f to 0.85f, 1f to 1f, 1.3f to 1.3f, 1.5f to 1.35f, 2f to 1.35f)) {
+			val large = WidgetMetrics(small = false, compact = false, fontScale = fontScale)
+			for ((size, base) in listOf(large.title to 15f, large.time to 15f, large.destination to 12.5f, large.detail to 10f, large.footer to 10f, large.groupHeader to 8f, large.dot to 7f)) {
+				assertEquals("$base dp at ${fontScale}x", base * shown, size, 0.01f)
+				// The launcher multiplies sp by the system scale, so this is what appears on screen.
+				assertEquals("$base dp on screen at ${fontScale}x", base * shown, large.sp(size).value * fontScale, 0.01f)
+			}
+			assertEquals("bullets follow text at ${fontScale}x", 20f * shown, large.bullet, 0.01f)
+		}
+		val small = WidgetMetrics(small = true, compact = true, fontScale = 2f)
+		assertEquals("small widgets keep their size", 13f, small.sp(small.title).value * 2f, 0.01f)
+	}
+
+	@Test fun largeTextMovesTheDestinationAndReportTimeBelowOnlyWhereTheyDoNotFit() {
+		for ((width, height) in sizes.filter { (width, height) -> width >= 170 && height >= 120 }) {
+			val usual = plan(board(), width, height, 1f)
+			assertFalse("$width x $height at 1x", usual.destinationBelow || usual.reportBelow)
+			for (fontScale in listOf(1.3f, 2f)) assertTrue("$width x $height at ${fontScale}x", plan(board(), width, height, fontScale).destinationBelow)
+		}
+		assertTrue("the report time squeezes the title out at 250 dp", plan(board(), 250f, 180f, 2f).reportBelow)
+		assertFalse("both fit at 320 dp", plan(board(), 320f, 380f, 2f).reportBelow)
+		val wide = plan(board(), 600f, 380f, 2f)
+		assertFalse("a wide column keeps one line", wide.destinationBelow || wide.reportBelow)
+		// A ride's title is only "Your ride", and its report time is already repeated below it.
+		assertFalse(plan(board().copy(rideKey = "ride"), 250f, 180f, 2f).reportBelow)
+	}
+
+	@Test fun theTallestSizeShowsFourteenTrainsAndFewerAtLargeText() {
+		assertEquals(14, plan(board(), 320f, 380f, 1f).rows)
+		assertEquals(28, plan(board(), 320f, 380f, 1f).trains().size)
+		assertEquals(6, plan(board(), 320f, 380f, 2f).rows)
+		assertEquals("a chosen count is still the limit", 3, plan(board(display = WidgetDisplay(trainsPerDirection = 3)), 320f, 380f, 1f).rows)
+	}
+
+	@Test fun everyGroupHeaderCountsTowardTheHeight() {
+		val lines = WidgetLayout.lines(listOf(row("NORTH", 0, "Q", "A"), row("NORTH", 1, "Q", "A"), row("NORTH", 2, "Q", "B")), headers = true)
+		assertEquals(listOf("A", null, null, "B", null), lines.map { it.header })
+		assertEquals(listOf("NORTH0", "NORTH1", "NORTH2"), lines.mapNotNull { it.train?.departure?.key })
+		assertTrue(WidgetLayout.lines(listOf(row("NORTH", 0, "Q", "A")), headers = false).all { it.header == null })
+		val one = plan(board(groupedBy = "track", tracks = 1), 320f, 380f, 1f)
+		val alternating = plan(board(groupedBy = "track", tracks = 2), 320f, 380f, 1f)
+		assertEquals(14, one.rows)
+		assertEquals("a header above every train leaves room for fewer", 9, alternating.rows)
+	}
+
+	@Test fun ordinaryUpdatesKeepFullQuality() {
+		val chosen = WidgetBudget.limits { estimate(board(), density = 2.625f, fontScale = 1f, limits = it) }
+		assertEquals(WidgetLimits(), chosen)
+	}
+
+	@Test fun oversizedUpdatesUseCoarserBulletsBeforeDroppingTrains() {
+		for (fontScale in listOf(1f, 1.3f, 2f)) for (dpi in listOf(420, 540, 567)) {
+			val density = dpi / 160f
+			val chosen = WidgetBudget.limits { estimate(board(), density, fontScale, it) }
+			assertTrue("$dpi dpi at ${fontScale}x: $chosen", estimate(board(), density, fontScale, chosen) <= WidgetBudget.MAX_BYTES)
+			assertEquals("$dpi dpi at ${fontScale}x keeps its trains", WidgetPlan.MAX_ROWS, chosen.rows)
+		}
+		assertTrue("the case that used to be sent anyway", estimate(board(), density = 567 / 160f, fontScale = 1f) > WidgetBudget.MAX_BYTES)
+		assertTrue(WidgetBudget.limits { estimate(board(), density = 567 / 160f, fontScale = 1f, limits = it) }.bitmapPx < WidgetLimits().bitmapPx)
+	}
+
+	@Test fun trainsDropOnlyWhenTheCoarsestBulletsAreStillTooMuch() {
+		assertEquals(WidgetLimits(40, 14), WidgetBudget.limits(100) { if (it.bitmapPx == 40) 100 else 101 })
+		assertEquals(WidgetLimits(72, 10), WidgetBudget.limits(100) { if (it.rows <= 10) 100 else 101 })
+		assertEquals("nothing fits, so send the least", WidgetLimits(40, 2), WidgetBudget.limits(100) { 101 })
+		assertEquals(4, plan(board(), 320f, 380f, 1f, WidgetLimits(rows = 4)).rows)
+	}
+
+	@Test fun aBulletCountsOnceHoweverManyRowsAndSizesDrawIt() {
+		val one = estimate(board(routes = listOf("Q")), density = 2f, fontScale = 1f)
+		val two = estimate(board(routes = listOf("Q", "N")), density = 2f, fontScale = 1f)
+		// The second line adds its 36 px bitmap once; the three small sizes show only the first train.
+		assertEquals(36 * 36 * 4, two - one)
+		assertEquals("a name badge is text", 0, estimate(board(routes = listOf("PATH-HOB-33")), 2f, 1f) - estimate(board(routes = listOf("PATH-HOB-33")), 3f, 1f))
+	}
+}

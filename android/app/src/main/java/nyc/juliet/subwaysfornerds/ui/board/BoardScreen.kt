@@ -65,7 +65,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -75,6 +77,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -158,20 +162,45 @@ fun BoardScreen(model: AppModel, open: (Route) -> Unit, selected: Route?, modifi
 						if (!scrolling) pages.getOrNull(pager.settledPage)?.let { if (it != model.stationID) model.selectStation(it, fromPager = true) }
 					}
 				}
-				HorizontalPager(state = pager, key = { pages.getOrElse(it) { "page-$it" } }, beyondViewportPageCount = 0, modifier = Modifier.fillMaxSize()) { page ->
-					val id = pages.getOrNull(page) ?: return@HorizontalPager
-					if (id == model.stationID) BoardPage(model, open, selected, bottomInset = 64.dp)
-					else StationPreview(model, id)
+				DockedPages(
+					dock = { modifier ->
+						PageDock(
+							pages = pages,
+							current = index,
+							name = model::stationName,
+							select = { target -> scope.launch { pager.animateScrollToPage(target) } },
+							modifier = modifier,
+						)
+					},
+				) { bottomInset ->
+					HorizontalPager(state = pager, key = { pages.getOrElse(it) { "page-$it" } }, beyondViewportPageCount = 0, modifier = Modifier.fillMaxSize()) { page ->
+						val id = pages.getOrNull(page) ?: return@HorizontalPager
+						if (id == model.stationID) BoardPage(model, open, selected, bottomInset = bottomInset)
+						else StationPreview(model, id)
+					}
 				}
-				PageDock(
-					pages = pages,
-					current = index,
-					name = model::stationName,
-					select = { target -> scope.launch { pager.animateScrollToPage(target) } },
-					modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-				)
 			}
 		}
+	}
+}
+
+/** From this font scale on, few rows fit on screen: nothing floats over them and the station name stays short. */
+private const val LARGE_TEXT_SCALE = 1.3f
+
+/**
+ * Station pages with their pager dock. The dock floats over the board, whose list gets the dock's
+ * measured height as its bottom inset so the last row scrolls clear. At large text the heading or a
+ * single train fills most of the screen and the dock would cover it, so it sits below the board instead.
+ */
+@Composable
+internal fun DockedPages(dock: @Composable (Modifier) -> Unit, pages: @Composable (bottomInset: Dp) -> Unit) {
+	val density = LocalDensity.current
+	val below = density.fontScale >= LARGE_TEXT_SCALE
+	// The dock's usual height until it is measured, so the board does not jump.
+	var dockHeight by remember { mutableStateOf(64.dp) }
+	Box(Modifier.fillMaxSize()) {
+		Box(Modifier.fillMaxSize().padding(bottom = if (below) dockHeight else 0.dp)) { pages(if (below) 0.dp else dockHeight) }
+		dock(Modifier.align(Alignment.BottomCenter).onSizeChanged { dockHeight = with(density) { it.height.toDp() } }.padding(vertical = 8.dp))
 	}
 }
 
@@ -229,7 +258,7 @@ private fun RouteRow(routes: List<String>) {
 
 /** One station's board list. */
 @Composable
-fun BoardPage(model: AppModel, open: (Route) -> Unit, selected: Route?, bottomInset: androidx.compose.ui.unit.Dp = 0.dp) {
+fun BoardPage(model: AppModel, open: (Route) -> Unit, selected: Route?, bottomInset: Dp = 0.dp) {
 	val scope = rememberCoroutineScope()
 	val listState = rememberLazyListState()
 	var refreshing by remember { mutableStateOf(false) }
@@ -321,12 +350,19 @@ private fun StationHeading(model: AppModel, open: (Route) -> Unit, external: Boo
 				.testTag("selectedStation"),
 			verticalAlignment = Alignment.CenterVertically,
 		) {
-			Text(model.station?.name ?: "Your next train", style = TextRoles.headline, modifier = Modifier.weight(1f, fill = false))
+			StationTitle(model.station?.name ?: "Your next train", Modifier.weight(1f, fill = false))
 			Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = palette.muted, modifier = Modifier.size(18.dp))
 		}
 		StationActions(model, open, external)
 		FavoriteStar(favorite, if (favorite) "Remove favorite station" else "Favorite this station", { model.toggleFavorite(model.stationID) }, Modifier.testTag("toggleFavorite"))
 	}
+}
+
+/** Two lines at most at large text, so a long name leaves room for trains. TalkBack still reads the whole name. */
+@Composable
+internal fun StationTitle(name: String, modifier: Modifier = Modifier) {
+	val lines = if (LocalDensity.current.fontScale >= LARGE_TEXT_SCALE) 2 else Int.MAX_VALUE
+	Text(name, style = TextRoles.headline, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = modifier)
 }
 
 /** Station info and alerts are icon buttons beside the favorite star. */

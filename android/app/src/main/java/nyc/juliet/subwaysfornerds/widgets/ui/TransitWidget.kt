@@ -41,6 +41,7 @@ import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.ColumnScope
 import androidx.glance.layout.Row
+import androidx.glance.layout.RowScope
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
@@ -68,6 +69,7 @@ import nyc.juliet.subwaysfornerds.ui.components.RouteSymbolGeometry
 import nyc.juliet.subwaysfornerds.ui.components.routeSymbolBitmap
 import nyc.juliet.subwaysfornerds.ui.theme.AppPalette
 import nyc.juliet.subwaysfornerds.ui.theme.AppTheme
+import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetColumn
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetDeparture
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetRuntime
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetSnapshot
@@ -184,11 +186,12 @@ private class WidgetColors(theme: AppTheme) {
 
 /** The same body for debug previews and screenshot tests, with a fixed clock and host category. */
 @Composable
-internal fun WidgetPreviewBody(snapshot: WidgetSnapshot, now: Double, lockScreen: Boolean) = WidgetBody(snapshot, now, lockScreen, setOf(LocalSize.current))
+internal fun WidgetPreviewBody(snapshot: WidgetSnapshot, now: Double, lockScreen: Boolean, maxBytes: Int = WidgetBudget.MAX_BYTES) =
+	WidgetBody(snapshot, now, lockScreen, setOf(LocalSize.current), maxBytes)
 
-/** Draws one size. [sizes] are all the sizes sent in the same update, which share one payload budget. */
+/** Draws one size. [sizes] are all the sizes sent in the same update, which share one payload budget of [maxBytes]. */
 @Composable
-private fun WidgetBody(snapshot: WidgetSnapshot, now: Double, forcedLockScreen: Boolean?, sizes: Set<DpSize>) {
+private fun WidgetBody(snapshot: WidgetSnapshot, now: Double, forcedLockScreen: Boolean?, sizes: Set<DpSize>, maxBytes: Int = WidgetBudget.MAX_BYTES) {
 	val context = LocalContext.current
 	val options = LocalAppWidgetOptions.current
 	val lockScreen = forcedLockScreen ?: (options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY, -1) == AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD)
@@ -196,7 +199,7 @@ private fun WidgetBody(snapshot: WidgetSnapshot, now: Double, forcedLockScreen: 
 	val size = LocalSize.current
 	val fontScale = context.resources.configuration.fontScale
 	val density = context.resources.displayMetrics.density
-	val limits = WidgetBudget.limits { choice -> WidgetBudget.estimate(sizes.map { WidgetPlan(snapshot, it.width.value, it.height.value, fontScale, lockScreen, now, choice) }, density) }
+	val limits = WidgetBudget.limits(maxBytes) { choice -> WidgetBudget.estimate(sizes.map { WidgetPlan(snapshot, it.width.value, it.height.value, fontScale, lockScreen, now, choice) }, density) }
 	val plan = WidgetPlan(snapshot, size.width.value, size.height.value, fontScale, lockScreen, now, limits)
 	val metrics = plan.metrics
 	val open = actionStartActivity(WidgetRuntime.navigationIntent(context, snapshot))
@@ -219,7 +222,7 @@ private fun WidgetBody(snapshot: WidgetSnapshot, now: Double, forcedLockScreen: 
 				WidgetPlan.Body.COLUMNS -> Columns(snapshot, colors, plan, now)
 			}
 			if (plan.reportBelow) Footer(snapshot, colors, metrics, now)
-			if (!plan.small && !lockScreen) snapshot.notice?.takeIf { size.height >= 250.dp }?.let {
+			if (!plan.small && !lockScreen) snapshot.notice?.takeIf { size.height.value >= WidgetPlan.NOTICE_HEIGHT }?.let {
 				Text(it, style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.footer)), maxLines = 1)
 			}
 		}
@@ -252,7 +255,7 @@ private fun Header(snapshot: WidgetSnapshot, colors: WidgetColors, plan: WidgetP
 				colorFilter = ColorFilter.tint(colors.muted), modifier = GlanceModifier.size(12.dp),
 			)
 		}
-		if (!plan.reportBelow) {
+		if (plan.reportInHeader) {
 			val showReport = WidgetLayout.shows(display, "updatedAt") || snapshot.estimated
 			WidgetLayout.reportLabel(snapshot, now)?.takeIf { showReport }?.let { label ->
 				Spacer(GlanceModifier.width(6.dp))
@@ -263,7 +266,7 @@ private fun Header(snapshot: WidgetSnapshot, colors: WidgetColors, plan: WidgetP
 		if (WidgetLayout.shows(display, "refreshButton") && !plan.lockScreen) {
 			Spacer(GlanceModifier.width(6.dp))
 			Box(
-				GlanceModifier.size(if (small) 26.dp else 30.dp).background(colors.accentTint).cornerRadius(15.dp).clickable(actionRunCallback<RefreshWidgetAction>())
+				GlanceModifier.size(metrics.button.dp).background(colors.accentTint).cornerRadius(15.dp).clickable(actionRunCallback<RefreshWidgetAction>())
 					.semantics { contentDescription = "Refresh departures" },
 				contentAlignment = Alignment.Center,
 			) {
@@ -287,51 +290,73 @@ private fun Footer(snapshot: WidgetSnapshot, colors: WidgetColors, metrics: Widg
 @Composable
 private fun ColumnScope.Columns(snapshot: WidgetSnapshot, colors: WidgetColors, plan: WidgetPlan, now: Double) {
 	val columns = WidgetLayout.columns(snapshot, plan.lockScreen)
-	val metrics = plan.metrics; val small = plan.small
-	Spacer(GlanceModifier.height(if (small) 4.dp else 6.dp))
-	Row(GlanceModifier.fillMaxWidth().defaultWeight()) {
+	Spacer(GlanceModifier.height(if (plan.small) 4.dp else 6.dp))
+	if (plan.stacked) Column(GlanceModifier.fillMaxWidth().defaultWeight()) {
+		columns.forEach { column -> DirectionTrains(GlanceModifier.fillMaxWidth(), column, snapshot, colors, plan, now) }
+	} else Row(GlanceModifier.fillMaxWidth().defaultWeight()) {
 		columns.forEachIndexed { index, column ->
-			if (index > 0) Spacer(GlanceModifier.width(if (small) 8.dp else 12.dp))
-			Row(GlanceModifier.defaultWeight().fillMaxHeight(), verticalAlignment = Alignment.Top) {
-				Text(
-					WidgetLayout.arrow(column.direction),
-					style = TextStyle(color = colors.accent, fontSize = metrics.sp(metrics.time), fontWeight = FontWeight.Bold),
-					modifier = GlanceModifier.semantics { contentDescription = column.label },
-				)
-				Spacer(GlanceModifier.width(3.dp))
-				Column(GlanceModifier.defaultWeight()) {
-					if (column.rows.isEmpty()) Text(if (small) "No matches" else "No matching trains", style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.detail)), maxLines = 1)
-					Stack(WidgetLayout.lines(column.rows.take(plan.rows), plan.groupHeaders)) { line ->
-						if (line.header != null) Text(line.header.uppercase(), style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.groupHeader), fontWeight = FontWeight.Medium), maxLines = 1)
-						if (line.train != null) TrainRow(line.train, colors, plan, snapshot.timeFormat, now, !plan.lockScreen || snapshot.lockScreen.showService)
-					}
-				}
+			if (index > 0) Spacer(GlanceModifier.width(plan.columnGap.dp))
+			DirectionTrains(GlanceModifier.defaultWeight().fillMaxHeight(), column, snapshot, colors, plan, now)
+		}
+	}
+}
+
+/** One direction: its arrow, then its trains. */
+@Composable
+private fun DirectionTrains(modifier: GlanceModifier, column: WidgetColumn, snapshot: WidgetSnapshot, colors: WidgetColors, plan: WidgetPlan, now: Double) {
+	val metrics = plan.metrics
+	Row(modifier, verticalAlignment = Alignment.Top) {
+		Text(
+			WidgetLayout.arrow(column.direction),
+			style = TextStyle(color = colors.accent, fontSize = metrics.sp(metrics.arrowSize(column.direction)), fontWeight = FontWeight.Bold),
+			modifier = GlanceModifier.semantics { contentDescription = column.label },
+		)
+		Spacer(GlanceModifier.width(WidgetPlan.ARROW_GAP.dp))
+		Column(GlanceModifier.defaultWeight()) {
+			if (column.rows.isEmpty()) Text(if (plan.small) "No matches" else "No matching trains", style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.detail)), maxLines = 1)
+			Stack(WidgetLayout.lines(column.rows.take(plan.rows), plan.groupHeaders)) { line ->
+				if (line.header != null) Text(line.header.uppercase(), style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.groupHeader), fontWeight = FontWeight.Medium), maxLines = 1)
+				if (line.train != null) TrainRow(line.train, colors, plan, snapshot.timeFormat, now)
 			}
 		}
 	}
 }
 
 @Composable
-private fun TrainRow(row: WidgetDeparture, colors: WidgetColors, plan: WidgetPlan, format: String, now: Double, showBullet: Boolean) {
-	val metrics = plan.metrics; val display = plan.display
+private fun TrainRow(row: WidgetDeparture, colors: WidgetColors, plan: WidgetPlan, format: String, now: Double) {
+	val metrics = plan.metrics
 	val detail = listOfNotNull(row.originLabel, (if (plan.lockScreen) row.lockDetail else row.homeDetail).takeIf { it.isNotEmpty() }).joinToString(" · ")
 	val arrival = WidgetLayout.arrival(row, now, format)
 	val description = WidgetLayout.rowDescription(row, now, format, detail)
 	Column(GlanceModifier.fillMaxWidth().padding(bottom = if (metrics.compact) 3.dp else 5.dp).semantics { contentDescription = description }) {
 		Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-			if (showBullet) { Bullet(row.route, plan, named = false); Spacer(GlanceModifier.width(4.dp)) }
-			if (!plan.destinationBelow && WidgetLayout.shows(display, "destination")) {
-				Text(row.destination, style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination), fontWeight = FontWeight.Medium), maxLines = 1, modifier = GlanceModifier.defaultWeight())
-			} else Spacer(GlanceModifier.defaultWeight())
+			BulletAndDestination(row.route, row.destination.takeIf { plan.destination == WidgetPlan.Destination.BESIDE && plan.fitsBeside(row.route) }, colors, plan, plan.showBullets, FontWeight.Medium)
 			Text(
 				arrival,
 				style = TextStyle(color = if (row.cached) colors.muted else colors.ink, fontSize = metrics.sp(if (arrival == "Passed") metrics.detail else metrics.time), fontWeight = FontWeight.Bold, textAlign = TextAlign.End),
 				maxLines = 1,
 			)
 		}
-		if (plan.destinationBelow && WidgetLayout.shows(display, "destination")) Text(row.destination, style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination)), maxLines = 1)
-		if (detail.isNotEmpty()) Text(detail, style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.detail)), maxLines = 1)
+		if (plan.destinationBelow) Text(row.destination, style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination)), maxLines = 1)
+		if (plan.showDetail && detail.isNotEmpty()) Text(detail, style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.detail)), maxLines = 1)
 	}
+}
+
+/**
+ * Everything before a row's clock. Exactly one child takes the leftover width, so the clock is
+ * measured first and a long name is what gets shortened: the destination, or else the badge.
+ */
+@Composable
+private fun RowScope.BulletAndDestination(route: String, destination: String?, colors: WidgetColors, plan: WidgetPlan, showBullet: Boolean, weight: FontWeight) {
+	val metrics = plan.metrics
+	val badge = showBullet && RouteSymbolGeometry.widgetBullet(route, named = false).badge != null
+	if (destination == null && badge) {
+		Box(GlanceModifier.defaultWeight().padding(end = metrics.bulletGap.dp), contentAlignment = Alignment.CenterStart) { Bullet(route, plan, named = false) }
+		return
+	}
+	if (showBullet) { Bullet(route, plan, named = false); Spacer(GlanceModifier.width(metrics.bulletGap.dp)) }
+	if (destination == null) Spacer(GlanceModifier.defaultWeight())
+	else Text(destination, style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination), fontWeight = weight), maxLines = 1, modifier = GlanceModifier.defaultWeight())
 }
 
 /** Merged rows for boards with both subway and PATH directions; each row keeps its direction. */
@@ -346,9 +371,8 @@ private fun ColumnScope.MixedBody(snapshot: WidgetSnapshot, colors: WidgetColors
 			val detail = listOfNotNull(WidgetLayout.shortDirection(row.departure.direction), row.originLabel).joinToString(" · ")
 			Column(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp).semantics { contentDescription = WidgetLayout.rowDescription(row, now, snapshot.timeFormat, detail) }) {
 				Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-					Bullet(row.route, plan, named = false)
-					Spacer(GlanceModifier.width(4.dp))
-					Text(if (WidgetLayout.shows(display, "destination")) row.destination else Display.routeLabel(row.route), style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination)), maxLines = 1, modifier = GlanceModifier.defaultWeight())
+					val destination = if (WidgetLayout.shows(display, "destination")) row.destination else Display.routeLabel(row.route)
+					BulletAndDestination(row.route, destination.takeIf { plan.fitsBeside(row.route) }, colors, plan, showBullet = true, FontWeight.Normal)
 					Text(WidgetLayout.arrival(row, now, snapshot.timeFormat), style = TextStyle(color = if (row.cached) colors.muted else colors.ink, fontSize = metrics.sp(metrics.time), fontWeight = FontWeight.Bold))
 				}
 				Text(detail, style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.detail)), maxLines = 1)
@@ -406,7 +430,7 @@ private fun Bullet(route: String, plan: WidgetPlan, named: Boolean = true) {
 		val fill = regional?.let { Color(0xFF000000 or it.colors.first()) } ?: routeColor(route)
 		val ink = if (regional != null) regionalInk(route) else routeInk(route)
 		Box(
-			GlanceModifier.height(diameter).background(ColorProvider(fill)).cornerRadius(diameter * 0.3f).padding(horizontal = 4.dp),
+			GlanceModifier.height(diameter).background(ColorProvider(fill)).cornerRadius(diameter * 0.3f).padding(horizontal = plan.metrics.badgePadding.dp),
 			contentAlignment = Alignment.Center,
 		) {
 			// A named badge reads as the line's full name, not its short label.

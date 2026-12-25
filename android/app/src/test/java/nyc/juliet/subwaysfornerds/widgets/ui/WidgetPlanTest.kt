@@ -16,14 +16,15 @@ class WidgetPlanTest {
 	private val busyRoutes = listOf("1", "2", "3", "7", "7X", "N", "Q", "R", "W", "S")
 	private val sizes = TransitWidget.SIZES.map { it.width.value to it.height.value }
 
-	private fun row(direction: String, index: Int, route: String, track: String) = WidgetDeparture(
+	private fun row(direction: String, index: Int, route: String, track: String, detail: String = "") = WidgetDeparture(
 		Departure(key = "$direction$index", tripKey = "t$direction$index", route = route, destination = "Coney Island-Stillwell Av", direction = direction,
 			stopId = "D28", partId = "D28", area = "Brighton", time = now + index * 60, pattern = "Local", patternSource = "reported", location = "", feed = "gtfs-nqrw", timestamp = now - 20),
-		cached = false, groupLabel = track,
+		cached = false, groupLabel = track, homeDetail = detail,
 	)
-	private fun board(count: Int = 14, routes: List<String> = busyRoutes, groupedBy: String = "direction", display: WidgetDisplay = WidgetDisplay(), tracks: Int = 1) = WidgetSnapshot(
+	private fun board(count: Int = 14, routes: List<String> = busyRoutes, groupedBy: String = "direction", display: WidgetDisplay = WidgetDisplay(), tracks: Int = 1,
+		directions: List<String> = listOf("NORTH", "SOUTH"), detail: String = "") = WidgetSnapshot(
 		stationID = "44", stationName = "Times Sq-42 St", sourceTime = now - 20, generatedAt = now, estimated = false, groupedBy = groupedBy, display = display,
-		columns = listOf("NORTH", "SOUTH").map { direction -> WidgetColumn(direction, direction, (0 until count).map { row(direction, it, routes[it % routes.size], "Track ${it % tracks}") }) },
+		columns = directions.map { direction -> WidgetColumn(direction, direction, (0 until count).map { row(direction, it, routes[it % routes.size], "Track ${it % tracks}", detail) }) },
 	)
 	private fun plan(snapshot: WidgetSnapshot, width: Float, height: Float, fontScale: Float, limits: WidgetLimits = WidgetLimits()) =
 		WidgetPlan(snapshot, width, height, fontScale, lockScreen = false, now = now, limits = limits)
@@ -47,7 +48,9 @@ class WidgetPlanTest {
 	@Test fun largeTextMovesTheDestinationAndReportTimeBelowOnlyWhereTheyDoNotFit() {
 		for ((width, height) in sizes.filter { (width, height) -> width >= 170 && height >= 120 }) {
 			val usual = plan(board(), width, height, 1f)
-			assertFalse("$width x $height at 1x", usual.destinationBelow || usual.reportBelow)
+			// 180 dp has room for neither at any text size: the title and destination used to be squeezed to nothing.
+			assertEquals("destination at $width x $height at 1x", width < 200, usual.destinationBelow)
+			assertEquals("report time at $width x $height at 1x", width < 200, usual.reportBelow)
 			for (fontScale in listOf(1.3f, 2f)) assertTrue("$width x $height at ${fontScale}x", plan(board(), width, height, fontScale).destinationBelow)
 		}
 		assertTrue("the report time squeezes the title out at 250 dp", plan(board(), 250f, 180f, 2f).reportBelow)
@@ -56,6 +59,43 @@ class WidgetPlanTest {
 		assertFalse("a wide column keeps one line", wide.destinationBelow || wide.reportBelow)
 		// A ride's title is only "Your ride", and its report time is already repeated below it.
 		assertFalse(plan(board().copy(rideKey = "ride"), 250f, 180f, 2f).reportBelow)
+	}
+
+	/** The cases issue #56's review measured with cut clocks, and the ones that were whole and must stay two columns. */
+	@Test fun directionsStackOnlyWhereTwoColumnsWouldCutAClock() {
+		val path = board(routes = listOf("PATH-HOB-33"), directions = listOf("TO_NY", "TO_NJ"))
+		for (fontScale in listOf(1f, 1.2f, 1.3f, 2f)) for (compact in listOf(true, false)) {
+			val subway = board(display = WidgetDisplay(compact = compact))
+			val large = fontScale > 1f
+			for ((width, height) in sizes) {
+				val case = "$width x $height at ${fontScale}x, compact $compact"
+				assertEquals("subway $case", width == 110f || width == 180f && height == 180f && large, plan(subway, width, height, fontScale).stacked)
+				if (compact) assertEquals("PATH $case", width <= 180f || width == 250f && height > 110f && large, plan(path, width, height, fontScale).stacked)
+			}
+		}
+	}
+
+	@Test fun stackedDirectionsEachKeepATrainAndDropWhatDoesNotFit() {
+		for (detail in listOf("", "Track 4 · R211A")) {
+			val smallest = plan(board(detail = detail), 110f, 110f, 2f)
+			assertEquals(1, smallest.rows)
+			assertFalse("no height for a second line each", smallest.destinationBelow || smallest.showDetail)
+			assertEquals(WidgetPlan.Destination.BESIDE, smallest.destination)
+		}
+		val path = board(routes = listOf("PATH-HOB-33"), directions = listOf("TO_NY", "TO_NJ"))
+		assertFalse("the badge, which names the line's ends, takes the room", plan(path, 110f, 110f, 1f).run { destinationBelow || fitsBeside("PATH-HOB-33") })
+		assertTrue(plan(path, 180f, 110f, 1f).run { destination == WidgetPlan.Destination.BESIDE && fitsBeside("PATH-HOB-33") })
+		// One very long name does not take the destination from the rows that have room for it.
+		val long = plan(board(routes = listOf("PATH-NWK-WTC", "PATH-JSQ-33-HOB"), directions = listOf("TO_NY", "TO_NJ"), display = WidgetDisplay(compact = false)), 250f, 180f, 2f)
+		assertEquals(WidgetPlan.Destination.BESIDE, long.destination)
+		assertTrue(long.fitsBeside("PATH-NWK-WTC") && !long.fitsBeside("PATH-JSQ-33-HOB"))
+		val medium = plan(board(), 180f, 180f, 1.2f)
+		assertEquals("two each beside beat one each below", WidgetPlan.Destination.BESIDE to 2, medium.destination to medium.rows)
+		val large = plan(board(), 180f, 180f, 2f)
+		assertEquals("one each has room for a full line", WidgetPlan.Destination.BELOW to 1, large.destination to large.rows)
+		assertTrue(plan(board(detail = "Track 4 · R211A"), 180f, 180f, 2f).showDetail)
+		val hidden = plan(board(display = WidgetDisplay(fields = listOf("stationName"))), 180f, 180f, 2f)
+		assertEquals("a hidden destination stays hidden", WidgetPlan.Destination.HIDDEN, hidden.destination)
 	}
 
 	@Test fun theTallestSizeShowsFourteenTrainsAndFewerAtLargeText() {

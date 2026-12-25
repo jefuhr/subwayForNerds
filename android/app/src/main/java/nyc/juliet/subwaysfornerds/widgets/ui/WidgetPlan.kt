@@ -25,6 +25,19 @@ internal class WidgetMetrics(val small: Boolean, val compact: Boolean, private v
 	val footer = (if (small) 9f else 10f) * scale
 	val groupHeader = 8f * scale
 	val dot = 7f * scale
+	val button = if (small) 26f else 30f
+	val bulletGap = if (small) 3f else 4f
+	val badgePadding = if (small) 3f else 4f
+	/** A five-character clock, or "Passed", in bold. */
+	val clockWidth = maxOf(time * 2.5f, detail * 3.4f)
+
+	/** Sideways arrows are twice as wide as upright ones, so they are drawn a little smaller. */
+	fun arrowSize(direction: String) = if (direction.startsWith("TO_")) destination else time
+	fun arrowWidth(direction: String) = arrowSize(direction) * (if (direction.startsWith("TO_")) 1f else 0.5f)
+
+	/** A round bullet is as wide as it is tall; a PATH or light rail badge is as wide as its name. */
+	fun bulletWidth(route: String): Float =
+		RouteSymbolGeometry.widgetBullet(route, named = false).badge?.let { it.length * bullet * 0.5f * 0.7f + 2 * badgePadding } ?: bullet
 
 	fun sp(dp: Float): TextUnit = (dp / fontScale).sp
 
@@ -60,58 +73,109 @@ internal class WidgetPlan(
 		else -> Body.COLUMNS
 	}
 
-	/** A narrow column at large text gives the destination its own line instead of squeezing it to a letter or two. */
-	val destinationBelow = small || metrics.largeText && destinationRoom() < metrics.destination * 4
+	private val columns = WidgetLayout.columns(snapshot, lockScreen)
+	private val rowWidth = width - PADDING_X
+	val columnGap = if (small) 8f else 12f
+	val showBullets = !lockScreen || snapshot.lockScreen.showService
+	private val arrow = columns.maxOf { metrics.arrowWidth(it.direction) } + ARROW_GAP
+	private val widestBullet = if (showBullets) columns.flatMap { it.rows }.maxOfOrNull { metrics.bulletWidth(it.route) + metrics.bulletGap } ?: 0f else 0f
+
+	/**
+	 * Two columns only where each holds its arrow, widest bullet and a whole clock. Elsewhere the
+	 * directions go one above the other at full width: an arrival with its minutes cut off is wrong, not just cramped.
+	 */
+	val stacked = body == Body.COLUMNS && arrow + widestBullet + metrics.clockWidth > (rowWidth - columnGap) / 2 + 0.5f
+
 	/** Where the title would be squeezed out by the report time beside it, the time moves below the trains. */
-	val reportBelow = small || lockScreen || snapshot.rideKey == null && metrics.largeText && titleRoom(WidgetLayout.reportLabel(snapshot, now)) < metrics.title * 6
+	val reportBelow = small || lockScreen || snapshot.rideKey == null && titleIsSqueezed(now)
+	/** A ride repeats its report time below its stops, so a header without room for it leaves it out. */
+	val reportInHeader = !reportBelow && !(snapshot.rideKey != null && titleIsSqueezed(now))
 	val groupHeaders = WidgetLayout.shows(display, "groupHeaders") && snapshot.groupedBy != "direction" && !small
+
+	private val hasDetail = columns.any { column -> column.rows.any { (if (lockScreen) it.lockDetail else it.homeDetail).isNotEmpty() || it.originLabel != null } }
+	private val arrangement = arrange()
+	/** Beside the bullet where [fitsBeside] allows, or on its own line. A row's spoken description always has it. */
+	val destination: Destination get() = arrangement.destination
+	val destinationBelow get() = destination == Destination.BELOW
+	/** The line with the track, car type or boarding station, left out where it would push a direction off the widget. */
+	val showDetail: Boolean get() = arrangement.detail
 
 	/** Trains per direction for two columns, or in all for one merged list. */
 	val rows: Int = when (body) {
-		Body.COLUMNS -> columnRows()
+		Body.COLUMNS -> maxOf(1, arrangement.rows)
 		Body.MIXED -> WidgetLayout.rowsThatFit(height - PADDING_Y, metrics.title * 1.6f, metrics.footer * 1.4f, metrics.rowHeight(false, true), display.trainsPerDirection, minOf(10, limits.rows))
 		else -> 0
 	}
 
+	/** Whether a row has room for its destination between this line's bullet and the clock. */
+	fun fitsBeside(route: String): Boolean = room(metrics.bulletWidth(route) + metrics.bulletGap) >= metrics.destination * MIN_DESTINATION
+
+	/** Width left in a row after its arrow, a bullet this wide and the clock. */
+	private fun room(bullet: Float): Float = (if (body == Body.COLUMNS && !stacked) (rowWidth - columnGap) / 2 else rowWidth) -
+		(if (body == Body.COLUMNS) arrow else 0f) - bullet - metrics.clockWidth
+
+	private class Arrangement(val destination: Destination, val detail: Boolean, val rows: Int)
+
+	private fun arrange(): Arrangement {
+		fun option(destination: Destination, detail: Boolean) = Arrangement(destination, detail, rowsThatFit(destination == Destination.BELOW, detail))
+		val room = room(widestBullet)
+		val wanted = WidgetLayout.shows(display, "destination")
+		if (!stacked) {
+			if (!wanted) return option(Destination.HIDDEN, hasDetail)
+			val beside = !small && room >= metrics.destination * (if (metrics.largeText) 4f else MIN_DESTINATION)
+			return option(if (beside) Destination.BESIDE else Destination.BELOW, hasDetail)
+		}
+		// Stacked directions share the height, so take what shows the most trains, then the most of each destination.
+		val besideOrHidden = if (wanted) Destination.BESIDE else Destination.HIDDEN
+		val allFitBeside = room >= metrics.destination * MIN_DESTINATION
+		for (detail in listOf(hasDetail, false).distinct()) {
+			val below = option(Destination.BELOW, detail)
+			val other = option(besideOrHidden, detail)
+			if (wanted && below.rows > 0 && (below.rows >= other.rows || !allFitBeside)) return below
+			if (other.rows > 0) return other
+		}
+		return option(besideOrHidden, false)
+	}
+
 	/** Every train this size draws, for its cost. */
 	fun trains(): List<WidgetDeparture> = when (body) {
-		Body.COLUMNS -> WidgetLayout.columns(snapshot, lockScreen).flatMap { it.rows.take(rows) }
+		Body.COLUMNS -> columns.flatMap { it.rows.take(rows) }
 		Body.MIXED -> WidgetLayout.mergedRows(snapshot).take(rows)
 		else -> emptyList()
 	}
 
-	private fun columnRows(): Int {
-		val columns = WidgetLayout.columns(snapshot, lockScreen)
-		val withDetail = columns.any { column -> column.rows.any { (if (lockScreen) it.lockDetail else it.homeDetail).isNotEmpty() || it.originLabel != null } }
-		val header = metrics.title * 1.6f + 6f
+	/** The most trains per direction that fit the height, or 0 when not even one each does. */
+	private fun rowsThatFit(destinationBelow: Boolean, detail: Boolean): Int {
+		val header = maxOf(metrics.title * 1.6f, metrics.button) + 6f
 		val footer = if (reportBelow) metrics.footer * 1.4f else 0f
-		val rowHeight = metrics.rowHeight(destinationBelow && WidgetLayout.shows(display, "destination"), withDetail)
-		val fit = WidgetLayout.rowsThatFit(height - PADDING_Y, header, footer, rowHeight, display.trainsPerDirection, minOf(if (lockScreen) 6 else MAX_ROWS, limits.rows))
-		if (!groupHeaders) return fit
-		// Every change of group adds a line, so count the headers these trains really have.
-		return (fit downTo 2).firstOrNull { count ->
-			columns.all { column ->
+		val notice = if (!small && !lockScreen && snapshot.notice != null && height >= NOTICE_HEIGHT) metrics.footer * 1.4f else 0f
+		val available = height - PADDING_Y - header - footer - notice
+		val rowHeight = metrics.rowHeight(destinationBelow, detail)
+		val maximum = minOf(if (lockScreen) 6 else MAX_ROWS, limits.rows)
+		val cap = if (display.trainsPerDirection <= 0) maximum else minOf(display.trainsPerDirection, maximum)
+		return (cap downTo 1).firstOrNull { count ->
+			// Every change of group adds a line, so count the headers these trains really have.
+			val heights = columns.map { column ->
 				val shown = column.rows.take(count)
-				shown.size * rowHeight + headerCount(shown) * metrics.groupHeader * 1.5f <= height - PADDING_Y - header - footer
+				if (shown.isEmpty()) metrics.detail * 1.35f else shown.size * rowHeight + headerCount(shown) * metrics.groupHeader * 1.5f
 			}
-		} ?: 1
+			(if (stacked) heights.sum() else heights.max()) <= available
+		} ?: 0
 	}
 
 	private fun headerCount(rows: List<WidgetDeparture>) = WidgetLayout.lines(rows, groupHeaders).count { it.header != null }
 
 	/** Text lines beyond a train's own row: group headers, and details under a train. */
 	fun extraLines(): Int = when (body) {
-		Body.COLUMNS -> WidgetLayout.columns(snapshot, lockScreen).sumOf { column ->
+		Body.COLUMNS -> columns.sumOf { column ->
 			val shown = column.rows.take(rows)
-			headerCount(shown) + shown.count { (if (lockScreen) it.lockDetail else it.homeDetail).isNotEmpty() || it.originLabel != null }
+			headerCount(shown) + if (!showDetail) 0 else shown.count { (if (lockScreen) it.lockDetail else it.homeDetail).isNotEmpty() || it.originLabel != null }
 		}
 		Body.MIXED -> rows
 		else -> 0
 	}
 
-	/** Width left for a destination between the bullet and a five-character clock in one of two columns. */
-	private fun destinationRoom(): Float =
-		(width - PADDING_X - 12f) / 2 - (metrics.time * 0.6f + 3f) - (metrics.bullet + 4f) - textWidth(5, metrics.time)
+	private fun titleIsSqueezed(now: Double) = titleRoom(WidgetLayout.reportLabel(snapshot, now)) < metrics.title * (if (metrics.largeText) 6f else 5f)
 
 	/** Width left for the title beside the location icon, the report time and the refresh button. */
 	private fun titleRoom(label: String?): Float {
@@ -122,11 +186,17 @@ internal class WidgetPlan(
 	private fun textWidth(characters: Int, size: Float) = characters * size * 0.56f
 
 	enum class Body { MESSAGE, RIDE, MIXED, COLUMNS }
+	enum class Destination { BESIDE, BELOW, HIDDEN }
 
 	companion object {
 		const val MAX_ROWS = 14
 		const val PADDING_X = 24f
 		const val PADDING_Y = 20f
+		const val ARROW_GAP = 3f
+		/** The notice gets a line of its own from this height. */
+		const val NOTICE_HEIGHT = 250f
+		/** The least width worth starting a destination in, in multiples of its text size: about four letters. */
+		const val MIN_DESTINATION = 2.5f
 		/** Glance silently drops every child of a Column after the tenth. */
 		const val MAX_CHILDREN = 10
 	}
@@ -142,8 +212,8 @@ internal class WidgetPlan(
 internal object WidgetBudget {
 	/** One-way binder calls fail above about 512 KB; the rest is room for what this only estimates. */
 	const val MAX_BYTES = 400_000
-	/** A train's views and text. A busy board's 66 rows measured 324,472 bytes, about 95,000 of them bitmaps. */
-	private const val ROW_BYTES = 3_300
+	/** A train's views and text: about 3,300 on API 31, the largest measured, and some room for longer names. */
+	private const val ROW_BYTES = 3_500
 	private const val LINE_BYTES = 700
 	/** The header, columns and actions of one size. */
 	private const val SIZE_BYTES = 2_500

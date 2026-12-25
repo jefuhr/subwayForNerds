@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.Parcel
 import android.os.Process
@@ -14,6 +15,7 @@ import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -287,6 +289,10 @@ class WidgetHostAcceptanceTest {
 		val limits = WidgetBudget.limits { estimate(it) }
 		network.evidence.note("${resources.configuration.densityDpi} dpi, ${resources.configuration.fontScale}x text: $limits, estimated ${estimate(limits)} bytes, sent ${widget.view.lastUpdate}")
 		assertTrue("Estimated ${estimate(limits)} bytes for an update of ${widget.view.lastUpdate}", estimate(limits) >= widget.view.lastUpdate)
+		// At 540 and 567 dpi this board is over budget at full quality, so the delivered bullets show whether the limits were used.
+		val drawn = widget.bulletPixels()
+		network.evidence.note("delivered bullets are $drawn px")
+		assertTrue("Delivered bullets are $drawn px, over the ${limits.bitmapPx} px limit", drawn.isNotEmpty() && drawn.all { it <= limits.bitmapPx })
 	}
 
 	/** Writes a line only this run can have written; binder failures are read from after it. */
@@ -518,6 +524,9 @@ class WidgetHostAcceptanceTest {
 			}
 			return color
 		}
+
+		/** Sides of the line bullets in the delivered widget, in pixels. */
+		fun bulletPixels(): Set<Int> = onMain { visible(view).filterIsInstance<ImageView>().mapNotNull { (it.drawable as? BitmapDrawable)?.bitmap?.width }.toSet() }
 
 		/** The whole widget's tap target: the largest clickable view. */
 		fun openTarget(): View = onMain { visible(view).filter { it.hasOnClickListeners() }.maxByOrNull { it.width * it.height } } ?: throw AssertionError("The widget has no tap target: ${rendered()}")

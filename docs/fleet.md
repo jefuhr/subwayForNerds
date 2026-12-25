@@ -90,8 +90,36 @@ npm run fleet:db -- backup state/fleet.sqlite /absolute/path/fleet-snapshot.sqli
 npm run fleet:db -- check /absolute/path/fleet-snapshot.sqlite
 ```
 
-The destination must not exist. `VACUUM INTO` includes committed WAL content;
-copying only a live `.sqlite` file does not. To restore, stop the subway service
+The destination must not exist. `VACUUM INTO` includes committed WAL content and
+omits free pages; copying only a live `.sqlite` file does not include the WAL.
+Both commands require an initialized version 1 fleet schema and a clean integrity
+check. A backup also needs free space for the copied data plus 2 GiB on the
+destination filesystem. It is written to a private `.fleet-backup-*` directory
+beside the destination, synced, verified, and only then linked to the requested
+path. A failed or interrupted backup leaves nothing at that path. If the link
+fails, for example on a filesystem without hard links, the command exits with an
+error and prints where it kept the verified copy.
+
+An open read snapshot prevents the live WAL from being reused, so the source is
+read in a separate process that is stopped if:
+
+- the read takes longer than `SFN_FLEET_DB_TIMEOUT_SECONDS` (default 1200)
+- the live WAL grows by more than `SFN_FLEET_DB_WAL_GROWTH_MB` (default 512)
+- the command receives `SIGINT`, `SIGTERM` or `SIGHUP`
+
+The first two are sampled once per second and are not hard caps. They stop
+applying once the source is closed, while the private copy is verified. Time a
+real backup before relying on the default deadline and raise it if needed. Event
+cleanup can defer until its next daily run if it overlaps a backup, so avoid
+running them together. Run routine integrity checks on a backup, not on the live
+database.
+
+`SIGKILL` cannot be handled. It leaves the private directory behind, and the
+reader can keep its snapshot open until its current SQLite call returns. Later
+backups to the same directory report such directories with their size but never
+remove them. Confirm that no backup is running before deleting one.
+
+To restore, stop the subway service
 when deployment is explicitly authorized, preserve the existing state directory,
 and use the backup command with the snapshot as input and a fresh database path
 in a new state directory. Point `STATE_DIR` there and restart. Do not overwrite or

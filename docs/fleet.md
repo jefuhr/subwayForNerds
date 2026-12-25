@@ -101,11 +101,24 @@ only a live `.sqlite` file does not include the WAL.
 The copy is written to a private `.fleet-backup-*` directory beside the
 destination, made standalone, synced and checked, and only then linked to the
 requested path. Damaged source pages are copied unchanged, so checking the copy
-also checks the source snapshot. A failed or interrupted backup leaves nothing at
-the requested path. If publishing fails, for example on a filesystem without hard
-links, the command exits with an error and prints where it kept the verified
-copy. That copy can be used as the input of another backup. Never choose a
-destination inside a `.fleet-backup-*` directory; the command refuses it.
+also checks the source snapshot. If publishing fails, for example on a filesystem
+without hard links, the command exits with an error and prints where it kept the
+verified copy. That copy can be used as the input of another backup.
+
+Give each backup a new, empty destination directory that nothing else writes to
+until the command has finished:
+
+```sh
+mkdir -m 700 /absolute/path/fleet-2026-01-31
+npm run fleet:db -- backup state/fleet.sqlite /absolute/path/fleet-2026-01-31/fleet.sqlite
+```
+
+The command refuses an existing destination and one inside a `.fleet-backup-*`
+directory. It also exits with an error if it finds that the private copy, the
+destination or its sidecar names changed before it finished. These checks catch
+accidents, but separate file operations cannot be made atomic. A process that
+replaces files in the private directory, or adds sidecars after the last check, can
+still damage the result. Trust a backup only if the command succeeded.
 
 An open read snapshot prevents the live WAL from being reused. Only one backup or
 check can read a live database at a time, enforced through an empty
@@ -115,7 +128,8 @@ read in a separate process that is killed when:
 - the live read takes `SFN_FLEET_DB_LIVE_READ_SECONDS` (default 1200)
 - the active frames in the live WAL exceed `SFN_FLEET_DB_WAL_LIMIT_MB` (default
   512), or the WAL cannot be measured
-- the whole command takes `SFN_FLEET_DB_JOB_SECONDS` (default 3600)
+- the reader runs for `SFN_FLEET_DB_JOB_SECONDS` (default 3600), including the
+  verification of the copy but not the final linking and cleanup
 - the command receives `SIGINT`, `SIGTERM` or `SIGHUP`
 
 The WAL limit is also checked before the source is opened. SQLite versions before

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -268,7 +268,9 @@ test('the default live-read limits are 1200 seconds and 512 MiB', async t => {
 	}
 });
 
-test('the WAL limit counts active frames, including those written into reused space', async t => {
+const [sqliteMajor, sqliteMinor] = process.versions.sqlite!.split('.').map(Number);
+const countsFrames = sqliteMajor > 3 || (sqliteMajor === 3 && sqliteMinor >= 51);
+test('the WAL limit counts active frames, including those written into reused space', { skip: !countsFrames && 'needs SQLite 3.51' }, async t => {
 	const { dir, source, output } = await fixture(t);
 	const db = new DatabaseSync(source);
 	try {
@@ -283,6 +285,19 @@ test('the WAL limit counts active frames, including those written into reused sp
 		await assertStopped(job, started, dir, output, /live WAL is over 1 MiB/);
 		assert.equal(db.prepare('SELECT count(*) AS n FROM filler').get()!.n, 3);
 		assertCheckpoints(db);
+	} finally { db.close(); }
+});
+
+test('SQLite before 3.51 counts the whole WAL file and is never asked to checkpoint', async t => {
+	const { dir, source, output } = await fixture(t);
+	const db = new DatabaseSync(source);
+	try {
+		db.exec('PRAGMA wal_autocheckpoint=0; INSERT INTO filler VALUES(zeroblob(3000000)); PRAGMA wal_checkpoint(PASSIVE)');
+		const result = await run(['backup', source, output], inject(dir, 'old-sqlite', { SFN_FLEET_DB_WAL_LIMIT_MB: '1' }));
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /live WAL is over 1 MiB/);
+		assert.equal(existsSync(join(dir, 'checkpointed')), false);
+		assert.equal((await run(['backup', source, output], inject(dir, 'old-sqlite', { SFN_FLEET_DB_WAL_LIMIT_MB: '8' }))).code, 0);
 	} finally { db.close(); }
 });
 
@@ -377,21 +392,25 @@ test('a backup that would use the free-space reserve is refused before copying',
 	assert.deepEqual(await staging(dir), []);
 });
 
-test('leftover SQLite sidecars at the destination are refused, preserved and never replayed', async t => {
-	const { dir, source, output } = await fixture(t);
-	// Another copy of the same database leaves a WAL that deletes its cars.
+// Write the WAL of another copy of the same database that deletes its cars.
+async function staleWal(dir: string, source: string, target: string) {
 	const other = join(dir, 'other.sqlite');
 	assert.equal((await run(['backup', source, other])).code, 0);
 	const db = new DatabaseSync(other);
 	db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE stale(id TEXT); DELETE FROM cars');
-	await copyFile(other + '-wal', output + '-wal');
+	await copyFile(other + '-wal', target);
 	db.close();
-	const wal = await readFile(output + '-wal');
+	return readFile(target);
+}
+
+test('leftover SQLite sidecars at the destination are refused, preserved and never replayed', async t => {
+	const { dir, source, output } = await fixture(t);
+	const wal = await staleWal(dir, source, output + '-wal');
 	const refused = await run(['backup', source, output]);
 	assert.equal(refused.code, 1, 'a backup was published beside another database\'s WAL');
 	assert.match(refused.stderr, /backup\.sqlite-wal exists/);
 	assert.equal(existsSync(output), false);
-	assert.deepEqual(await readFile(output + '-wal'), wal);
+	assert.ok(wal.equals(await readFile(output + '-wal')));
 	await rm(output + '-wal');
 
 	for (const suffix of ['-shm', '-journal']) {
@@ -423,6 +442,7 @@ for (const suffix of ['', '-wal']) {
 		assert.match(result.stderr, /Could not publish the backup.*exists.*verified copy kept at .*snapshot\.sqlite/s);
 		assert.equal(await readFile(output + suffix, 'utf8'), 'another file');
 		if (suffix) assert.equal(existsSync(output), false);
+		assert.equal(existsSync(join(dir, 'publishing')), false, 'the public name must not appear, even briefly');
 		// The kept copy remains usable as a recovery source.
 		const kept = join(job.stage, 'snapshot.sqlite'), recovered = join(dir, 'recovered.sqlite');
 		assert.equal((await run(['check', kept])).code, 0);
@@ -431,6 +451,115 @@ for (const suffix of ['', '-wal']) {
 		assert.equal(existsSync(kept), true);
 	});
 }
+
+for (const fault of ['file-after-publish', 'links-after-publish']) {
+	test(`withdrawing a failed publication never removes another job's entry: ${fault}`, async t => {
+		const { dir, source, output } = await fixture(t);
+		const prior = join(dir, 'prior.sqlite');
+		await writeFile(prior, 'another job');
+		const result = await run(['backup', source, output], inject(dir, fault));
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /not the verified copy/);
+		assert.equal(await readFile(output, 'utf8'), 'another job');
+		assert.equal(await readFile(prior, 'utf8'), 'another job');
+	});
+}
+
+async function assertKeptCopy(dir: string, stderr: string) {
+	const [stage] = await staging(dir);
+	const kept = join(stage, 'snapshot.sqlite');
+	assert.ok(stderr.includes(`verified copy kept at ${kept}`), stderr);
+	assert.equal((await run(['check', kept])).code, 0);
+}
+
+test('publication never replaces a file created at the last instant', async t => {
+	const { dir, source, output } = await fixture(t);
+	const result = await run(['backup', source, output], inject(dir, 'destination-at-publish'));
+	assert.equal(await readFile(output, 'utf8'), 'another job');
+	assert.equal(result.code, 1);
+	await assertKeptCopy(dir, result.stderr);
+});
+
+test('a sidecar created at the last instant withdraws the backup instead of reporting success', async t => {
+	const { dir, source, output } = await fixture(t);
+	const wal = await staleWal(dir, source, join(dir, 'saved-wal'));
+	const result = await run(['backup', source, output], inject(dir, 'sidecar-at-publish'));
+	assert.equal(result.code, 1, 'a backup was published beside another database\'s WAL');
+	assert.match(result.stderr, /backup\.sqlite-wal exists/);
+	assert.equal(existsSync(output), false);
+	assert.ok(wal.equals(await readFile(output + '-wal')));
+	await assertKeptCopy(dir, result.stderr);
+});
+
+for (const fault of ['swap-before-copy', 'swap-at-copy', 'swap-after-copy', 'swap-after-verify', 'edit-after-verify', 'swap-at-publish']) {
+	test(`changed staging is never published or called verified: ${fault}`, async t => {
+		const { dir, source, output } = await fixture(t);
+		const prior = join(dir, 'prior.sqlite');
+		initialize(join(dir, 'other.sqlite'), '9');
+		assert.equal((await run(['backup', join(dir, 'other.sqlite'), prior])).code, 0);
+		// In WAL mode, even making the wrong file standalone would change it.
+		const db = new DatabaseSync(prior);
+		db.exec('PRAGMA journal_mode=WAL');
+		db.close();
+		const bytes = await readFile(prior);
+		const result = await run(['backup', source, output], inject(dir, fault));
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /Error: .*(private snapshot was changed|not the verified copy)/);
+		assert.doesNotMatch(result.stderr, /verified copy kept/);
+		assert.equal(existsSync(output), false);
+		assert.equal((await staging(dir)).length, 1, 'files this job did not verify must be left alone');
+		// A swap in the instant SQLite opens the path cannot be prevented, only reported.
+		if (fault !== 'swap-at-copy') assert.ok(bytes.equals(await readFile(prior)));
+	});
+}
+
+for (const fault of ['exit-at-start', 'exit-before-verify']) {
+	test(`a reader that exits 0 without reporting verification fails the job: ${fault}`, async t => {
+		const { dir, source, output } = await fixture(t);
+		const commands = [['backup', source, output], ...(fault === 'exit-at-start' ? [['check', source]] : [])];
+		for (const args of commands) {
+			const result = await run(args, inject(dir, fault));
+			assert.equal(result.code, 1, `${args[0]} succeeded without verification`);
+			assert.match(result.stderr, /ended without verifying/);
+			assert.doesNotMatch(result.stdout, /ok|created/);
+		}
+		assert.equal(existsSync(output), false);
+		assert.deepEqual(await staging(dir), []);
+	});
+}
+
+test('the internal reader cannot be pointed at an existing file', async t => {
+	const { dir, source, output } = await fixture(t);
+	initialize(join(dir, 'other.sqlite'), '9');
+	assert.equal((await run(['backup', join(dir, 'other.sqlite'), output])).code, 0);
+	const bytes = await readFile(output);
+	const direct = await run(['--reader', source, output]);
+	assert.ok(bytes.equals(await readFile(output)), 'a direct call overwrote a verified backup');
+	assert.equal(direct.code, 1);
+	assert.match(direct.stderr, /Usage:/);
+	assert.match((await run(['--reader'])).stderr, /Usage:/);
+
+	// Even a caller with an IPC channel cannot name a file that already has contents.
+	const { dev, ino } = await lstat(output, { bigint: true });
+	for (const args of [['--reader', source, output], ['--reader']]) {
+		const reader = fork(cli, args, { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+		reader.on('error', () => {});
+		reader.send({ source, snapshot: { path: output, created: `${dev}:${ino}` } }, () => {});
+		const [code] = await once(reader, 'close');
+		assert.equal(code, 1);
+		assert.ok(bytes.equals(await readFile(output)));
+	}
+	assert.equal((await run(['check', output])).code, 0);
+});
+
+test('a staging directory is removed when its snapshot cannot be created', async t => {
+	const { dir, source, output } = await fixture(t);
+	const result = await run(['backup', source, output], inject(dir, 'claim-fails'));
+	assert.equal(result.code, 1);
+	assert.match(result.stderr, /injected claim failure/);
+	assert.equal(existsSync(output), false);
+	assert.deepEqual(await staging(dir), []);
+});
 
 test('a filesystem without hard links keeps the verified copy', async t => {
 	const { dir, source, output } = await fixture(t);

@@ -9,9 +9,6 @@ import { freshness, countdown, distanceMeters } from '../shared/display';
 import type { Departure, ServiceAlert, Train } from '../shared/types';
 import { enrichSchedule, type Schedules } from '../server/schedules';
 import { TransitService } from '../server/service';
-import { enrichConsist, normalizeConsists } from '../server/consists';
-import { routeSymbol } from '../shared/route-colors';
-import { lineVisible, routeFilterKey } from '../shared/transfer-filters';
 
 const raw = (feed: string) => decode(readFileSync(new URL(`fixtures/${feed}.pb`, import.meta.url)), feed === 'subway-alerts');
 const station = bundledCatalog.find(s => s.id === '602')!;
@@ -111,32 +108,6 @@ test('shuttles and SIR retain their expected feed source even with no departures
     const board = buildBoard(selected, [], [{ id: feed, timestamp: null, fetchedAt: null, error: 'Unavailable' }], [], bundledCatalog, now);
     assert.ok(board.sources.some(s => s.id === feed));
   }
-});
-test('Staten Island trips reported as SS are the SIR, in that feed only', () => {
-	const feed = (route: string) => ({ header: { timestamp: now }, entity: [{ id: 'one', trip_update: { trip: { trip_id: '126000_SI.S28R', start_date: '20260908', route_id: route,
-		'.transit_realtime.nyct_trip_descriptor': { train_id: '1SS 2100 STG/GTK', is_assigned: true } }, stop_time_update: [
-		{ stop_id: 'S31S', departure: { time: now + 120 } }, { stop_id: 'S19S', arrival: { time: now + 900 } },
-	] } }] });
-	const [reported] = normalizeFeed('gtfs-si', feed('SS'), bundledCatalog).values();
-	const [usual] = normalizeFeed('gtfs-si', feed('SI'), bundledCatalog).values();
-	assert.deepEqual(reported, usual, 'only the route id differs in the feed, so nothing else may change');
-	const stGeorge = bundledCatalog.find(s => s.parts.some(p => p.id === 'S31'))!;
-	const board = buildBoard(stGeorge, [reported], [], [], bundledCatalog, now);
-	assert.deepEqual(board.departures.map(d => d.route), ['SI']);
-	assert.equal(routeSymbol(board.departures[0].route)!.label, 'SIR');
-	assert.equal(routeFilterKey(board.departures[0].route), 'SIR');
-	assert.equal(lineVisible(board.departures[0].route, ['SIR']), false, 'hiding the SIR hides these trips too');
-	// No other feed uses the name, and an unknown route there must stay as reported.
-	assert.equal([...normalizeFeed('gtfs', feed('SS'), bundledCatalog).values()][0].route, 'SS');
-	assert.equal([...normalizeFeed('gtfs-si', feed('ZZ'), bundledCatalog).values()][0].route, 'ZZ');
-});
-test('a Staten Island consist matches whichever route id each source uses', () => {
-	const train = { key: 'k', feed: 'gtfs-si', tripId: 't', trainId: '1SS 2100 STG/GTK', route: 'SI', timestamp: now, stops: [], alerts: [] } as unknown as Train;
-	for (const route of ['SS', 'SI']) {
-		const trips = normalizeConsists({ trips: [{ tripId: train.trainId, routeId: route, isAssigned: true, updatedAt: now, consistCars: [{ number: '100', type: 'R211S' }] }] }, now);
-		enrichConsist(train, trips, now);
-		assert.equal(train.consist?.cars[0].number, '100', route);
-	}
 });
 test('agency-wide alerts remain visible and selector constraints stay together', () => {
   const global = { id: 'all', title: 'System notice', description: '', routes: [], stops: [], selectors: [{}], periods: [] };

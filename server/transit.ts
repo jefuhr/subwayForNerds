@@ -17,10 +17,15 @@ export const nowSeconds = () => Math.floor(Date.now() / 1000);
 const number = (value: unknown): number | null => value == null ? null : Number(value);
 export const tripKey = (feed: string, trip: any) => [feed, trip.start_date || 'unknown', trip.trip_id, trip.start_time || ''].join('|');
 /**
- * Some Staten Island trips report route "SS". The feed carries only the Staten Island Railway, whose single
- * route in the static GTFS is "SI", so "SS" there is the same line. Other feeds keep what they report.
+ * Route ids shown as another line, per feed. UNCONFIRMED: issue #56 saw gtfs-si trips reported as "SS".
+ * That feed carries nothing but the Staten Island Railway, whose only static GTFS route is "SI", so they
+ * are shown as the SIR. No MTA source found so far defines "SS", and it could be a separate service.
+ * To drop the guess, delete the entry and test/staten-island-routes.test.ts; nothing else depends on it.
  */
-export const feedRoute = (feed: string, route: string): string => feed === 'gtfs-si' && route === 'SS' ? 'SI' : route;
+export const ROUTE_ALIASES: Record<string, Record<string, string>> = { 'gtfs-si': { SS: 'SI' } };
+export const feedRoute = (feed: string, route: string): string => ROUTE_ALIASES[feed]?.[route] ?? route;
+/** The route ids an alert may use for a train: the one shown and, where an alias changed it, the one its feed reported. */
+export const trainRoutes = (train: Train): string[] => train.reportedRoute ? [train.route, train.reportedRoute] : [train.route];
 const english = (value: any) => (value?.translation?.find((t: any) => t.language === 'en') || value?.translation?.[0])?.text || '';
 
 export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<string, Train> {
@@ -43,8 +48,9 @@ export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<s
         ...(track.actual_track ? { actualTrack: track.actual_track } : {}),
         ...(s.schedule_relationship ? { relationship: s.schedule_relationship } : {}) };
     });
+    const reported = descriptor.route_id || '?', route = feedRoute(feed, reported);
     const train: Train = { key, feed, tripId: descriptor.trip_id, serviceDate: descriptor.start_date, startTime: descriptor.start_time,
-      route: feedRoute(feed, descriptor.route_id || '?'), destination: predictions.at(-1)?.name || 'Destination unavailable',
+      route, ...(route === reported ? {} : { reportedRoute: reported }), destination: predictions.at(-1)?.name || 'Destination unavailable',
       direction: ext.direction || (predictions[0]?.id.endsWith('N') ? 'NORTH' : predictions[0]?.id.endsWith('S') ? 'SOUTH' : 'UNKNOWN'),
       timestamp, stops: predictions, relationship: descriptor.schedule_relationship, alerts: [],
       ...(ext.train_id != null ? { trainId: ext.train_id } : {}),
@@ -126,6 +132,7 @@ export function locationFor(train: Train) {
 }
 export function buildBoard(station: Station, trains: Iterable<Train>, states: SourceState[], alerts: ServiceAlert[], catalog: Station[], now = nowSeconds(), schedules?: Schedules): Board {
   const departures: Departure[] = [];
+  const reportedRoutes: string[] = [];
   const paths = new WeakMap<Train, Set<string>>();
   for (const train of trains) for (let i = 0; i < train.stops.length; i++) {
     const stop = train.stops[i], slowZone = currentSlowZone(train), part = station.parts.find(p => p.id === parentStop(stop.id));
@@ -136,6 +143,7 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
     const direction = stop.id.endsWith('N') ? 'NORTH' : stop.id.endsWith('S') ? 'SOUTH' : train.direction;
     const pattern = patternFor(train, stop.id, catalog, schedules, paths);
     const relevantTrack = stop.actualTrack || stop.scheduledTrack;
+    reportedRoutes.push(...trainRoutes(train));
     departures.push({ key: `${train.key}|${stop.id}|${i}`, tripKey: train.key, route: train.route, destination: train.destination,
       direction, stopId: stop.id, partId: part.id,
       area: boardingArea(station, part, direction === 'NORTH' ? part.north : direction === 'SOUTH' ? part.south : directionLabel(direction), relevantTrack),
@@ -151,7 +159,7 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
       onward: train.stops.slice(i + 1).filter(s => s.stationId && s.relationship !== 'SKIPPED').map(s => ({ stationId: s.stationId!, stopId: s.id, name: s.name, time: s.arrival ?? s.departure })) });
   }
   departures.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.key.localeCompare(b.key));
-  const routes = new Set([...station.routes, ...departures.map(d => d.route)]);
+  const routes = new Set([...station.routes, ...reportedRoutes]);
   const feedIds = new Set(Object.entries(FEED_ROUTES).filter(([, r]) => r.some(x => routes.has(x))).map(([id]) => id));
   if (station.id.startsWith('path-')) feedIds.add('path');
   if (station.routes.includes('SIR')) feedIds.add('gtfs-si');

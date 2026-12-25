@@ -1,6 +1,7 @@
 import type { AlertSelector, ServiceAlert, SourceState, Train, TripChange } from '../shared/types';
 import { daytimePatterns, matchedTrip, serviceTime, type Schedules } from './schedules';
 import { changeSummary } from '../shared/changes';
+import { trainRoutes } from './transit';
 
 const parent = (id: string) => id.replace(/[NS]$/, '');
 const sameStop = (selector: string, stop: string) => /[NS]$/.test(selector) ? selector === stop : parent(selector) === parent(stop);
@@ -11,7 +12,7 @@ const evidence = (source: string, timestamp: number, staleAfter = 90, unavailabl
 
 function selectorMatches(s: AlertSelector, t: Train) {
   const direction = t.direction === 'NORTH' ? 0 : t.direction === 'SOUTH' ? 1 : undefined;
-  return (!s.route || s.route === t.route) && (!s.trip || s.trip === t.tripId) &&
+  return (!s.route || trainRoutes(t).includes(s.route)) && (!s.trip || s.trip === t.tripId) &&
     (!s.serviceDate || s.serviceDate === t.serviceDate) && (!s.startTime || s.startTime === t.startTime) &&
     (s.direction == null || s.direction === direction);
 }
@@ -60,7 +61,7 @@ export class ChangeDetector {
   // changes or a stop/freshness boundary is crossed.
   private results = new WeakMap<Train, { alerts: ServiceAlert[]; schedules?: Schedules; until: number; timestamp: number; alertTimestamp?: number | null; alertError?: string | null; scheduleUnavailable: boolean; trainUnavailable: boolean }>();
   private alertIndices = new WeakMap<ServiceAlert[], Map<string, ServiceAlert[]>>();
-  private forRoute(alerts: ServiceAlert[], route: string) {
+  private forTrain(alerts: ServiceAlert[], train: Train) {
     let index = this.alertIndices.get(alerts);
     if (!index) {
       index = new Map();
@@ -70,7 +71,7 @@ export class ChangeDetector {
       }
       this.alertIndices.set(alerts,index);
     }
-    return [...(index.get(route) || []), ...(index.get('*') || [])];
+    return [...new Set([...trainRoutes(train), '*'].flatMap(route => index.get(route) || []))];
   }
   private tracks = new Map<string, { seen: number; stops: Map<string, { actual?: string; scheduled?: string; event?: { before: string; after: string; timestamp: number; field: string } }> }>();
 
@@ -122,7 +123,7 @@ export class ChangeDetector {
     }
     if (['CANCELED','DELETED'].includes(t.relationship || '')) add({ id: 'cancel', kind: 'cancellation', classification: 'unknown', label: 'canceled', description: 'Explicitly canceled in the live feed.', stopIndices: future, evidence: [trainEvidence] });
 
-    for (const a of this.forRoute(alerts,t.route)) {
+    for (const a of this.forTrain(alerts,t)) {
       // Skip future/expired notices before expanding station selectors.
       if (!times.length || (a.periods.length && !a.periods.some(p => (p.start == null || p.start <= lastTime) && (p.end == null || p.end > firstTime)))) continue;
       const selectors = a.selectors.length ? a.selectors : [{}];

@@ -1,15 +1,21 @@
 import { fork } from 'node:child_process';
-import { closeSync, existsSync, fsyncSync, linkSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, statfsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { setImmediate } from 'node:timers/promises';
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, statfsSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import sqlite from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const stagingPrefix = '.fleet-backup-';
+const sidecars = ['-wal', '-shm', '-journal'];
 const stopSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const spaceReserve = 2 * 1024 ** 3;
-// SQLite calls block their process, so a separate reader lets the supervisor stop one mid-query.
+const sampleMs = 250;
+const liveReadReleased = 'live read released';
+// SQLite calls can block their process, so a separate reader lets the supervisor stop one mid-query.
 const readerFlag = '--reader';
+const schema = {
+	migrations: 'version', cars: 'id,data,last,signature', assertions: 'id,car_id,data', consists: 'id,data',
+	events: 'id,timestamp,data', event_cars: 'event_id,car_id', meta: 'key,data',
+};
 
 const args = process.argv.slice(2);
 if (args[0] === readerFlag) await read(args[1], args[2]);
@@ -20,10 +26,11 @@ async function supervise(action, input, output) {
 		throw new Error('Usage: node scripts/fleet-db.mjs check <database> | backup <database> <new-snapshot>');
 	}
 	if (!existsSync(resolve(input))) throw new Error('Source database does not exist');
-	const source = realpathSync(resolve(input));
+	const source = realpathSync.native(resolve(input));
 	const limits = {
-		seconds: limit('SFN_FLEET_DB_TIMEOUT_SECONDS', 1200),
-		walMegabytes: limit('SFN_FLEET_DB_WAL_GROWTH_MB', 512),
+		liveReadSeconds: limit('SFN_FLEET_DB_LIVE_READ_SECONDS', 1200),
+		walMegabytes: limit('SFN_FLEET_DB_WAL_LIMIT_MB', 512),
+		jobSeconds: limit('SFN_FLEET_DB_JOB_SECONDS', 3600),
 	};
 	const controller = new AbortController();
 	const interrupt = signal => controller.abort(new Error(`Fleet database operation interrupted by ${signal}`));
@@ -37,22 +44,35 @@ async function supervise(action, input, output) {
 	} finally { for (const signal of stopSignals) process.removeListener(signal, interrupt); }
 }
 
-async function backup(source, destination, limits, controller) {
-	if (existsSync(destination)) throw new Error('Destination exists; refusing to overwrite it');
-	reportStaging(dirname(destination));
+async function backup(source, output, limits, controller) {
+	if (!sqlite.backup) throw new Error('Fleet backups require Node.js 22.16 or newer');
+	// Use stored names so that links and differently cased paths cannot hide a staging directory.
+	const directory = realpathSync.native(dirname(output));
+	const destination = join(directory, basename(output));
+	if (directory.split(sep).some(name => name.startsWith(stagingPrefix))) {
+		throw new Error('Destination is inside a private backup staging directory');
+	}
+	requireVacant(destination);
+	reportStaging(directory);
 	// Only a finished, verified copy ever appears at the requested path.
-	const stage = mkdtempSync(join(dirname(destination), stagingPrefix));
+	const stage = mkdtempSync(join(directory, stagingPrefix));
 	const snapshot = join(stage, 'snapshot.sqlite');
+	closeSync(openSync(snapshot, 'wx'));
+	const created = lstatSync(snapshot);
 	let keep = false;
 	try {
 		await runReader(source, snapshot, limits, controller);
-		try { linkSync(snapshot, destination); } // Atomic, and fails if the destination now exists.
-		catch (error) {
+		try {
+			requireVacant(destination);
+			linkSync(snapshot, destination); // Atomic, and fails if the destination now exists.
+		} catch (error) {
 			keep = true;
-			throw new Error(`Could not publish the backup (${error.code}); verified copy kept at ${snapshot}`);
+			throw new Error(`Could not publish the backup: ${error.message}; verified copy kept at ${snapshot}`);
 		}
+		try { sync(directory, 'r'); }
+		catch (error) { console.warn(`The backup is complete, but could not sync its directory: ${error.message}`); }
 		console.log(`Consistent snapshot created: ${destination}`);
-	} finally { if (!keep) discard(stage); }
+	} finally { if (!keep) discard(stage, snapshot, created); }
 }
 
 function limit(name, fallback) {
@@ -62,66 +82,141 @@ function limit(name, fallback) {
 	return Number(value);
 }
 
-async function runReader(source, snapshot, { seconds, walMegabytes }, controller) {
-	const walBytes = () => statSync(source + '-wal', { throwIfNoEntry: false })?.size ?? 0;
+function pathExists(path) { return !!lstatSync(path, { throwIfNoEntry: false }); }
+
+// SQLite would replay a leftover WAL or journal into a new database with the same name.
+function requireVacant(destination) {
+	if (pathExists(destination)) throw new Error('Destination exists; refusing to overwrite it');
+	for (const suffix of sidecars) {
+		if (pathExists(destination + suffix)) throw new Error(`${destination + suffix} exists; refusing to publish a database beside it`);
+	}
+}
+
+async function runReader(source, snapshot, { liveReadSeconds, walMegabytes, jobSeconds }, controller) {
+	const walLimit = walMegabytes * 1024 ** 2;
+	const requireWalHeadroom = () => {
+		let bytes;
+		try { bytes = activeWalBytes(source, walLimit); }
+		catch (error) { throw new Error(`Could not measure the live WAL: ${error.message}`); }
+		if (bytes > walLimit) throw new Error(`The live WAL is over ${walMegabytes} MiB; retry after it has been checkpointed`);
+	};
+	requireWalHeadroom();
 	const started = performance.now();
-	let smallestWal = walBytes();
+	let reading = true;
 	const reader = fork(fileURLToPath(import.meta.url), [readerFlag, source, ...(snapshot ? [snapshot] : [])],
 		{ signal: controller.signal, killSignal: 'SIGKILL' });
-	// An open source snapshot stops WAL reuse, so bound how long and how far the live WAL can grow.
 	const watch = setInterval(() => {
-		if (performance.now() - started >= seconds * 1000) controller.abort(new Error(`Fleet database read exceeded ${seconds} seconds`));
-		const bytes = walBytes();
-		smallestWal = Math.min(smallestWal, bytes);
-		if (bytes - smallestWal > walMegabytes * 1024 ** 2) controller.abort(new Error(`Fleet WAL grew by more than ${walMegabytes} MiB during the read`));
-	}, 1000);
-	reader.once('message', () => clearInterval(watch)); // The source is closed; only the private copy remains.
+		try {
+			const elapsed = performance.now() - started;
+			if (elapsed >= jobSeconds * 1000) throw new Error(`Fleet database operation exceeded ${jobSeconds} seconds`);
+			if (!reading) return;
+			// An open source snapshot stops WAL reuse, so bound how long and how far the live WAL can grow.
+			if (elapsed >= liveReadSeconds * 1000) throw new Error(`Fleet database live read exceeded ${liveReadSeconds} seconds`);
+			requireWalHeadroom();
+		} catch (error) { controller.abort(error); }
+	}, sampleMs);
+	reader.on('message', message => { if (message === liveReadReleased) reading = false; });
 	let failure;
-	reader.once('error', error => { failure = error; });
+	reader.on('error', error => { failure ??= error; });
 	// Wait for the reader to exit, even after killing it, so nothing writes to staging during cleanup.
 	const code = await new Promise(resolve => reader.once('close', resolve));
 	clearInterval(watch);
-	if (code !== 0) throw controller.signal.reason ?? failure ?? new Error('Fleet database operation failed');
+	if (controller.signal.aborted) throw controller.signal.reason;
+	if (failure || code !== 0) throw failure ?? new Error('Fleet database operation failed');
+}
+
+// A WAL file keeps its allocation after a checkpoint, so count frames once its size alone is over the limit.
+function activeWalBytes(source, walLimit) {
+	const size = statSync(source + '-wal', { throwIfNoEntry: false })?.size ?? 0;
+	if (size <= walLimit) return size;
+	let db;
+	try {
+		db = new sqlite.DatabaseSync(source, { readOnly: true });
+		const { version } = db.prepare('SELECT sqlite_version() AS version').get();
+		const [major, minor] = version.split('.').map(Number);
+		// Older SQLite versions treat NOOP as a real checkpoint.
+		if (major > 3 || (major === 3 && minor >= 51)) {
+			const { page_size: pageSize } = db.prepare('PRAGMA page_size').get();
+			const { busy, log, checkpointed } = db.prepare('PRAGMA wal_checkpoint(NOOP)').get();
+			if (!busy && log >= 0) return log === checkpointed ? 0 : 32 + log * (pageSize + 24);
+		}
+	} catch { /* Without frame counts, treat the whole file as active. */ }
+	finally { db?.close(); }
+	return size;
 }
 
 async function read(source, snapshot) {
+	// The copy yields between steps, so this also stops it if the supervisor is killed.
 	process.once('disconnect', () => process.exit(1));
-	const db = new DatabaseSync(source, { readOnly: true });
+	const db = new sqlite.DatabaseSync(source, { readOnly: true });
+	let release;
 	try {
 		db.exec('PRAGMA busy_timeout=3000');
-		verify(db);
+		if (db.prepare('PRAGMA journal_mode').get().journal_mode === 'wal') release = lockLiveReads(source);
+		db.exec('BEGIN');
+		requireFleetSchema(db); // The first query fixes the snapshot used by everything below.
 		if (snapshot) {
-			await setImmediate(); // Notice a supervisor that died during the check.
-			const { bytes } = db.prepare(`SELECT (page_count - freelist_count) * page_size AS bytes
-				FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).get();
+			const { bytes } = db.prepare('SELECT page_count * page_size AS bytes FROM pragma_page_count, pragma_page_size').get();
 			const { bavail, bsize } = statfsSync(dirname(snapshot));
 			if (bavail * bsize < bytes + spaceReserve) throw new Error(`Not enough free space for a ${bytes} byte backup plus the 2 GiB reserve`);
-			db.prepare('VACUUM INTO ?').run(snapshot);
-		}
-	} finally { db.close(); }
-	process.send('source closed');
+			// Copy pages unchanged. Damage is copied too, so checking the copy also checks this snapshot
+			// without holding the live database open for the check.
+			await sqlite.backup(db, snapshot, { rate: 1000 });
+		} else requireIntegrity(db);
+	} finally {
+		db.close();
+		release?.();
+	}
+	process.send(liveReadReleased);
 	if (snapshot) {
-		await setImmediate();
-		const file = openSync(snapshot, 'r+');
-		try { fsyncSync(file); } finally { closeSync(file); }
-		const copy = new DatabaseSync(snapshot, { readOnly: true });
-		try { verify(copy); } finally { copy.close(); }
+		const copy = new sqlite.DatabaseSync(snapshot);
+		try {
+			if (copy.prepare('PRAGMA journal_mode=DELETE').get().journal_mode !== 'delete') throw new Error('Could not make the backup standalone');
+		} finally { copy.close(); }
+		sync(snapshot, 'r+');
+		const verified = new sqlite.DatabaseSync(snapshot, { readOnly: true });
+		try {
+			requireIntegrity(verified);
+			requireFleetSchema(verified);
+		} finally { verified.close(); }
 	}
 	process.removeAllListeners('disconnect');
 	process.disconnect();
 }
 
-function verify(db) {
+// Overlapping snapshots could pin the WAL without a gap. The operating system releases this lock
+// when the reader exits, so the empty lock file is left in place and must not be deleted.
+function lockLiveReads(source) {
+	const lock = new sqlite.DatabaseSync(source + '.read-lock');
+	try { lock.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE'); }
+	catch (error) {
+		lock.close();
+		if ([5, 6].includes(error.errcode & 0xff)) throw new Error('Another fleet backup or check is reading this database; retry when it finishes');
+		throw error;
+	}
+	return () => lock.close();
+}
+
+function requireIntegrity(db) {
 	const result = db.prepare('PRAGMA integrity_check').all();
 	if (result.length !== 1 || result[0].integrity_check !== 'ok') throw new Error('Database integrity check failed');
-	let version;
-	try {
-		// Preparing each query proves that the tables and columns used by the fleet service exist.
-		for (const columns of ['id,data,last,signature FROM cars', 'id,car_id,data FROM assertions', 'id,data FROM consists',
-			'id,timestamp,data FROM events', 'event_id,car_id FROM event_cars', 'key,data FROM meta']) db.prepare(`SELECT ${columns}`);
-		({ version } = db.prepare('SELECT MAX(version) AS version FROM migrations').get());
-	} catch (error) { throw new Error(`Not a compatible fleet database: ${error.message}`); }
+}
+
+function requireFleetSchema(db) {
+	const tables = new Set(db.prepare("SELECT lower(name) AS name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
+	for (const [table, columns] of Object.entries(schema)) {
+		if (!tables.has(table)) throw new Error(`Not a compatible fleet database: missing table ${table}`);
+		// Let SQLite resolve the columns, because it ignores case.
+		try { db.prepare(`SELECT ${columns} FROM ${table}`); }
+		catch (error) { throw new Error(`Not a compatible fleet database: ${error.message}`); }
+	}
+	const { version } = db.prepare('SELECT MAX(version) AS version FROM migrations').get();
 	if (version !== 1) throw new Error(`Not a compatible fleet database: schema version ${version}`);
+}
+
+function sync(path, flags) {
+	const file = openSync(path, flags);
+	try { fsyncSync(file); } finally { closeSync(file); }
 }
 
 // Another backup may still own these directories, so report them and never remove them.
@@ -130,17 +225,20 @@ function reportStaging(directory) {
 		if (!entry.isDirectory() || !entry.name.startsWith(stagingPrefix)) continue;
 		const path = join(directory, entry.name);
 		let size = 'unknown size';
-		try { size = `${readdirSync(path).reduce((sum, name) => sum + statSync(join(path, name)).size, 0)} bytes`; }
-		catch { /* It can disappear or be unreadable while it is measured. */ }
+		try {
+			const files = readdirSync(path).map(name => lstatSync(join(path, name))).filter(info => info.isFile());
+			size = `${files.reduce((sum, info) => sum + info.size, 0)} bytes`;
+		} catch { /* It can disappear or be unreadable while it is measured. */ }
 		console.warn(`Existing backup staging: ${path} (${size}). It is in use or was abandoned; left in place.`);
 	}
 }
 
-// Remove only the files this run created. Anything unexpected keeps the directory.
-function discard(stage) {
+// Remove only the snapshot this job created and its SQLite sidecars. Anything else stays, with its directory.
+function discard(stage, snapshot, created) {
 	try {
-		// SQLite leaves a journal when VACUUM INTO is killed.
-		for (const name of ['snapshot.sqlite', 'snapshot.sqlite-journal']) rmSync(join(stage, name), { force: true });
+		const { dev, ino } = lstatSync(snapshot);
+		if (dev !== created.dev || ino !== created.ino) throw new Error('its snapshot was replaced');
+		for (const suffix of ['', ...sidecars]) rmSync(snapshot + suffix, { force: true });
 		rmdirSync(stage);
-	} catch (error) { console.warn(`Could not remove backup staging ${stage}: ${error.message}`); }
+	} catch (error) { console.warn(`Left backup staging in place at ${stage}: ${error.message}`); }
 }

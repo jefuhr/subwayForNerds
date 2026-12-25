@@ -90,34 +90,47 @@ npm run fleet:db -- backup state/fleet.sqlite /absolute/path/fleet-snapshot.sqli
 npm run fleet:db -- check /absolute/path/fleet-snapshot.sqlite
 ```
 
-The destination must not exist. `VACUUM INTO` includes committed WAL content and
-omits free pages; copying only a live `.sqlite` file does not include the WAL.
-Both commands require an initialized version 1 fleet schema and a clean integrity
-check. A backup also needs free space for the copied data plus 2 GiB on the
-destination filesystem. It is written to a private `.fleet-backup-*` directory
-beside the destination, synced, verified, and only then linked to the requested
-path. A failed or interrupted backup leaves nothing at that path. If the link
-fails, for example on a filesystem without hard links, the command exits with an
-error and prints where it kept the verified copy.
+Both commands require the version 1 fleet tables and a clean integrity check.
+Backups require Node.js 22.16 or newer. The destination must not exist, and
+neither may a file with its name plus `-wal`, `-shm` or `-journal`, because SQLite
+would replay that file into the new database. A backup copies the pages of one
+source snapshot, including committed WAL content and free pages, so it needs
+space for the full database plus 2 GiB on the destination filesystem. Copying
+only a live `.sqlite` file does not include the WAL.
 
-An open read snapshot prevents the live WAL from being reused, so the source is
-read in a separate process that is stopped if:
+The copy is written to a private `.fleet-backup-*` directory beside the
+destination, made standalone, synced and checked, and only then linked to the
+requested path. Damaged source pages are copied unchanged, so checking the copy
+also checks the source snapshot. A failed or interrupted backup leaves nothing at
+the requested path. If publishing fails, for example on a filesystem without hard
+links, the command exits with an error and prints where it kept the verified
+copy. That copy can be used as the input of another backup. Never choose a
+destination inside a `.fleet-backup-*` directory; the command refuses it.
 
-- the read takes longer than `SFN_FLEET_DB_TIMEOUT_SECONDS` (default 1200)
-- the live WAL grows by more than `SFN_FLEET_DB_WAL_GROWTH_MB` (default 512)
+An open read snapshot prevents the live WAL from being reused. Only one backup or
+check can read a live database at a time, enforced through an empty
+`fleet.sqlite.read-lock` file beside it. Never delete that file. The source is
+read in a separate process that is killed when:
+
+- the live read takes `SFN_FLEET_DB_LIVE_READ_SECONDS` (default 1200)
+- the active frames in the live WAL exceed `SFN_FLEET_DB_WAL_LIMIT_MB` (default
+  512), or the WAL cannot be measured
+- the whole command takes `SFN_FLEET_DB_JOB_SECONDS` (default 3600)
 - the command receives `SIGINT`, `SIGTERM` or `SIGHUP`
 
-The first two are sampled once per second and are not hard caps. They stop
-applying once the source is closed, while the private copy is verified. Time a
-real backup before relying on the default deadline and raise it if needed. Event
-cleanup can defer until its next daily run if it overlaps a backup, so avoid
-running them together. Run routine integrity checks on a backup, not on the live
-database.
+The WAL limit is also checked before the source is opened. SQLite versions before
+3.51 cannot report frame counts, so the whole WAL file counts as active. Limits are
+sampled four times per second and are not hard caps. For a backup, the live read
+ends when the copy is complete and its verification does not hold the live
+database open. `check` holds a live database open for its whole integrity check,
+so back up first and run routine checks on the backup. Event cleanup can defer
+until its next daily run if it overlaps a live read.
 
-`SIGKILL` cannot be handled. It leaves the private directory behind, and the
-reader can keep its snapshot open until its current SQLite call returns. Later
-backups to the same directory report such directories with their size but never
-remove them. Confirm that no backup is running before deleting one.
+`SIGKILL` cannot be handled. It leaves the private directory behind. An orphaned
+backup reader exits at the next step of its copy, but an orphaned `check` can hold
+its snapshot until the integrity check returns. New reads are refused until then.
+Later backups to the same directory report leftover directories with their size
+but never remove them. Confirm that no backup is running before deleting one.
 
 To restore, stop the subway service
 when deployment is explicitly authorized, preserve the existing state directory,

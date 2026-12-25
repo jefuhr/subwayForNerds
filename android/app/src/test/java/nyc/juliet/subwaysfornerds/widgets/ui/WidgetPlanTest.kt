@@ -98,6 +98,30 @@ class WidgetPlanTest {
 		assertEquals("a hidden destination stays hidden", WidgetPlan.Destination.HIDDEN, hidden.destination)
 	}
 
+	/** The report time below the trains, the notice and the partial board line all take height from a mixed board's one list. */
+	@Test fun mixedBoardsCountEveryLineAroundTheirTrains() {
+		val live = board(directions = listOf("NORTH", "SOUTH", "TO_NY", "TO_NJ"))
+		val cached = live.copy(estimated = true, estimateUsable = true, notice = "Location permission is off · saved station")
+		val partial = cached.copy(message = "Partial board · missing member")
+		// Width, height, text size, then the trains a live, a cached and a partial board have room for.
+		for ((size, fontScale, expected) in listOf(
+			Triple(320f to 380f, 1f, listOf(9, 8, 8)), Triple(320f to 380f, 1.15f, listOf(8, 7, 6)), Triple(320f to 380f, 2f, listOf(7, 6, 5)),
+			Triple(250f to 280f, 1.05f, listOf(6, 5, 4)), Triple(250f to 280f, 1.25f, listOf(4, 4, 4)), Triple(180f to 180f, 1f, listOf(3, 3, 2)),
+			Triple(110f to 110f, 2f, listOf(1, 1, 1)),
+		)) assertEquals("$size at ${fontScale}x", expected, listOf(live, cached, partial).map { plan(it, size.first, size.second, fontScale).rows })
+	}
+
+	/** A ride with stops repeats its report time below them. One without has only a message, so the header or footer must say how old it is. */
+	@Test fun aRideWithoutStopsAlwaysKeepsItsReportTime() {
+		val ride = board().copy(rideKey = "ride", estimated = true, sourceTime = now - 3600)
+		val empty = ride.copy(columns = ride.columns.map { it.copy(rows = emptyList()) })
+		for (message in listOf("No remaining predicted stops.", null)) for ((width, height) in sizes) for (fontScale in listOf(1f, 1.15f, 1.3f, 2f)) {
+			val shown = plan(empty.copy(message = message), width, height, fontScale)
+			assertTrue("$width x $height at ${fontScale}x, message $message", shown.reportInHeader != shown.reportBelow)
+		}
+		assertFalse("a ride with stops says it once", plan(ride, 250f, 180f, 2f).run { reportInHeader || reportBelow })
+	}
+
 	@Test fun theTallestSizeShowsFourteenTrainsAndFewerAtLargeText() {
 		assertEquals(14, plan(board(), 320f, 380f, 1f).rows)
 		assertEquals(28, plan(board(), 320f, 380f, 1f).trains().size)

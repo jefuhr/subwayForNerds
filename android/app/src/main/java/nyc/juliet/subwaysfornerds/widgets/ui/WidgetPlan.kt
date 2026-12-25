@@ -45,6 +45,9 @@ internal class WidgetMetrics(val small: Boolean, val compact: Boolean, private v
 	fun rowHeight(destinationBelow: Boolean, withDetail: Boolean): Float =
 		bullet + (if (destinationBelow) destination * 1.3f else 0f) + (if (withDetail) detail * 1.35f else 0f) + (if (compact) 4f else 7f)
 
+	/** Height of one row of a mixed board: its bullet or clock, whichever is taller, its direction line and the gap below. */
+	val mixedRowHeight = maxOf(bullet, time * 1.35f) + detail * 1.35f + WidgetPlan.MIXED_GAP
+
 	companion object {
 		const val MAX_SCALE = 1.35f
 		const val LARGE_TEXT = 1.3f
@@ -86,10 +89,16 @@ internal class WidgetPlan(
 	 */
 	val stacked = body == Body.COLUMNS && arrow + widestBullet + metrics.clockWidth > (rowWidth - columnGap) / 2 + 0.5f
 
-	/** Where the title would be squeezed out by the report time beside it, the time moves below the trains. */
-	val reportBelow = small || lockScreen || snapshot.rideKey == null && titleIsSqueezed(now)
-	/** A ride repeats its report time below its stops, so a header without room for it leaves it out. */
-	val reportInHeader = !reportBelow && !(snapshot.rideKey != null && titleIsSqueezed(now))
+	/** Only a ride with stops repeats its report time, below them. One with nothing left to list needs it in the header or footer. */
+	private val bodyRepeatsReport = body == Body.RIDE && snapshot.columns.any { it.rows.isNotEmpty() }
+	/** Only text and no trains: a message, or a ride with nothing left to list. */
+	private val textOnly = body == Body.MESSAGE || body == Body.RIDE && !bodyRepeatsReport
+	/** Where the title would be squeezed out by the report time beside it, the time moves below the trains or message. */
+	val reportBelow = small || lockScreen || !bodyRepeatsReport && titleIsSqueezed(now)
+	/** Left out of a header without room for it when the body says it anyway. */
+	val reportInHeader = !reportBelow && !(bodyRepeatsReport && titleIsSqueezed(now))
+	/** Under a message there is room for a second line where the whole report time needs one. */
+	val reportLines = if (textOnly && textWidth((WidgetLayout.reportLabel(snapshot, now)?.length ?: 0) + 2, metrics.footer) > rowWidth) 2 else 1
 	val groupHeaders = WidgetLayout.shows(display, "groupHeaders") && snapshot.groupedBy != "direction" && !small
 
 	private val hasDetail = columns.any { column -> column.rows.any { (if (lockScreen) it.lockDetail else it.homeDetail).isNotEmpty() || it.originLabel != null } }
@@ -103,7 +112,8 @@ internal class WidgetPlan(
 	/** Trains per direction for two columns, or in all for one merged list. */
 	val rows: Int = when (body) {
 		Body.COLUMNS -> maxOf(1, arrangement.rows)
-		Body.MIXED -> WidgetLayout.rowsThatFit(height - PADDING_Y, metrics.title * 1.6f, metrics.footer * 1.4f, metrics.rowHeight(false, true), display.trainsPerDirection, minOf(10, limits.rows))
+		// The last row has no gap below it, unless the partial board line follows.
+		Body.MIXED -> WidgetLayout.rowsThatFit(bodyHeight + MIXED_GAP, 0f, if (snapshot.message != null) MIXED_GAP + metrics.detail * 1.35f else 0f, metrics.mixedRowHeight, display.trainsPerDirection, minOf(MAX_CHILDREN, limits.rows))
 		else -> 0
 	}
 
@@ -144,12 +154,26 @@ internal class WidgetPlan(
 		else -> emptyList()
 	}
 
+	/** The height left for trains or a message between the header and the report time and notice below. */
+	private val bodyHeight: Float get() {
+		val header = maxOf(metrics.title * 1.6f, metrics.button) + (if (textOnly) messageGap else 6f)
+		val footer = if (reportBelow) metrics.footer * (1.4f + (reportLines - 1) * LINE_HEIGHT) else 0f
+		val notice = if (!small && !lockScreen && snapshot.notice != null && height >= NOTICE_HEIGHT) metrics.footer * 1.4f else 0f
+		return height - PADDING_Y - header - footer - notice
+	}
+
+	/** Between the header and a message. */
+	val messageGap: Float get() = if (small || body == Body.RIDE) 4f else 6f
+
+	/** Lines of a message that fit, so a long one ends in "…" instead of being cut. A ride's train comes before it. */
+	val messageLines: Int get() {
+		val train = if (body == Body.RIDE) maxOf(metrics.bullet, metrics.destination * 1.35f) else 0f
+		return (((bodyHeight - train) / metrics.destination - FONT_PADDING) / LINE_HEIGHT).toInt().coerceIn(1, 4)
+	}
+
 	/** The most trains per direction that fit the height, or 0 when not even one each does. */
 	private fun rowsThatFit(destinationBelow: Boolean, detail: Boolean): Int {
-		val header = maxOf(metrics.title * 1.6f, metrics.button) + 6f
-		val footer = if (reportBelow) metrics.footer * 1.4f else 0f
-		val notice = if (!small && !lockScreen && snapshot.notice != null && height >= NOTICE_HEIGHT) metrics.footer * 1.4f else 0f
-		val available = height - PADDING_Y - header - footer - notice
+		val available = bodyHeight
 		val rowHeight = metrics.rowHeight(destinationBelow, detail)
 		val maximum = minOf(if (lockScreen) 6 else MAX_ROWS, limits.rows)
 		val cap = if (display.trainsPerDirection <= 0) maximum else minOf(display.trainsPerDirection, maximum)
@@ -193,6 +217,11 @@ internal class WidgetPlan(
 		const val PADDING_X = 24f
 		const val PADDING_Y = 20f
 		const val ARROW_GAP = 3f
+		/** One line of text, and the space above the first and below the last, in multiples of the text size. */
+		const val LINE_HEIGHT = 1.17f
+		const val FONT_PADDING = 0.16f
+		/** Between the rows of a mixed board. */
+		const val MIXED_GAP = 4f
 		/** The notice gets a line of its own from this height. */
 		const val NOTICE_HEIGHT = 250f
 		/** The least width worth starting a destination in, in multiples of its text size: about four letters. */

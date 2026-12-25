@@ -210,18 +210,18 @@ private fun WidgetBody(snapshot: WidgetSnapshot, now: Double, forcedLockScreen: 
 			Header(snapshot, colors, plan, now)
 			when (plan.body) {
 				WidgetPlan.Body.MESSAGE -> {
-					Spacer(GlanceModifier.height(6.dp))
-					Row(verticalAlignment = Alignment.Top) {
+					Spacer(GlanceModifier.height(plan.messageGap.dp))
+					Row(GlanceModifier.fillMaxWidth().defaultWeight(), verticalAlignment = Alignment.Top) {
 						Image(ImageProvider(R.drawable.commuter_cat), contentDescription = null, modifier = GlanceModifier.size(18.dp))
 						Spacer(GlanceModifier.width(6.dp))
-						Text(snapshot.message.orEmpty(), style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination)), maxLines = 4)
+						Text(snapshot.message.orEmpty(), style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination)), maxLines = plan.messageLines)
 					}
 				}
 				WidgetPlan.Body.RIDE -> RideBody(snapshot, colors, plan, now, size.height.value)
 				WidgetPlan.Body.MIXED -> MixedBody(snapshot, colors, plan, now)
 				WidgetPlan.Body.COLUMNS -> Columns(snapshot, colors, plan, now)
 			}
-			if (plan.reportBelow) Footer(snapshot, colors, metrics, now)
+			if (plan.reportBelow) Footer(snapshot, colors, plan, now)
 			if (!plan.small && !lockScreen) snapshot.notice?.takeIf { size.height.value >= WidgetPlan.NOTICE_HEIGHT }?.let {
 				Text(it, style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.footer)), maxLines = 1)
 			}
@@ -276,14 +276,15 @@ private fun Header(snapshot: WidgetSnapshot, colors: WidgetColors, plan: WidgetP
 	}
 }
 
-/** Small, lock screen and narrow large-text widgets put the report time below the trains; estimates always keep their label. */
+/** Small, lock screen and narrow widgets put the report time below the trains or message; estimates always keep their label. */
 @Composable
-private fun Footer(snapshot: WidgetSnapshot, colors: WidgetColors, metrics: WidgetMetrics, now: Double) {
+private fun Footer(snapshot: WidgetSnapshot, colors: WidgetColors, plan: WidgetPlan, now: Double) {
+	val metrics = plan.metrics
 	val show = snapshot.estimated || WidgetLayout.shows(snapshot.display, "updatedAt")
 	val label = WidgetLayout.reportLabel(snapshot, now)?.takeIf { show } ?: return
 	Row(verticalAlignment = Alignment.CenterVertically) {
 		Text("● ", style = TextStyle(color = if (snapshot.estimated) colors.warning else colors.accent, fontSize = metrics.sp(metrics.dot)))
-		Text(label, style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.footer)), maxLines = 1)
+		Text(label, style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.footer)), maxLines = plan.reportLines)
 	}
 }
 
@@ -369,7 +370,9 @@ private fun ColumnScope.MixedBody(snapshot: WidgetSnapshot, colors: WidgetColors
 		if (rows.isEmpty()) Text("No matching departures", style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.detail)))
 		Stack(rows) { row ->
 			val detail = listOfNotNull(WidgetLayout.shortDirection(row.departure.direction), row.originLabel).joinToString(" · ")
-			Column(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp).semantics { contentDescription = WidgetLayout.rowDescription(row, now, snapshot.timeFormat, detail) }) {
+			// A gap below the last row would take its height from that row's text.
+			val gap = if (row === rows.last() && snapshot.message == null) 0f else WidgetPlan.MIXED_GAP
+			Column(GlanceModifier.fillMaxWidth().padding(bottom = gap.dp).semantics { contentDescription = WidgetLayout.rowDescription(row, now, snapshot.timeFormat, detail) }) {
 				Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
 					val destination = if (WidgetLayout.shows(display, "destination")) row.destination else Display.routeLabel(row.route)
 					BulletAndDestination(row.route, destination.takeIf { plan.fitsBeside(row.route) }, colors, plan, showBullet = true, FontWeight.Normal)
@@ -395,7 +398,7 @@ private fun ColumnScope.RideBody(snapshot: WidgetSnapshot, colors: WidgetColors,
 		Text(train?.destination ?: "Saved ride", style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination), fontWeight = FontWeight.Medium), maxLines = 1)
 	}
 	if (next == null) {
-		Text(snapshot.message ?: "No future saved estimates. Reconnect for an update.", style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination)), maxLines = 3)
+		Text(snapshot.message ?: "No future saved estimates. Reconnect for an update.", style = TextStyle(color = colors.ink, fontSize = metrics.sp(metrics.destination)), maxLines = plan.messageLines, modifier = GlanceModifier.defaultWeight())
 		return
 	}
 	Text("Estimated next stop", style = TextStyle(color = colors.muted, fontSize = metrics.sp(metrics.detail)))

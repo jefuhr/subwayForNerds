@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -18,6 +19,9 @@ import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
 import androidx.glance.appwidget.GlanceRemoteViews
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import nyc.juliet.subwaysfornerds.core.Departure
 import nyc.juliet.subwaysfornerds.core.Display
@@ -27,6 +31,7 @@ import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetDeparture
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetSnapshot
 import nyc.juliet.subwaysfornerds.widgets.ui.TransitWidget
 import nyc.juliet.subwaysfornerds.widgets.ui.WidgetBudget
+import nyc.juliet.subwaysfornerds.widgets.ui.WidgetLayout
 import nyc.juliet.subwaysfornerds.widgets.ui.WidgetPreviewBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -91,11 +96,21 @@ class WidgetLargeTextTest {
 			listOf(view) + ((view as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { visible(group.getChildAt(it)) } } ?: emptyList())
 	}
 
-	/** Composes at [size], then lays the views out at [shown], which a launcher may make wider than the size it picked. */
-	private fun render(snapshot: WidgetSnapshot, dpi: Int, fontScale: Float, size: DpSize, shown: DpSize = size, name: String? = null, maxBytes: Int = WidgetBudget.MAX_BYTES): Rendered {
+	private fun context(dpi: Int, fontScale: Float): Context = instrumentation.targetContext.let { base ->
+		base.createConfigurationContext(Configuration(base.resources.configuration).apply { densityDpi = dpi; this.fontScale = fontScale })
+	}
+
+	private suspend fun compose(context: Context, snapshot: WidgetSnapshot, size: DpSize, maxBytes: Int = WidgetBudget.MAX_BYTES): RemoteViews =
+		GlanceRemoteViews().compose(context, size) { WidgetPreviewBody(snapshot, now, lockScreen = false, maxBytes = maxBytes) }.remoteViews
+
+	private fun render(snapshot: WidgetSnapshot, dpi: Int, fontScale: Float, size: DpSize, name: String? = null, maxBytes: Int = WidgetBudget.MAX_BYTES): Rendered {
+		val context = context(dpi, fontScale)
+		return inflate(context, runBlocking { compose(context, snapshot, size, maxBytes) }, size, name)
+	}
+
+	/** Lays the views out at [shown], which a launcher may make wider than the size they were composed for. */
+	private fun inflate(context: Context, remote: RemoteViews, shown: DpSize, name: String?): Rendered {
 		val base = instrumentation.targetContext
-		val context: Context = base.createConfigurationContext(Configuration(base.resources.configuration).apply { densityDpi = dpi; this.fontScale = fontScale })
-		val remote = runBlocking { GlanceRemoteViews().compose(context, size) { WidgetPreviewBody(snapshot, now, lockScreen = false, maxBytes = maxBytes) }.remoteViews }
 		var result: Rendered? = null
 		instrumentation.runOnMainSync {
 			val density = context.resources.displayMetrics.density
@@ -129,11 +144,74 @@ class WidgetLargeTextTest {
 	private val otherBoards: Map<String, WidgetSnapshot> = mapOf(
 		"estimated" to snapshot(estimated = true),
 		"long-path" to snapshot(routes = listOf("PATH-NWK-WTC", "PATH-JSQ-33-HOB"), directions = path, display = WidgetDisplay(compact = false)),
-		"mixed" to snapshot(directions = listOf("NORTH", "SOUTH") + path),
 		"details" to snapshot(detail = "Track 4 · R211A", notice = "Location permission is off · saved station"),
 		"groups" to snapshot(groupedBy = "track"),
 		"short" to snapshot(rows = 1),
 	)
+
+	/** Boards with both subway and PATH trains, in one list whose rows name their direction, under every line that takes room from it. */
+	private val mixedBoards: Map<String, WidgetSnapshot> = run {
+		val live = snapshot(directions = listOf("NORTH", "SOUTH") + path)
+			.let { board -> board.copy(columns = board.columns.map { column -> column.copy(rows = column.rows.map { it.copy(originLabel = if (column.direction in path) "PATH" else "Subway") }) }) }
+		val cached = live.copy(estimated = true, estimateUsable = true, columns = live.columns.map { column -> column.copy(rows = column.rows.map { it.copy(cached = true) }) })
+		val notice = cached.copy(notice = "Location permission is off · saved station")
+		val partial = notice.copy(message = "Partial board · missing member")
+		val regular = WidgetDisplay(compact = false)
+		mapOf("mixed" to live, "mixed-cached" to cached, "mixed-notice" to notice, "mixed-stale" to notice.copy(estimateUsable = false, sourceTime = now - 3600), "mixed-partial" to partial,
+			"mixed-regular" to live.copy(display = regular), "mixed-regular-partial" to partial.copy(display = regular))
+	}
+
+	private val ride = snapshot(estimated = true, rows = 5).copy(rideKey = "ride", sourceTime = now - 3600, estimateUsable = false, message = "Estimated next stop")
+	/** Saved rides with nothing left to list: only a message, and how old it is. */
+	private val emptyRides: Map<String, WidgetSnapshot> = run {
+		val empty = ride.copy(columns = ride.columns.map { it.copy(rows = emptyList()) })
+		mapOf("ride-over" to empty.copy(message = "No remaining predicted stops."), "ride-unavailable" to empty.copy(message = "Ride predictions unavailable.", display = WidgetDisplay(compact = false)),
+			"ride-partial" to empty.copy(message = "Partial trip · onward stops from the station board"), "ride-live" to empty.copy(message = "No remaining predicted stops.", estimated = false, sourceTime = now - 20),
+			"ride-no-message" to empty.copy(message = null))
+	}
+
+	/** A line of text that is missing, drawn twice or cut in height. [whole] also needs every letter. */
+	private fun lineProblem(rendered: Rendered, name: String, text: String, whole: Boolean = false): String? {
+		val views = rendered.texts.filter { it.text.toString() == text }
+		val view = views.singleOrNull() ?: return "draws the $name ${views.size} times"
+		val visible = rendered.shown(view)
+		val lines = view.layout.lineCount
+		return when {
+			visible.height() < view.textSize * (1 + (lines - 1) * 1.17f) -> "cuts the $name: $lines lines of ${view.textSize} px text, shows ${visible.height()} px of their height"
+			whole && (view.layout.getEllipsisCount(lines - 1) > 0 || visible.width() < view.width) -> "shortens the $name to $lines lines, ${visible.width()} px wide"
+			else -> null
+		}
+	}
+
+	/** The lines around the trains: when the times were reported, the notice and the partial board line. */
+	private fun lineProblems(rendered: Rendered, snapshot: WidgetSnapshot, size: DpSize): List<String> = buildList {
+		val message = snapshot.columns.all { it.rows.isEmpty() }
+		lineProblem(rendered, "report time", WidgetLayout.reportLabel(snapshot, now)!!, whole = message)?.let { add(it) }
+		if (size.height >= 250.dp) snapshot.notice?.let { notice -> lineProblem(rendered, "notice", notice)?.let { add(it) } }
+		if (snapshot.message != null && !message) lineProblem(rendered, "partial board line", "Partial board · tap for station status")?.let { add(it) }
+		val details = rendered.texts.filter { view -> listOf("↑ N", "↓ S", "→ NY", "← NJ", "Track 4 ·").any { view.text.startsWith(it) } }
+		if (WidgetLayout.mixed(snapshot) && details.size != rendered.rows) add("${details.size} direction lines for ${rendered.rows} trains")
+		// A mixed board's rows are counted to the dp, so their last line has to show to its full height, give or take rounding.
+		// That is its text's height: a view with too little room measures smaller, so its own height would hide the cut.
+		details.filter { rendered.shown(it).height() < if (WidgetLayout.mixed(snapshot)) it.layout.height - 3f else it.textSize }.forEach { add("cuts '${it.text}': ${it.textSize} px text, shows ${rendered.shown(it).height()} px of its height") }
+	}
+
+	private fun rideProblems(rendered: Rendered, snapshot: WidgetSnapshot, size: DpSize): List<String> = buildList {
+		addAll(lineProblems(rendered, snapshot, size))
+		val title = rendered.text("Your ride")
+		if (rendered.shown(title).width() < title.textSize * 3) add("leaves the title ${rendered.shown(title).width()} px for ${title.textSize} px text")
+		// The partial trip message is longer than the smallest sizes; its first lines are enough there.
+		val text = snapshot.message ?: "No future saved estimates. Reconnect for an update."
+		lineProblem(rendered, "message", text, whole = text.length < 30)?.let { add(it) }
+	}
+
+	/** A ride with stops: its next arrival is whole, and its report time shows in the header, below the stops or both. */
+	private fun rideWithStopsProblems(rendered: Rendered, snapshot: WidgetSnapshot): List<String> = buildList {
+		val labels = rendered.texts.filter { it.text.toString() == WidgetLayout.reportLabel(snapshot, now) }
+		if (labels.none { rendered.shown(it).height() >= it.textSize }) add("shows no report time, draws ${labels.size}")
+		if (rendered.clocks.isEmpty()) add("no clocks")
+		for (clock in rendered.clocks) if (rendered.shown(clock).height() < clock.textSize || rendered.shown(clock).width() + 1 < needed(clock)) add("cuts ${clock.text}")
+	}
 
 	/** Everything wrong with one rendered board; the title, clocks and destinations must be readable, not only measured. */
 	private fun problems(rendered: Rendered, snapshot: WidgetSnapshot, fontScale: Float, shown: DpSize): List<String> = buildList {
@@ -166,15 +244,27 @@ class WidgetLargeTextTest {
 		}
 	}
 
+	/** Row counts change between the named text sizes, so the steps between them matter as much. */
+	private val textSizes = listOf(1f, 1.05f, 1.1f, 1.15f, 1.2f, 1.25f, 1.3f, 1.5f, 1.8f, 2f)
+
 	private fun checkBoards(boards: Map<String, WidgetSnapshot>, densities: List<Int>) {
 		val found = mutableListOf<String>()
 		var cases = 0; var failed = 0
-		for (dpi in densities) for (fontScale in listOf(1f, 1.2f, 1.3f, 2f)) for ((kind, board) in boards) for ((size, shown) in sizes) {
-			val case = "$dpi dpi ${fontScale}x ${shown.width.value.toInt()}x${shown.height.value.toInt()} $kind"
-			val picture = "widget-${case.replace(' ', '-')}".takeIf { dpi == densities.last() && fontScale != 1.2f }
-			val wrong = problems(render(board, dpi, fontScale, size, shown, picture), board, fontScale, shown).distinct()
-			cases += 1
-			if (wrong.isNotEmpty()) { failed += 1; found += wrong.take(3).map { "$case $it" } }
+		for (dpi in densities) for (fontScale in textSizes) {
+			val context = context(dpi, fontScale)
+			// Composing is the slow part and each case has its own composition, so they run side by side.
+			val composed = runBlocking(Dispatchers.Default) {
+				boards.entries.flatMap { board -> sizes.map { sizes -> async { Triple(board, sizes, compose(context, board.value, sizes.first)) } } }.awaitAll()
+			}
+			for ((entry, sizes, remote) in composed) {
+				val (kind, board) = entry; val (size, shown) = sizes
+				val case = "$dpi dpi ${fontScale}x ${shown.width.value.toInt()}x${shown.height.value.toInt()} $kind"
+				val picture = "widget-${case.replace(' ', '-')}".takeIf { dpi == densities.last() && fontScale in listOf(1f, 1.15f, 1.3f, 2f) }
+				val rendered = inflate(context, remote, shown, picture)
+				val wrong = (if (board.rideKey != null && board.columns.any { it.rows.isNotEmpty() }) rideWithStopsProblems(rendered, board) else if (board.rideKey != null) rideProblems(rendered, board, size) else problems(rendered, board, fontScale, shown) + lineProblems(rendered, board, size)).distinct()
+				cases += 1
+				if (wrong.isNotEmpty()) { failed += 1; wrong.forEach { Log.i("SubwaysWidgets", "$case $it") }; found += wrong.take(3).map { "$case $it" } }
+			}
 		}
 		Log.i("SubwaysWidgets", "$failed of $cases cases have problems")
 		assertTrue("$failed of $cases cases:\n${found.joinToString("\n")}", found.isEmpty())
@@ -183,6 +273,12 @@ class WidgetLargeTextTest {
 	@Test fun usualBoardsStayReadableAtEverySizeDensityAndTextSize() = checkBoards(usualBoards, listOf(420, 540, 567))
 
 	@Test fun otherBoardsStayReadableAtEverySizeAndTextSize() = checkBoards(otherBoards, listOf(567))
+
+	@Test fun mixedBoardsKeepEveryArrivalDirectionAndWarningWhole() = checkBoards(mixedBoards, listOf(420, 540, 567))
+
+	@Test fun ridesWithoutStopsSayOnceHowOldTheyAre() = checkBoards(emptyRides, listOf(420, 540, 567))
+
+	@Test fun ridesWithStopsShowTheirNextArrivalAndReportTime() = checkBoards(mapOf("ride" to ride, "ride-regular" to ride.copy(display = WidgetDisplay(compact = false))), listOf(420, 567))
 
 	/** The renderer itself has to follow the budget: a correct estimate it never used would leave updates too large. */
 	@Test fun aSmallBudgetReachesTheDrawnBulletsAndTrains() {

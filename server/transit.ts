@@ -16,6 +16,11 @@ export const FEED_ROUTES: Record<string, string[]> = {
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 const number = (value: unknown): number | null => value == null ? null : Number(value);
 export const tripKey = (feed: string, trip: any) => [feed, trip.start_date || 'unknown', trip.trip_id, trip.start_time || ''].join('|');
+/**
+ * Some Staten Island trips report route "SS". The feed carries only the Staten Island Railway, whose single
+ * route in the static GTFS is "SI", so "SS" there is the same line. Other feeds keep what they report.
+ */
+export const feedRoute = (feed: string, route: string): string => feed === 'gtfs-si' && route === 'SS' ? 'SI' : route;
 const english = (value: any) => (value?.translation?.find((t: any) => t.language === 'en') || value?.translation?.[0])?.text || '';
 
 export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<string, Train> {
@@ -39,7 +44,7 @@ export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<s
         ...(s.schedule_relationship ? { relationship: s.schedule_relationship } : {}) };
     });
     const train: Train = { key, feed, tripId: descriptor.trip_id, serviceDate: descriptor.start_date, startTime: descriptor.start_time,
-      route: descriptor.route_id || '?', destination: predictions.at(-1)?.name || 'Destination unavailable',
+      route: feedRoute(feed, descriptor.route_id || '?'), destination: predictions.at(-1)?.name || 'Destination unavailable',
       direction: ext.direction || (predictions[0]?.id.endsWith('N') ? 'NORTH' : predictions[0]?.id.endsWith('S') ? 'SOUTH' : 'UNKNOWN'),
       timestamp, stops: predictions, relationship: descriptor.schedule_relationship, alerts: [],
       ...(ext.train_id != null ? { trainId: ext.train_id } : {}),

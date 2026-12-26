@@ -6,7 +6,7 @@ import { extension } from './decode';
 import { parentStop } from './catalog';
 import corridorDefinitions from '../data/corridors.json';
 import { boardingArea, segmentName, trunkLabel } from './lines';
-import type { Schedules } from './schedules';
+import { serviceTime, type Schedules } from './schedules';
 
 export const FEED_ROUTES: Record<string, string[]> = {
   gtfs: ['1','2','3','4','5','6','6X','7','7X','GS'], 'gtfs-ace': ['A','C','E','H'],
@@ -17,6 +17,17 @@ export const nowSeconds = () => Math.floor(Date.now() / 1000);
 const number = (value: unknown): number | null => value == null ? null : Number(value);
 export const tripKey = (feed: string, trip: any) => [feed, trip.start_date || 'unknown', trip.trip_id, trip.start_time || ''].join('|');
 const english = (value: any) => (value?.translation?.find((t: any) => t.language === 'en') || value?.translation?.[0])?.text || '';
+
+// An unstarted trip's vehicle is only a stop ID and a timestamp: its first stop, stamped with the scheduled start that is also
+// the predicted arrival and departure there. The feed header is no evidence either way; it can lag a real report or pass this.
+function isPlaceholder(vehicle: any, update: any): boolean {
+	const time = Number(vehicle?.timestamp), first = update.stop_time_update?.[0], { start_date: date, start_time: start } = update.trip;
+	if (!(time > 0) || vehicle.current_status || vehicle.current_stop_sequence != null || vehicle.position) return false;
+	if (vehicle.stop_id !== first?.stop_id || time !== number(first?.arrival?.time) || time !== number(first?.departure?.time)) return false;
+	const clock = /^(\d+):(\d\d):(\d\d)$/.exec(start || '');
+	// Compare the time of day: trips after midnight may be written as 24:30 or 00:30.
+	return !!clock && /^\d{8}$/.test(date || '') && (time - serviceTime(date, +clock[1] * 3600 + +clock[2] * 60 + +clock[3])) % 86400 === 0;
+}
 
 export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<string, Train> {
   const timestamp = number(raw.header?.timestamp) || 0;
@@ -29,9 +40,7 @@ export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<s
     if (!update?.trip?.trip_id || e.is_deleted) continue;
     const descriptor = update.trip, key = tripKey(feed, descriptor), ext = extension(descriptor, 'nyct_trip_descriptor');
 		const reported = vehicles.get(key);
-		// Unstarted trips carry a future placeholder time and no status (see slow-zones.ts); that is not an observed position.
-		const placeholder = !reported?.current_status && reported?.current_stop_sequence == null && Number(reported?.timestamp) > timestamp;
-		const vehicle = placeholder ? undefined : reported;
+		const vehicle = isPlaceholder(reported, update) ? undefined : reported;
     const predictions = (update.stop_time_update || []).map((s: any) => {
       const track = extension(s, 'nyct_stop_time_update');
       const known = stops.get(parentStop(s.stop_id || ''));

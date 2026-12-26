@@ -63,13 +63,76 @@ test('a train that has not left its terminal has no reported position, only pred
 	assert.equal(row.locationTimestamp, undefined); assert.equal(row.stopsAway, null);
 	assert.equal(train.position, undefined, 'train details must not claim a report either');
 	assert.equal(row.time, vehicle.timestamp, 'the predicted departure is unchanged');
-	// Same evidence rule as slow zones: an explicit status or a report no newer than the feed is a real observation.
+	// Any other timestamp, or an explicit status, is a real observation.
 	const reported = (patch: object) => {
 		const changed = structuredClone(feed); Object.assign(changed.entity.find((e: any) => e.vehicle?.trip?.trip_id === tripId).vehicle, patch);
 		return [...normalizeFeed('gtfs-ace', changed, bundledCatalog).values()].find(t => t.tripId === tripId)!.position;
 	};
 	assert.equal(reported({ timestamp: at })?.timestamp, at);
 	assert.equal(reported({ timestamp: at + 7, current_status: 'INCOMING_AT' })?.status, 'INCOMING_AT');
+});
+const recordedNorthbound = base.entity.find((e: any) => e.trip_update?.trip.trip_id === '125500_1..N10R').trip_update.stop_time_update as any[];
+const observedAt = 1788656334;
+const withVehicle = (header: number, vehicle: object, stops = recordedNorthbound, trip: object = {}) => {
+	const descriptor = { trip_id: 'test', start_date: '20260905', route_id: '1', ...trip };
+	return [...normalizeFeed('gtfs', { header: { timestamp: header }, entity: [{ trip_update: { trip: descriptor, stop_time_update: stops } }, { vehicle: { trip: descriptor, ...vehicle } }] }, bundledCatalog).values()][0];
+};
+const inService = { stop_id: '136N', timestamp: observedAt + 2, position: { latitude: 40.71, longitude: -74.01, speed: 9 } };
+test('an in-service vehicle keeps its position when the feed header lags its report', () => {
+	const next = bundledCatalog.find(s => s.parts.some(p => p.id === '135'))!;
+	const row = buildBoard(next, [withVehicle(observedAt, inService, recordedNorthbound.slice(1))], [], [], bundledCatalog, observedAt + 5).departures[0];
+	assert.equal(row.location, 'Reported near Franklin St'); assert.equal(row.locationTimestamp, observedAt + 2); assert.equal(row.stopsAway, 1);
+});
+test('a report is never dropped for its age relative to the feed header', () => {
+	for (const lag of [-3, 0, 1, 7]) {
+		const vehicle = { ...inService, timestamp: observedAt + lag };
+		for (const extra of [{}, { current_status: 'STOPPED_AT' }, { current_status: 'INCOMING_AT' }, { current_status: 'IN_TRANSIT_TO' }, { current_stop_sequence: 0 }])
+			assert.equal(withVehicle(observedAt, { ...vehicle, ...extra }).position?.timestamp, observedAt + lag, JSON.stringify([lag, extra]));
+	}
+});
+test('a placeholder needs every sign of an unstarted trip', () => {
+	const start = Date.parse('2026-09-05T21:03:00-04:00') / 1000, trip = { start_time: '21:03:00' };
+	const stops = [{ stop_id: '137N', arrival: { time: start }, departure: { time: start } }, ...recordedNorthbound.slice(1)];
+	const placeholder = { stop_id: '137N', timestamp: start };
+	assert.equal(withVehicle(observedAt, placeholder, stops, trip).position, undefined);
+	const owl = Date.parse('2026-09-06T00:30:00-04:00') / 1000, owlStops = [{ stop_id: '137N', arrival: { time: owl }, departure: { time: owl } }];
+	for (const start_time of ['24:30:00', '00:30:00']) assert.equal(withVehicle(observedAt, { stop_id: '137N', timestamp: owl }, owlStops, { start_time }).position, undefined, start_time);
+	const kept: [string, object, any[], object][] = [
+		['status', { ...placeholder, current_status: 'STOPPED_AT' }, stops, trip],
+		['sequence', { ...placeholder, current_stop_sequence: 0 }, stops, trip],
+		['motion', { ...placeholder, position: inService.position }, stops, trip],
+		['another stop', { ...placeholder, stop_id: '136N' }, stops, trip],
+		['another arrival', placeholder, [{ ...stops[0], arrival: { time: start - 20 } }], trip],
+		['another departure', placeholder, [{ ...stops[0], departure: { time: start + 20 } }], trip],
+		['another start time', placeholder, stops, { start_time: '20:40:00' }],
+		['no start time', placeholder, stops, {}],
+		['no timestamp', { stop_id: '137N', timestamp: 0 }, [{ stop_id: '137N', arrival: { time: 0 }, departure: { time: 0 } }], { start_time: '20:00:00' }], // Epoch zero is 8 PM in this offset.
+	];
+	for (const [name, vehicle, list, descriptor] of kept) assert.ok(withVehicle(observedAt, vehicle, list, descriptor).position, name);
+});
+test('exactly the 131 recorded placeholders lose their position, whatever the header says', () => {
+	const missing = (shift: number) => Object.keys(FEED_ROUTES).flatMap(feed => {
+		const data = raw(feed), vehicles = new Set(data.entity.filter((e: any) => e.vehicle?.trip).map((e: any) => tripKey(feed, e.vehicle.trip)));
+		data.header.timestamp = Number(data.header.timestamp) + shift;
+		return [...normalizeFeed(feed, data, bundledCatalog).values()].filter(t => vehicles.has(t.key) && !t.position).map(t => t.key);
+	});
+	assert.equal(missing(0).length, 131);
+	assert.deepEqual(missing(7200), missing(0));
+});
+test('an unchanged placeholder does not become a report when the header reaches it', () => {
+	const feed = raw('gtfs-ace'), tripId = '126300_A..N55X013', stamp = Number(feed.entity.find((e: any) => e.vehicle?.trip?.trip_id === tripId).vehicle.timestamp);
+	for (const at of [stamp - 1, stamp, stamp + 5]) {
+		const train = [...normalizeFeed('gtfs-ace', { ...feed, header: { ...feed.header, timestamp: at } }, bundledCatalog).values()].find(t => t.tripId === tripId)!;
+		const row = buildBoard(bundledCatalog.find(s => s.id === train.stops[0].stationId)!, [train], [], [], bundledCatalog, at).departures[0];
+		assert.deepEqual([row.location, row.locationTimestamp, row.stopsAway], ['Next reported stop · Far Rockaway-Mott Av', undefined, null], String(at - stamp));
+	}
+});
+test('an explicitly held train keeps its report, also when the feed is delayed', () => {
+	const held = { stop_id: '137N', timestamp: observedAt - 5, current_status: 'STOPPED_AT' };
+	for (const header of [observedAt, observedAt - 7]) {
+		const train = withVehicle(header, held);
+		assert.equal(locationFor(train), 'At Chambers St'); assert.equal(train.position?.timestamp, observedAt - 5);
+	}
 });
 test('separates connected station parts and retains unknown tracks', () => {
   const all = Object.keys(FEED_ROUTES).flatMap(f => [...normalizeFeed(f, raw(f), bundledCatalog).values()]);

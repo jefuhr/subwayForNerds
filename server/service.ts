@@ -19,6 +19,7 @@ import { TrackMapPlacement } from './track-map';
 import { loadTrackMapTopology, validateTrackMapTopology } from './track-map-data';
 
 const upstream = 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/';
+const STARTUP_RETRIES = 3, STARTUP_RETRY_DELAY = 15000;
 export interface FeedSlot { state: SourceState; raw?: any; trains: Map<string, Train>; digest?: string }
 export class TransitService {
   catalog = bundledCatalog;
@@ -170,13 +171,19 @@ export class TransitService {
     this.refreshBoards();
     return true;
   }
-  schedule(task: () => Promise<void>, interval: number) {
+  /** `startupRetries` failures before the first success retry quickly instead of backing off. */
+  schedule(task: () => Promise<void>, interval: number, startupRetries = 0) {
     let failures = 0;
     const run = async () => {
       if (this.stopped) return;
-      try { await task(); failures = 0; } catch (error) { failures++; console.warn(String(error)); }
+      let retrySoon = false;
+      try { await task(); failures = 0; startupRetries = 0; } catch (error) {
+        retrySoon = startupRetries > 0;
+        if (retrySoon) startupRetries--; else failures++;
+        console.warn(String(error));
+      }
       if (this.stopped) return;
-      const delay = failures ? Math.min(interval * 2 ** Math.min(failures, 4), 300000) : interval;
+      const delay = retrySoon ? STARTUP_RETRY_DELAY : failures ? Math.min(interval * 2 ** Math.min(failures, 4), 300000) : interval;
       const timer = setTimeout(() => { this.timers.delete(timer); void run(); }, delay);
       this.timers.add(timer);
     };
@@ -220,7 +227,7 @@ export class TransitService {
         slot.digest = digest;
         await this.persist(id, { raw, fetchedAt: slot.state.fetchedAt });
       } catch (error) { slot.state.error = String(error); this.refreshBoards(); throw error; }
-    }, id === 'subway-alerts' ? 60000 : 15000);
+    }, id === 'subway-alerts' ? 60000 : 15000, id === 'subway-alerts' ? STARTUP_RETRIES : 0);
     this.startContext();
     this.schedule(() => this.refreshConsists(), 10000);
     this.schedule(async () => { await restoredSchedules; await this.refreshSchedules(); }, 3600000);

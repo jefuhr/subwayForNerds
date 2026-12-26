@@ -101,3 +101,25 @@ test('failing PATH fetches are degraded immediately', async t => {
 	await run.advance(15);
 	assert.equal((await run.health()).arrivals.status, 'degraded');
 });
+
+test('alerts recover promptly when upstream is unreachable just after startup', async t => {
+	const run = await poll(t, { path: () => pathFeed(start), alerts: elapsed => { if (elapsed < 25) throw new Error('Timed out'); return alertFeed(start); } });
+	assert.equal((await run.health()).alerts.status, 'degraded');
+	await run.advance(30);
+	assert.equal((await run.health()).alerts.status, 'ok');
+	await run.advance(60);
+	assert.deepEqual(run.alertAttempts, [0, 15, 30, 90]);
+});
+
+test('a lasting alert outage stays degraded and backs off after the startup retries', async t => {
+	const run = await poll(t, { path: () => pathFeed(start), alerts: () => { throw new Error('Timed out'); } });
+	await run.advance(410);
+	assert.deepEqual(run.alertAttempts, [0, 15, 30, 45, 165, 405]);
+	assert.equal((await run.health()).alerts.status, 'degraded');
+});
+
+test('an alert failure after a successful poll backs off without startup retries', async t => {
+	const run = await poll(t, { path: () => pathFeed(start), alerts: elapsed => { if (elapsed >= 60) throw new Error('Timed out'); return alertFeed(start); } });
+	await run.advance(185);
+	assert.deepEqual(run.alertAttempts, [0, 60, 180]);
+});

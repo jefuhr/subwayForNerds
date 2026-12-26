@@ -12,14 +12,18 @@ import { FleetService, fleetSnapshot } from './fleet';
 import { ChangeDetector } from './changes';
 import { SlowZoneService, SLOW_ZONES_URL, decodeSlowZones } from './slow-zones';
 
-import { PATH_URL, normalizePath } from './path';
+import { PATH_MAX_AGE, PATH_URL, normalizePath } from './path';
 import { NjtLiveService } from './njt-live';
 import type { TrackMapSnapshot, TrackMapTopology } from '../shared/track-map';
 import { TrackMapPlacement } from './track-map';
 import { loadTrackMapTopology, validateTrackMapTopology } from './track-map-data';
 
 const upstream = 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/';
-export interface FeedSlot { state: SourceState; raw?: any; trains: Map<string, Train>; digest?: string }
+export interface FeedSlot { state: SourceState; raw?: any; trains: Map<string, Train>; digest?: string;
+  /** Health only: the current error is a PATH regression that looks like its newest train leaving. */
+  turnover?: boolean }
+// PATH has no feed clock. Its timestamp is the newest train's, so it drops when that train leaves.
+class PathTurnover extends Error {}
 export class TransitService {
   catalog = bundledCatalog;
   slots = new Map<string, FeedSlot>();
@@ -141,26 +145,20 @@ export class TransitService {
       throw error;
     }
   }
-  /** Returns false when a valid response is older than the held snapshot, which is kept. */
-  accept(id: string, raw: any, fetchedAt: number): boolean {
+  accept(id: string, raw: any, fetchedAt: number) {
     const slot = this.slots.get(id)!;
     const pathTrains = id === 'path' ? normalizePath(raw) : undefined;
     const timestamp = pathTrains ? Math.max(0, ...[...pathTrains.values()].map(t => t.timestamp)) || fetchedAt : Number(raw.header?.timestamp);
     if (!Number.isFinite(timestamp) || timestamp <= 0) throw new Error('Feed missing a valid timestamp');
     if (slot.state.timestamp != null && timestamp < slot.state.timestamp) {
-      // PATH has no feed clock: its timestamp is the newest train's, so it drops when that
-      // train leaves. Keep the held snapshot and let it age, so a real stall still shows.
-      // A future-dated or empty snapshot could hide newer trains, so it stays an error.
-      if (id !== 'path' || !slot.trains.size || slot.state.timestamp > fetchedAt) throw new Error('Feed timestamp regressed');
-      const recovering = !!slot.state.error;
-      slot.state.fetchedAt = fetchedAt; slot.state.error = null;
-      if (recovering) this.refreshBoards();
-      return false;
+      // Old replays, and snapshots held empty or future-dated, are not a train leaving.
+      const turnover = id === 'path' && slot.trains.size > 0 && slot.state.timestamp <= fetchedAt && fetchedAt - timestamp <= PATH_MAX_AGE;
+      throw new (turnover ? PathTurnover : Error)('Feed timestamp regressed');
     }
     const changed = timestamp !== slot.state.timestamp;
     const recovered = !!slot.state.error;
     slot.state = { id, timestamp, fetchedAt, error: null };
-    if (!changed && !recovered && id !== 'path') return true;
+    if (!changed && !recovered && id !== 'path') return;
     slot.raw = raw;
     if (id === 'subway-alerts') this.alerts = normalizeAlerts(raw);
     else {
@@ -168,7 +166,6 @@ export class TransitService {
       for (const train of slot.trains.values()) enrichSchedule(train, this.schedules);
     }
     this.refreshBoards();
-    return true;
   }
   schedule(task: () => Promise<void>, interval: number) {
     let failures = 0;
@@ -216,10 +213,13 @@ export class TransitService {
           return;
         }
         const raw = id === 'path' ? JSON.parse(new TextDecoder().decode(bytes)) : decode(bytes, id === 'subway-alerts');
-        if (!this.accept(id, raw, nowSeconds())) return;
-        slot.digest = digest;
+        this.accept(id, raw, nowSeconds()); slot.digest = digest;
         await this.persist(id, { raw, fetchedAt: slot.state.fetchedAt });
-      } catch (error) { slot.state.error = String(error); this.refreshBoards(); throw error; }
+      } catch (error) {
+        // Turnover is never recovery: an earlier failure stands until a snapshot is accepted.
+        slot.turnover = error instanceof PathTurnover && (!slot.state.error || !!slot.turnover);
+        slot.state.error = String(error); this.refreshBoards(); throw error;
+      }
     }, id === 'subway-alerts' ? 60000 : 15000);
     this.startContext();
     this.schedule(() => this.refreshConsists(), 10000);

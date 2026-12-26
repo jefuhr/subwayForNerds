@@ -9,16 +9,11 @@ import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { loadEnvFile } from 'node:process';
 import { TransitService } from './service';
+import { PATH_MAX_AGE } from './path';
 import { nowSeconds } from './transit';
 import { transfers } from './transfers';
 import { registerRetiredFleetRoutes } from './fleet-retirement-routes';
 import { registerAnalytics } from './analytics';
-
-const ARRIVAL_MAX_AGE = 90;
-// PATH republishes its estimates only every 45 to 90 seconds, so a healthy feed
-// regularly passes 90. Allow two of the slowest steps. This judges data age, not
-// fetch age, so an upstream that keeps serving a frozen snapshot is still caught.
-const PATH_MAX_AGE = 180;
 
 export async function createServer(service = new TransitService({ fixtureDir: process.env.FIXTURE_DIR }), { exemptLoopbackRateLimits = false } = {}) {
   const app = Fastify({ trustProxy: process.env.SFN_TRUST_PROXY ? process.env.SFN_TRUST_PROXY.split(',') : false, logger: process.env.NODE_ENV === 'production' ? { serializers: { req: req => ({ method: req.method, url: req.url?.split('?')[0] }) } } : false });
@@ -111,7 +106,10 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
 			age: state.timestamp ? now - state.timestamp : null,
 			fetchAge: state.fetchedAt ? now - state.fetchedAt : null,
 		}));
-		const arrivalsOk = feeds.filter(s => s.id !== 'subway-alerts').every(s => s.age !== null && s.age <= (s.id === 'path' ? PATH_MAX_AGE : ARRIVAL_MAX_AGE) && !s.error);
+		// Judge arrivals by data age, not fetch age, so a frozen upstream is still caught.
+		// A tolerated PATH regression stays visible in the feed's own error.
+		const arrivalsOk = feeds.filter(s => s.id !== 'subway-alerts').every(s => s.age !== null &&
+			s.age <= (s.id === 'path' ? PATH_MAX_AGE : 90) && (!s.error || !!service.slots.get(s.id)?.turnover));
 		const alertFeed = feeds.find(s => s.id === 'subway-alerts');
 		// Alert snapshots can remain unchanged while polling succeeds. Allow two
 		// 60-second polling intervals, without claiming an old snapshot is fresh.

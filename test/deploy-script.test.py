@@ -132,7 +132,7 @@ class DeploymentTests(unittest.TestCase):
 		self.repo = self.root / 'repo'
 		self.repo.mkdir()
 		self.backups = self.root / 'backups with spaces'
-		self.test_logs = self.root / 'state with spaces' / 'test failures'
+		self.test_logs = self.root / 'private state' / 'test failures'
 		for name, body in {
 			'source.txt': 'previous source',
 			'package.json': '{"version":"1"}',
@@ -244,7 +244,10 @@ class DeploymentTests(unittest.TestCase):
 		for line in ('not ok 1 - a failing fixture', 'fixture assertion failed',
 					 'not ok 1 - a failing subtest', 'fixture error summary', '# fail 1'):
 			self.assertIn(line, output)
-		self.assertNotIn('private', output)
+		# Match the fixture's own strings: a printed path may contain "private".
+		for text in ('private assertion value', 'private stack details', 'private multiline assertion details',
+					 'private test output', 'private stderr output', 'must-not-be-saved'):
+			self.assertNotIn(text, output)
 		self.assertNotIn('ok 2 - a passing fixture', output)
 		self.assertEqual([event['action'] for event in self.events() if event['kind'] == 'npm'], ['test'])
 		self.assertTrue(all(event['kind'] in ('ssh', 'npm') for event in self.events()))
@@ -279,6 +282,61 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual(len(names), 5)
 		self.assertIn(self.sha[:7], names[4])
 		self.assertTrue((self.test_logs / 'unrelated.log').exists())
+
+	def add_old_test_logs(self, directory, year=2020):
+		names = [f'npm-test-{year}010{day}T000000Z-abcdef0-1.log' for day in range(1, 8)]
+		for name in names:
+			(directory / name).write_text('old')
+		return names
+
+	def test_pruning_ignores_files_and_links_this_script_did_not_write(self):
+		self.test_logs.mkdir(parents=True)
+		old = self.add_old_test_logs(self.test_logs)
+		target = self.root / 'elsewhere.log'
+		target.write_text('someone else')
+		link = self.test_logs / 'npm-test-20190101T000000Z-abcdef0-1.log'
+		link.symlink_to(target)
+		(self.test_logs / 'npm-test-20190102T000000Z-abcdef0-1.log').mkdir()
+		others = ['npm-test-000-not-ours.log', 'npm-test-20190101T000000Z-notes.log',
+				  'npm-test-20190101T000000Z-abcdef0-1-copy.log', 'npm-test-20190103T000000Z-ABCDEF0-1.log',
+				  'npm-test-20190101T000000Z-abcdef0-1.log.log']
+		for name in others:
+			(self.test_logs / name).write_text('keep me')
+		result = self.run_script(fail='test-diagnostics')
+		self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+		for name in others:
+			self.assertTrue((self.test_logs / name).exists(), name)
+		self.assertTrue(link.is_symlink())
+		self.assertEqual(target.read_text(), 'someone else')
+		self.assertTrue((self.test_logs / 'npm-test-20190102T000000Z-abcdef0-1.log').is_dir())
+		self.assertEqual([name for name in old if (self.test_logs / name).exists()], old[-4:])
+
+	def test_nothing_is_pruned_through_a_linked_directory(self):
+		shared = self.root / 'shared'
+		shared.mkdir()
+		old = self.add_old_test_logs(shared)
+		self.test_logs.parent.mkdir()
+		self.test_logs.symlink_to(shared)
+		for suffix in ('', '/'):
+			with self.subTest(suffix=suffix):
+				self.test_logs = str(self.test_logs) + suffix
+				result = self.run_script(fail='test-diagnostics')
+				output = result.stdout + result.stderr
+				self.assertEqual(result.returncode, 1, output)
+				self.assertTrue(all((shared / name).exists() for name in old), output)
+				self.assertIn('not removing old test output', output)
+
+	def test_newly_saved_log_survives_pruning_when_older_logs_have_later_dates(self):
+		self.test_logs.mkdir(parents=True)
+		old = self.add_old_test_logs(self.test_logs, year=2099)
+		result = self.run_script(fail='test-diagnostics')
+		output = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 1, output)
+		new = [path for path in self.test_logs.iterdir() if path.name not in old]
+		self.assertEqual(len(new), 1, output)
+		self.assertIn(str(new[0]), output)
+		self.assertIn('private stack details', new[0].read_text())
+		self.assertEqual(len(list(self.test_logs.iterdir())), 5)
 
 	def test_unsaved_test_output_still_reports_and_blocks_deployment(self):
 		self.test_logs.parent.write_text('a file where the directory should be')

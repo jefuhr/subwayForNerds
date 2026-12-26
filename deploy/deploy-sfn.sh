@@ -45,7 +45,7 @@ SITE="${SFN_SITE:-https://subwaysfornerds.juliet.nyc}"
 KEEP_BACKUPS=5
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 KEEP_TEST_LOGS=5
-TEST_LOG_DIR="${SFN_TEST_LOG_DIR:-$HOME/.local/state/subways-for-nerds/test-failures}"
+TEST_LOG_DIR="${SFN_TEST_LOG_DIR:-${HOME:-}/.local/state/subways-for-nerds/test-failures}"
 
 SKIP_TESTS=0
 NO_BUILD=0
@@ -107,19 +107,36 @@ if [[ "$DRY_RUN" == 1 ]]; then say "dry run — stopping before any changes"; ex
 # --- tests --------------------------------------------------------------------
 # Keep the complete output of a failed run on this machine only: the console can
 # be a public Actions log, and test output can contain private data. The file is
-# readable by this user alone and only the newest KEEP_TEST_LOGS are retained.
+# readable by this user alone. The new file and the KEEP_TEST_LOGS - 1 latest-dated
+# earlier ones are retained; anything this script did not write is left alone.
 # Failing to save it is a warning; the gate has already decided not to deploy.
 save_test_log() (
+  LC_ALL=C
   umask 077
   mkdir -p -- "$TEST_LOG_DIR" || exit 1
-  saved="$TEST_LOG_DIR/npm-test-$(date -u +%Y%m%dT%H%M%SZ)-${LOCAL_SHA:0:7}-$$.log"
+  # Logical path, so a trailing slash cannot hide that the directory is a link.
+  dir=$(cd -- "$TEST_LOG_DIR" >/dev/null && pwd -L) || exit 1
+  stamp=$(date -u +%Y%m%dT%H%M%SZ) || exit 1
+  saved="$dir/npm-test-${stamp}-${LOCAL_SHA:0:7}-$$.log"
+  [[ ! -e "$saved" && ! -L "$saved" ]] || exit 1
   mv -- "$1" "$saved" || exit 1
+
+  if [[ -L "$dir" ]]; then
+    warn "test output directory is a link — not removing old test output"
+  else
+    # Only our own regular files with the exact name format above, never the new
+    # one. Timestamped names sort oldest first.
+    ours='^npm-test-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}-[0-9]+\.log$'
+    old=()
+    for log in "$dir"/npm-test-*.log; do
+      [[ "${log##*/}" =~ $ours && -f "$log" && ! -L "$log" && -O "$log" ]] || continue
+      [[ "$log" == "$saved" ]] || old+=("$log")
+    done
+    for (( i = 0; i < ${#old[@]} - (KEEP_TEST_LOGS - 1); i++ )); do
+      rm -f -- "${old[$i]}" || warn "could not remove old test output: ${old[$i]}"
+    done
+  fi
   echo "  full test output on this machine: $saved"
-  # Timestamped names sort oldest first.
-  logs=("$TEST_LOG_DIR"/npm-test-*.log)
-  for (( i = 0; i < ${#logs[@]} - KEEP_TEST_LOGS; i++ )); do
-    rm -f -- "${logs[$i]}" || warn "could not remove old test output: ${logs[$i]}"
-  done
 )
 
 if [[ "$SKIP_TESTS" == 1 ]]; then

@@ -154,6 +154,8 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
     if (part.line === 'Franklin Shuttle') feedIds.add('gtfs-bdfm');
     if (part.line === 'Lexington - Shuttle') feedIds.add('gtfs');
     if (part.line === 'Rockaway') feedIds.add('gtfs-ace');
+		// The catalog calls the Rockaway Park Shuttle S; its trains and alerts say H.
+		if (part.line === 'Rockaway' && part.routes.includes('S')) routes.add('H');
   }
   departures.forEach(d => feedIds.add(d.feed));
   const stationStops = new Set(station.parts.map(p => p.id));

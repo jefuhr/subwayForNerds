@@ -109,6 +109,22 @@ test('shuttles and SIR retain their expected feed source even with no departures
     assert.ok(board.sources.some(s => s.id === feed));
   }
 });
+test('a suspended Rockaway Park Shuttle still shows its replacement notice at all five of its stations', () => {
+	const alerts = normalizeAlerts(raw('subway-alerts')), trains = [...normalizeFeed('gtfs-ace', raw('gtfs-ace'), bundledCatalog).values()];
+	const notice = alerts.find(a => a.id === 'lmm:planned_work:33713')!;
+	assert.match(notice.title, /replaces the \[H\] Rockaway Park Shuttle/);
+	const boardAt = (part: string, list = alerts) => buildBoard(bundledCatalog.find(s => s.parts.some(p => p.id === part))!, trains, [], list, bundledCatalog, now);
+	for (const part of ['H04', 'H12', 'H13', 'H14', 'H15']) {
+		const board = boardAt(part);
+		assert.ok(!board.departures.some(d => d.route === 'H'), 'the shuttle is not running');
+		assert.ok(board.station.routes.includes('S') && !board.station.routes.includes('H'), 'the catalog calls the shuttle S');
+		assert.ok(board.alerts.some(a => a.id === notice.id), board.station.name);
+	}
+	// The Far Rockaway branch shares the line name but not the shuttle, and other S shuttles are different lines.
+	const routeWide: ServiceAlert = { id: 'h', title: 'Shuttle notice', description: '', routes: ['H'], stops: [], selectors: [{ route: 'H' }], periods: [] };
+	assert.equal(boardAt('H15', [routeWide]).alerts.length, 1);
+	for (const part of ['H11', '902', 'S01']) assert.equal(boardAt(part, [routeWide]).alerts.length, 0, part);
+});
 test('agency-wide alerts remain visible and selector constraints stay together', () => {
   const global = { id: 'all', title: 'System notice', description: '', routes: [], stops: [], selectors: [{}], periods: [] };
   const unrelated = { ...global, id: 'other', routes: ['A'], stops: ['635N'], selectors: [{ route: 'A', stop: '635N' }] };

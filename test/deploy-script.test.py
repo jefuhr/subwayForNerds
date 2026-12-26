@@ -169,16 +169,22 @@ class DeploymentTests(unittest.TestCase):
 	def git(self, *args):
 		return subprocess.run(['git', '-C', str(self.repo), *args], check=True, text=True, capture_output=True)
 
-	def run_script(self, *args, fail=''):
+	def run_script(self, *args, fail='', overrides=None, before=''):
 		env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'],
 				   BACKUP_DIR=str(self.backups), SFN_TEST_LOG_DIR=str(self.test_logs),
 				   UNRELATED_SECRET='must-not-be-saved', DEPLOY_TEST_ROOT=str(self.root),
 				   DEPLOY_TEST_APP=APP, DEPLOY_TEST_FAIL=fail, DEPLOY_TEST_OLD_SHA=self.previous)
 		env[APP.upper() + '_REPO'] = str(self.repo)
 		env.pop(APP.upper() + '_BRANCH', None)
+		for name, value in (overrides or {}).items():
+			if value is None:
+				env.pop(name, None)
+			else:
+				env[name] = value
 		# The HTTPS failure fixture exercises every retry; self-hosted CI can be busy
 		# compiling iOS at the same time, so allow the simulated retries to finish.
-		return subprocess.run(['/bin/bash', str(SCRIPT), '--branch', self.sha, *args],
+		# `before` runs in the same process, so its $$ is the script's own PID.
+		return subprocess.run(['/bin/bash', '-c', before + '\nexec /bin/bash "$0" "$@"', str(SCRIPT), '--branch', self.sha, *args],
 							  env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=60)
 
 	def events(self):
@@ -337,6 +343,89 @@ class DeploymentTests(unittest.TestCase):
 		self.assertIn(str(new[0]), output)
 		self.assertIn('private stack details', new[0].read_text())
 		self.assertEqual(len(list(self.test_logs.iterdir())), 5)
+
+	def assert_blocked_without_saving(self, result, reason):
+		output = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 1, output)
+		self.assertIn(reason, output)
+		self.assertIn('could not save the full test output', output)
+		self.assertNotIn('full test output on this machine', output)
+		self.assertIn('not ok 1 - a failing fixture', output)
+		self.assertIn('tests failed — not deploying', output)
+		self.assertTrue(all(event['kind'] in ('ssh', 'npm') for event in self.events()))
+
+	def test_relative_log_directory_is_refused_and_never_follows_cdpath(self):
+		other = self.root / 'other project' / 'logs'
+		other.mkdir(parents=True)
+		old = self.add_old_test_logs(other)
+		for value in ('logs', './logs', 'logs/'):
+			with self.subTest(value=value):
+				result = self.run_script(fail='test-diagnostics', overrides={
+					'SFN_TEST_LOG_DIR': value, 'CDPATH': str(other.parent)})
+				self.assertEqual(sorted(path.name for path in other.iterdir()), old)
+				self.assertFalse((self.repo / 'logs').exists())
+				self.assert_blocked_without_saving(result, 'must be an absolute path')
+
+	def test_ambiguous_log_directory_is_refused_and_nothing_is_pruned(self):
+		self.test_logs.mkdir(parents=True)
+		old = self.add_old_test_logs(self.test_logs)
+		link = self.root / 'link'
+		link.symlink_to(self.test_logs)
+		for value in (f'{self.test_logs}\n', f'{self.test_logs}\r', f'{link}/.', f'{link}/./',
+					  f'{self.test_logs}/../{self.test_logs.name}', '/'):
+			with self.subTest(value=value):
+				result = self.run_script(fail='test-diagnostics', overrides={'SFN_TEST_LOG_DIR': value})
+				self.assertEqual(sorted(path.name for path in self.test_logs.iterdir()), old)
+				self.assertEqual([path.name for path in self.test_logs.parent.iterdir()], [self.test_logs.name])
+				self.assert_blocked_without_saving(result, 'must be an absolute path')
+
+	def test_absolute_log_directory_with_unusual_characters_is_used_exactly(self):
+		directory = self.root / 'logs [a] * ü'
+		result = self.run_script(fail='test-diagnostics', overrides={'SFN_TEST_LOG_DIR': f'{directory}//'})
+		output = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 1, output)
+		logs = list(directory.iterdir())
+		self.assertEqual(len(logs), 1, output)
+		self.assertIn(f'full test output on this machine: {logs[0]}\n', output)
+		self.assertIn('private stack details', logs[0].read_text())
+
+	def test_existing_destination_is_never_replaced(self):
+		(self.bin / 'date').write_text('#!/bin/sh\necho 20260101T000000Z\n')
+		(self.bin / 'date').chmod(0o700)
+		self.test_logs.mkdir(parents=True)
+		missing = self.root / 'missing'
+		for kind, command in (('file', 'printf original > "$saved"'), ('link', f'ln -s "{missing}" "$saved"')):
+			with self.subTest(kind=kind):
+				before = f'saved="{self.test_logs}/npm-test-20260101T000000Z-{self.sha[:7]}-$$.log"\n{command}'
+				result = self.run_script(fail='test-diagnostics', before=before)
+				self.assert_blocked_without_saving(result, 'already exists')
+				entries = list(self.test_logs.iterdir())
+				self.assertEqual(len(entries), 1)
+				if kind == 'file':
+					self.assertEqual(entries[0].read_text(), 'original')
+				else:
+					self.assertTrue(entries[0].is_symlink())
+					self.assertFalse(missing.exists())
+				entries[0].unlink()
+
+	def test_missing_home_refuses_to_save_without_touching_the_filesystem(self):
+		# Record directory creation instead of performing it, in case of a regression.
+		requests = self.root / 'mkdir-requests'
+		(self.bin / 'mkdir').write_text(f'#!/bin/sh\necho "$@" >> "{requests}"\nexit 1\n')
+		(self.bin / 'mkdir').chmod(0o700)
+		for home in (None, ''):
+			with self.subTest(home=home):
+				result = self.run_script(fail='test-diagnostics', overrides={
+					'HOME': home, 'SFN_TEST_LOG_DIR': None, 'SFN_KEY': str(self.root / 'key')})
+				self.assertFalse(requests.exists(), requests.read_text() if requests.exists() else '')
+				self.assert_blocked_without_saving(result, 'HOME is not set')
+
+	def test_default_log_directory_is_under_home(self):
+		home = self.root / 'home'
+		home.mkdir()
+		result = self.run_script(fail='test-diagnostics', overrides={'HOME': str(home), 'SFN_TEST_LOG_DIR': None})
+		self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+		self.assertEqual(len(list((home / '.local/state/subways-for-nerds/test-failures').iterdir())), 1)
 
 	def test_unsaved_test_output_still_reports_and_blocks_deployment(self):
 		self.test_logs.parent.write_text('a file where the directory should be')

@@ -44,6 +44,8 @@ BASE="${SFN_BASE:-/}"
 SITE="${SFN_SITE:-https://subwaysfornerds.juliet.nyc}"
 KEEP_BACKUPS=5
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
+KEEP_TEST_LOGS=5
+TEST_LOG_DIR="${SFN_TEST_LOG_DIR:-$HOME/.local/state/subways-for-nerds/test-failures}"
 
 SKIP_TESTS=0
 NO_BUILD=0
@@ -103,6 +105,23 @@ echo "  unit APP_BASE:  ${UNIT_BASE:-<unset>}"
 if [[ "$DRY_RUN" == 1 ]]; then say "dry run — stopping before any changes"; exit 0; fi
 
 # --- tests --------------------------------------------------------------------
+# Keep the complete output of a failed run on this machine only: the console can
+# be a public Actions log, and test output can contain private data. The file is
+# readable by this user alone and only the newest KEEP_TEST_LOGS are retained.
+# Failing to save it is a warning; the gate has already decided not to deploy.
+save_test_log() (
+  umask 077
+  mkdir -p -- "$TEST_LOG_DIR" || exit 1
+  saved="$TEST_LOG_DIR/npm-test-$(date -u +%Y%m%dT%H%M%SZ)-${LOCAL_SHA:0:7}-$$.log"
+  mv -- "$1" "$saved" || exit 1
+  echo "  full test output on this machine: $saved"
+  # Timestamped names sort oldest first.
+  logs=("$TEST_LOG_DIR"/npm-test-*.log)
+  for (( i = 0; i < ${#logs[@]} - KEEP_TEST_LOGS; i++ )); do
+    rm -f -- "${logs[$i]}" || warn "could not remove old test output: ${logs[$i]}"
+  done
+)
+
 if [[ "$SKIP_TESTS" == 1 ]]; then
   say "skipping tests (--skip-tests)"
 elif ! compgen -G "$REPO/test/*.test.ts" >/dev/null; then
@@ -145,6 +164,7 @@ else
           print "TAP | " $0
         }
       ' "$TEST_LOG"
+      save_test_log "$TEST_LOG" || warn "could not save the full test output in $TEST_LOG_DIR"
       exit 1
     fi
   ) || die "tests failed — not deploying"

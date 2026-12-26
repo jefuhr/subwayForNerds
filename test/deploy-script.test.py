@@ -45,6 +45,7 @@ if name == 'npm':
 			print('        private multiline assertion details')
 			print('      ...')
 			print('# private test output')
+			print('private stderr output', file=sys.stderr, flush=True)
 			print('ok 2 - a passing fixture')
 			print('  ---')
 			print('  duration_ms: 1')
@@ -131,6 +132,7 @@ class DeploymentTests(unittest.TestCase):
 		self.repo = self.root / 'repo'
 		self.repo.mkdir()
 		self.backups = self.root / 'backups with spaces'
+		self.test_logs = self.root / 'state with spaces' / 'test failures'
 		for name, body in {
 			'source.txt': 'previous source',
 			'package.json': '{"version":"1"}',
@@ -169,7 +171,8 @@ class DeploymentTests(unittest.TestCase):
 
 	def run_script(self, *args, fail=''):
 		env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'],
-				   BACKUP_DIR=str(self.backups), DEPLOY_TEST_ROOT=str(self.root),
+				   BACKUP_DIR=str(self.backups), SFN_TEST_LOG_DIR=str(self.test_logs),
+				   UNRELATED_SECRET='must-not-be-saved', DEPLOY_TEST_ROOT=str(self.root),
 				   DEPLOY_TEST_APP=APP, DEPLOY_TEST_FAIL=fail, DEPLOY_TEST_OLD_SHA=self.previous)
 		env[APP.upper() + '_REPO'] = str(self.repo)
 		env.pop(APP.upper() + '_BRANCH', None)
@@ -246,6 +249,51 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual([event['action'] for event in self.events() if event['kind'] == 'npm'], ['test'])
 		self.assertTrue(all(event['kind'] in ('ssh', 'npm') for event in self.events()))
 		self.assertFalse(self.backups.exists())
+
+	def test_test_failure_keeps_full_output_in_a_private_local_file(self):
+		result = self.run_script(fail='test-diagnostics')
+		output = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 1, output)
+		logs = list(self.test_logs.glob('*')) if self.test_logs.exists() else []
+		self.assertEqual(len(logs), 1, output)
+		self.assertIn(str(logs[0]), output)
+		self.assertIn(self.sha[:7], logs[0].name)
+		saved = logs[0].read_text()
+		for line in ('TAP version 13', "actual: 'private assertion value'", 'private stack details',
+					 'private multiline assertion details', '# private test output', 'private stderr output',
+					 'ok 2 - a passing fixture', '# duration_ms 2'):
+			self.assertIn(line, saved)
+		self.assertNotIn('must-not-be-saved', saved)
+		self.assertEqual(logs[0].stat().st_mode & 0o777, 0o600)
+		self.assertEqual(self.test_logs.stat().st_mode & 0o777, 0o700)
+
+	def test_only_the_newest_five_failed_test_logs_are_kept(self):
+		self.test_logs.mkdir(parents=True)
+		for day in range(1, 8):
+			(self.test_logs / f'npm-test-2020010{day}T000000Z-abcdef0-1.log').write_text('old')
+		(self.test_logs / 'unrelated.log').write_text('keep me')
+		result = self.run_script(fail='test-diagnostics')
+		self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+		names = sorted(path.name for path in self.test_logs.glob('npm-test-*.log'))
+		self.assertEqual(names[:4], [f'npm-test-2020010{day}T000000Z-abcdef0-1.log' for day in range(4, 8)])
+		self.assertEqual(len(names), 5)
+		self.assertIn(self.sha[:7], names[4])
+		self.assertTrue((self.test_logs / 'unrelated.log').exists())
+
+	def test_unsaved_test_output_still_reports_and_blocks_deployment(self):
+		self.test_logs.parent.write_text('a file where the directory should be')
+		result = self.run_script(fail='test-diagnostics')
+		output = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 1, output)
+		self.assertIn('could not save the full test output', output)
+		self.assertIn('not ok 1 - a failing fixture', output)
+		self.assertIn('tests failed — not deploying', output)
+		self.assertTrue(all(event['kind'] in ('ssh', 'npm') for event in self.events()))
+
+	def test_passing_tests_leave_no_saved_output(self):
+		result = self.run_script()
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertFalse(self.test_logs.exists())
 
 	def test_backup_failure_prevents_sync_and_leaves_no_partial_archive(self):
 		result = self.run_script(fail='backup')

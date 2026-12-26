@@ -209,6 +209,20 @@ test('a suspended Rockaway Park Shuttle still shows its replacement notice at al
 	assert.equal(boardAt('H15', [routeWide]).alerts.length, 1);
 	for (const part of ['H11', '902', 'S01']) assert.equal(boardAt(part, [routeWide]).alerts.length, 0, part);
 });
+test('42 St Shuttle notices currently show only when the board knows the shuttle as GS', () => {
+	// Records present behavior. Whether to match GS and FS the way H is matched is an open product decision.
+	const alerts = normalizeAlerts(raw('subway-alerts'));
+	for (const id of ['lmm:planned_work:33997', 'lmm:planned_work:33701']) {
+		const notice = alerts.find(a => a.id === id)!, during = notice.periods[0].start!;
+		assert.match(notice.title, /42 Street Shuttle service runs overnight/);
+		assert.equal(alertActive(notice, 1788656334), false, 'not in effect when the feeds were recorded');
+		for (const part of ['901', '902']) {
+			const at = bundledCatalog.find(s => s.parts.some(p => p.id === part))!;
+			const shown = (routes: string[]) => buildBoard({ ...at, routes }, [], [], [notice], bundledCatalog, during).alerts.length;
+			assert.equal(shown(at.routes), 0, at.name); assert.equal(shown([...at.routes, 'GS']), 1, at.name);
+		}
+	}
+});
 test('agency-wide alerts remain visible and selector constraints stay together', () => {
   const global = { id: 'all', title: 'System notice', description: '', routes: [], stops: [], selectors: [{}], periods: [] };
   const unrelated = { ...global, id: 'other', routes: ['A'], stops: ['635N'], selectors: [{ route: 'A', stop: '635N' }] };

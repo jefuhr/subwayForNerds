@@ -141,16 +141,26 @@ export class TransitService {
       throw error;
     }
   }
-  accept(id: string, raw: any, fetchedAt: number) {
+  /** Returns false when a valid response is older than the held snapshot, which is kept. */
+  accept(id: string, raw: any, fetchedAt: number): boolean {
     const slot = this.slots.get(id)!;
     const pathTrains = id === 'path' ? normalizePath(raw) : undefined;
     const timestamp = pathTrains ? Math.max(0, ...[...pathTrains.values()].map(t => t.timestamp)) || fetchedAt : Number(raw.header?.timestamp);
     if (!Number.isFinite(timestamp) || timestamp <= 0) throw new Error('Feed missing a valid timestamp');
-    if (slot.state.timestamp != null && timestamp < slot.state.timestamp) throw new Error('Feed timestamp regressed');
+    if (slot.state.timestamp != null && timestamp < slot.state.timestamp) {
+      // PATH has no feed clock: its timestamp is the newest train's, so it drops when that
+      // train leaves. Keep the held snapshot and let it age, so a real stall still shows.
+      // A future-dated or empty snapshot could hide newer trains, so it stays an error.
+      if (id !== 'path' || !slot.trains.size || slot.state.timestamp > fetchedAt) throw new Error('Feed timestamp regressed');
+      const recovering = !!slot.state.error;
+      slot.state.fetchedAt = fetchedAt; slot.state.error = null;
+      if (recovering) this.refreshBoards();
+      return false;
+    }
     const changed = timestamp !== slot.state.timestamp;
     const recovered = !!slot.state.error;
     slot.state = { id, timestamp, fetchedAt, error: null };
-    if (!changed && !recovered && id !== 'path') return;
+    if (!changed && !recovered && id !== 'path') return true;
     slot.raw = raw;
     if (id === 'subway-alerts') this.alerts = normalizeAlerts(raw);
     else {
@@ -158,6 +168,7 @@ export class TransitService {
       for (const train of slot.trains.values()) enrichSchedule(train, this.schedules);
     }
     this.refreshBoards();
+    return true;
   }
   schedule(task: () => Promise<void>, interval: number) {
     let failures = 0;
@@ -205,7 +216,8 @@ export class TransitService {
           return;
         }
         const raw = id === 'path' ? JSON.parse(new TextDecoder().decode(bytes)) : decode(bytes, id === 'subway-alerts');
-        this.accept(id, raw, nowSeconds()); slot.digest = digest;
+        if (!this.accept(id, raw, nowSeconds())) return;
+        slot.digest = digest;
         await this.persist(id, { raw, fetchedAt: slot.state.fetchedAt });
       } catch (error) { slot.state.error = String(error); this.refreshBoards(); throw error; }
     }, id === 'subway-alerts' ? 60000 : 15000);

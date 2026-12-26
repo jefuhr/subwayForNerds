@@ -162,6 +162,7 @@ the UI formats them in `America/New_York`. Shared contracts are in `shared/types
 
 The health response reports `arrivals.status` and `alerts.status` separately. Arrival
 feeds require a published timestamp no older than 90 seconds and no fetch error.
+PATH allows 180 seconds because its upstream advances only every 45 to 90 seconds.
 Alerts require a valid snapshot, no fetch error, and a successful fetch within 120
 seconds (two 60-second polling intervals). An unchanged alerts snapshot older than
 90 seconds reports `alerts.freshness: "uncertain"`; a recent snapshot with healthy
@@ -267,6 +268,8 @@ New Jersey search, favorites, nearby sorting, and the four regular routes plus
 JSQ–33 via Hoboken. Coordinates come from the [PATH GTFS feed](https://rapid.nationalrtap.org/GTFSFileManagement/UserUploadFiles/14843/PATHGTFS.zip).
 The server polls the [Port Authority RidePATH feed](https://www.panynj.gov/bin/portauthority/ridepath.json)
 every 15 seconds with the same cache, backoff and stale-data handling as subway feeds.
+RidePATH has no feed timestamp, so the newest `lastUpdated` stands in for one. When
+that train drops out, the server keeps the snapshot it holds, which continues to age.
 Arrival times use each estimate's upstream `lastUpdated`, never the time fetched.
 PATH estimates are station-specific: the source does not link journeys or supply
 tracks, car assignments, positions, onward stop predictions, or service alerts.

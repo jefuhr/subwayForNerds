@@ -5,6 +5,8 @@ import { transfers } from '../server/transfers';
 import { buildBoard, normalizeFeed } from '../server/transit';
 import { bundledCatalog } from '../server/catalog';
 import { decode } from '../server/decode';
+import { normalizePath } from '../server/path';
+import { enrichSchedule } from '../server/schedules';
 import type { Station, Train } from '../shared/types';
 
 const now = 1800000000;
@@ -92,4 +94,54 @@ test('a provider that never reports onward stops keeps its connections', () => {
 	const own = train('own', now + 120), connection = train('path', now + 180);
 	connection.stops[0].departure = null; connection.destination = '33rd Street';
 	assert.equal(transfers(own, board([connection]), 'AN', 3, now).connections.length, 1);
+});
+
+// A recorded northbound 1 to 137 St, offered to a rider arriving at Franklin St on a southbound 1.
+const recorded = decode(readFileSync(new URL('fixtures/gtfs.pb', import.meta.url))), recordedAt = 1788656334;
+const northbound = recorded.entity.find((e: any) => e.trip_update?.trip.trip_id === '125500_1..N10R').trip_update;
+const allStops: any[] = northbound.stop_time_update, cutShort = allStops.slice(0, 2);
+const franklin = bundledCatalog.find(s => s.parts.some(p => p.id === '136'))!;
+function franklinConnections(stops: any[], { scheduled = allStops.map(s => s.stop_id) as string[] | null, more = [] as any[] } = {}) {
+	const own = [...normalizeFeed('gtfs', recorded, bundledCatalog).values()].find(t => t.tripId === '122400_1..S12X001')!;
+	const trains = [...normalizeFeed('gtfs', { header: recorded.header, entity: [{ trip_update: { ...northbound, stop_time_update: stops } }, ...more] }, bundledCatalog).values()];
+	if (scheduled) {
+		enrichSchedule(trains[0], { timestamp: recordedAt, feeds: [{ name: 'control', stops: [], patterns: [{ route: '1', shape: '1..N10R', headsign: '', source: 'control', stops: scheduled }] }] });
+		assert.ok(trains[0].scheduledPattern);
+	}
+	const rows = buildBoard(franklin, trains, [], [], bundledCatalog, recordedAt);
+	return transfers(own, new Map([[franklin.id, rows]]), '136S', undefined, recordedAt).connections.map(c => c.tripKey.split('|')[2]);
+}
+const pickup = (type: string) => [cutShort[0], { ...cutShort[1], stop_time_properties: { pickup_type: type } }];
+
+test('a through train is offered while its remaining predictions are present', () => {
+	assert.equal(cutShort[1].stop_id, '136N'); assert.equal(cutShort[1].arrival.time, cutShort[1].departure.time);
+	assert.deepEqual(franklinConnections(allStops), ['125500_1..N10R']);
+	assert.deepEqual(franklinConnections([...cutShort, { stop_id: 'ZZZN', arrival: { time: recordedAt + 480 } }], { scheduled: null }), ['125500_1..N10R'], 'an unknown later stop is still a later stop');
+});
+test('a cut-short prediction list does not hide a train whose matched schedule continues', () => {
+	assert.deepEqual(franklinConnections(cutShort), ['125500_1..N10R']);
+	assert.deepEqual(franklinConnections(cutShort, { scheduled: ['137N', '136N'] }), [], 'a schedule that ends here agrees with the predictions');
+});
+test('explicitly allowed pickup keeps a train even without later predictions or a schedule', () => {
+	for (const type of ['REGULAR', 'PHONE_AGENCY', 'COORDINATE_WITH_DRIVER']) assert.deepEqual(franklinConnections(pickup(type), { scheduled: null }), ['125500_1..N10R'], type);
+	assert.deepEqual(franklinConnections(pickup('NONE'), { scheduled: null }), []);
+	assert.deepEqual(franklinConnections(cutShort, { scheduled: null }), [], 'nothing says this train goes on');
+});
+test('loop visits keep only the departure that continues', () => {
+	const again = { ...cutShort[1], arrival: { time: recordedAt + 800 }, departure: { time: recordedAt + 800 } };
+	assert.deepEqual(franklinConnections([...cutShort, allStops[2], again], { scheduled: null }), ['125500_1..N10R']);
+});
+test('a train that continues under a new trip ID is offered once, as the departing leg', () => {
+	// The first leg's own schedule ends here. A longer matched schedule would keep it too, as above.
+	const departing = { trip_update: { ...northbound, trip: { ...northbound.trip, trip_id: 'continuation' }, stop_time_update: allStops.slice(1) } };
+	assert.deepEqual(franklinConnections(cutShort, { scheduled: ['137N', '136N'], more: [departing] }), ['continuation']);
+});
+test('a PATH estimate survives the real single-stop parser', () => {
+	const message = { target: '33S', lineColor: 'FF9900', lastUpdated: new Date(recordedAt * 1000).toISOString() };
+	const trains = [...normalizePath({ results: [{ consideredStation: '09S', destinations: [{ label: 'ToNY', messages: [120, 240].map(secondsToArrival => ({ ...message, secondsToArrival })) }] }] }).values()];
+	const target = bundledCatalog.find(s => s.id === 'path-09s')!;
+	assert.equal(transfers(trains[0], new Map([[target.id, buildBoard(target, trains, [], [], bundledCatalog, recordedAt)]]), target.id, undefined, recordedAt).connections.length, 1);
+});
+test('a train that skips every remaining stop is not a connection', { todo: 'known gap: its destination is still the skipped terminal, so it is offered' }, () => {
+	assert.deepEqual(franklinConnections([...cutShort, ...allStops.slice(2).map(s => ({ stop_id: s.stop_id, schedule_relationship: 'SKIPPED' }))]), []);
 });

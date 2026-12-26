@@ -39,7 +39,8 @@ export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<s
         arrival: number(s.arrival?.time), departure: number(s.departure?.time),
         ...(track.scheduled_track ? { scheduledTrack: track.scheduled_track } : {}),
         ...(track.actual_track ? { actualTrack: track.actual_track } : {}),
-        ...(s.schedule_relationship ? { relationship: s.schedule_relationship } : {}) };
+        ...(s.schedule_relationship ? { relationship: s.schedule_relationship } : {}),
+				...(s.stop_time_properties?.pickup_type ? { pickup: s.stop_time_properties.pickup_type } : {}) };
     });
     const train: Train = { key, feed, tripId: descriptor.trip_id, serviceDate: descriptor.start_date, startTime: descriptor.start_time,
       route: descriptor.route_id || '?', destination: predictions.at(-1)?.name || 'Destination unavailable',
@@ -122,6 +123,11 @@ export function locationFor(train: Train) {
   }
   return train.stops[0] ? `Next reported stop · ${train.stops[0].name}` : 'Position unavailable';
 }
+// Prediction lists can be cut short, so a missing tail alone does not prove that the train ends at its last reported stop.
+function continuesPast(train: Train, index: number) {
+	const stop = train.stops[index], scheduled = train.scheduledPattern?.stops;
+	return index === train.stops.length - 1 && (!!stop.pickup && stop.pickup !== 'NONE' || !!scheduled?.length && scheduled.at(-1) !== stop.id);
+}
 export function buildBoard(station: Station, trains: Iterable<Train>, states: SourceState[], alerts: ServiceAlert[], catalog: Station[], now = nowSeconds(), schedules?: Schedules): Board {
   const departures: Departure[] = [];
   const paths = new WeakMap<Train, Set<string>>();
@@ -146,6 +152,7 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
       relationship: stop.relationship === 'SKIPPED' ? 'SKIPPED' : train.relationship,
       alerts: train.alerts,
       changes: changesAhead(train.changes, i).map(changeSummary),
+			...(continuesPast(train, i) ? { continues: true } : {}),
       onward: train.stops.slice(i + 1).filter(s => s.stationId && s.relationship !== 'SKIPPED').map(s => ({ stationId: s.stationId!, stopId: s.id, name: s.name, time: s.arrival ?? s.departure })) });
   }
   departures.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.key.localeCompare(b.key));

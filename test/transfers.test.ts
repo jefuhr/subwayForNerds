@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { transfers } from '../server/transfers';
-import { buildBoard } from '../server/transit';
+import { buildBoard, normalizeFeed } from '../server/transit';
+import { bundledCatalog } from '../server/catalog';
+import { decode } from '../server/decode';
 import type { Station, Train } from '../shared/types';
 
 const now = 1800000000;
@@ -58,4 +61,35 @@ test('NJT transfer estimates expire at 60 seconds while MTA retains its existing
   const result = transfers(own, b, 'AN', 3, now);
   assert.equal(result.connections.length, 0);
   assert.equal(result.originStaleAfter, 60);
+});
+
+test('trains that end at the transfer station are not offered as connections', () => {
+	const connectionsAt = (feed: string, tripId: string, stopId: string) => {
+		const raw = decode(readFileSync(new URL(`fixtures/${feed}.pb`, import.meta.url))), at = Number(raw.header.timestamp);
+		const trains = [...normalizeFeed(feed, raw, bundledCatalog).values()], own = trains.find(t => t.tripId === tripId)!;
+		const target = bundledCatalog.find(s => s.id === own.stops.find(s => s.id === stopId)!.stationId)!;
+		const rows = buildBoard(target, trains, [{ id: feed, timestamp: at, fetchedAt: at, error: null }], [], bundledCatalog, at);
+		const ending = new Set(trains.filter(t => t.stops.at(-1)?.id === stopId).map(t => t.key));
+		assert.ok(rows.departures.some(d => ending.has(d.tripKey)), 'the station board itself keeps terminal arrivals');
+		return { ending, connections: transfers(own, new Map([[target.id, rows]]), stopId, undefined, at).connections };
+	};
+	// South Ferry arrivals carry no departure; Far Rockaway repeats the arrival as a departure.
+	for (const [feed, tripId, stopId] of [['gtfs', '122400_1..S12X001', '142S'], ['gtfs-ace', '118950_A..S58R', 'H11S']]) {
+		const { ending, connections } = connectionsAt(feed, tripId, stopId);
+		assert.deepEqual(connections.filter(c => ending.has(c.tripKey)).map(c => c.tripKey), [], stopId);
+		assert.ok(connections.length > 0, 'trains leaving the terminal are still offered');
+	}
+});
+
+test('a train reported only as departing, with no onward stops yet, is still offered', () => {
+	const own = train('own', now + 120), connection = train('starting', now + 180);
+	connection.stops[0].arrival = null; connection.destination = 'Transfer';
+	assert.equal(transfers(own, board([connection]), 'AN', 3, now).connections.length, 1);
+});
+
+test('a provider that never reports onward stops keeps its connections', () => {
+	// PATH lists each station estimate as a single-stop trip headed somewhere else.
+	const own = train('own', now + 120), connection = train('path', now + 180);
+	connection.stops[0].departure = null; connection.destination = '33rd Street';
+	assert.equal(transfers(own, board([connection]), 'AN', 3, now).connections.length, 1);
 });

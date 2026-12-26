@@ -28,7 +28,10 @@ export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<s
     const update = e.trip_update;
     if (!update?.trip?.trip_id || e.is_deleted) continue;
     const descriptor = update.trip, key = tripKey(feed, descriptor), ext = extension(descriptor, 'nyct_trip_descriptor');
-    const vehicle = vehicles.get(key);
+		const reported = vehicles.get(key);
+		// Unstarted trips carry a future placeholder time and no status (see slow-zones.ts); that is not an observed position.
+		const placeholder = !reported?.current_status && reported?.current_stop_sequence == null && Number(reported?.timestamp) > timestamp;
+		const vehicle = placeholder ? undefined : reported;
     const predictions = (update.stop_time_update || []).map((s: any) => {
       const track = extension(s, 'nyct_stop_time_update');
       const known = stops.get(parentStop(s.stop_id || ''));

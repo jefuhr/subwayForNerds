@@ -45,10 +45,31 @@ test('entity renumbering does not change trip identity; service dates and feed n
 test('joins a recorded vehicle to its trip without inventing a missing status', () => {
   const trains = [...normalizeFeed('gtfs-bdfm', raw('gtfs-bdfm'), bundledCatalog).values()];
   assert.ok(trains.some(t => t.position?.status === 'STOPPED_AT'));
-  const unknown = trains.find(t => t.position && !t.position.status)!;
-  assert.ok(unknown); assert.match(locationFor(unknown), /^Reported near/);
+	const noStatus = structuredClone(sample) as any;
+	noStatus.entity.push({ id: 'vehicle', vehicle: { trip: noStatus.entity[0].trip_update.trip, stop_id: '635N', timestamp: now } });
+	const unknown = [...normalizeFeed('gtfs', noStatus, bundledCatalog).values()][0];
+	assert.ok(unknown.position && !unknown.position.status); assert.match(locationFor(unknown), /^Reported near/);
   const onlyPredictions = [...normalizeFeed('gtfs', sample, bundledCatalog).values()][0];
   assert.match(locationFor(onlyPredictions), /^Next reported stop/);
+});
+test('a train that has not left its terminal has no reported position, only predictions', () => {
+	const feed = raw('gtfs-ace'), at = Number(feed.header.timestamp), tripId = '126300_A..N55X013';
+	const vehicle = feed.entity.find((e: any) => e.vehicle?.trip?.trip_id === tripId).vehicle;
+	assert.equal(Number(vehicle.timestamp), at + 250, 'the feed stamps the scheduled departure, not an observation');
+	const train = [...normalizeFeed('gtfs-ace', feed, bundledCatalog).values()].find(t => t.tripId === tripId)!;
+	const terminal = bundledCatalog.find(s => s.id === train.stops[0].stationId)!;
+	const row = buildBoard(terminal, [train], [], [], bundledCatalog, at).departures[0];
+	assert.equal(row.location, 'Next reported stop · Far Rockaway-Mott Av');
+	assert.equal(row.locationTimestamp, undefined); assert.equal(row.stopsAway, null);
+	assert.equal(train.position, undefined, 'train details must not claim a report either');
+	assert.equal(row.time, vehicle.timestamp, 'the predicted departure is unchanged');
+	// Same evidence rule as slow zones: an explicit status or a report no newer than the feed is a real observation.
+	const reported = (patch: object) => {
+		const changed = structuredClone(feed); Object.assign(changed.entity.find((e: any) => e.vehicle?.trip?.trip_id === tripId).vehicle, patch);
+		return [...normalizeFeed('gtfs-ace', changed, bundledCatalog).values()].find(t => t.tripId === tripId)!.position;
+	};
+	assert.equal(reported({ timestamp: at })?.timestamp, at);
+	assert.equal(reported({ timestamp: at + 7, current_status: 'INCOMING_AT' })?.status, 'INCOMING_AT');
 });
 test('separates connected station parts and retains unknown tracks', () => {
   const all = Object.keys(FEED_ROUTES).flatMap(f => [...normalizeFeed(f, raw(f), bundledCatalog).values()]);

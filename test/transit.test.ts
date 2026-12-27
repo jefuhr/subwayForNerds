@@ -90,25 +90,57 @@ test('a report is never dropped for its age relative to the feed header', () => 
 			assert.equal(withVehicle(observedAt, { ...vehicle, ...extra }).position?.timestamp, observedAt + lag, JSON.stringify([lag, extra]));
 	}
 });
-test('a placeholder needs every sign of an unstarted trip', () => {
+test('a bare vehicle at its first stop is a placeholder when its time matches any planned time there', () => {
 	const start = Date.parse('2026-09-05T21:03:00-04:00') / 1000, trip = { start_time: '21:03:00' };
-	const stops = [{ stop_id: '137N', arrival: { time: start }, departure: { time: start } }, ...recordedNorthbound.slice(1)];
-	const placeholder = { stop_id: '137N', timestamp: start };
-	assert.equal(withVehicle(observedAt, placeholder, stops, trip).position, undefined);
-	const owl = Date.parse('2026-09-06T00:30:00-04:00') / 1000, owlStops = [{ stop_id: '137N', arrival: { time: owl }, departure: { time: owl } }];
-	for (const start_time of ['24:30:00', '00:30:00']) assert.equal(withVehicle(observedAt, { stop_id: '137N', timestamp: owl }, owlStops, { start_time }).position, undefined, start_time);
-	const kept: [string, object, any[], object][] = [
-		['status', { ...placeholder, current_status: 'STOPPED_AT' }, stops, trip],
-		['sequence', { ...placeholder, current_stop_sequence: 0 }, stops, trip],
-		['motion', { ...placeholder, position: inService.position }, stops, trip],
-		['another stop', { ...placeholder, stop_id: '136N' }, stops, trip],
-		['another arrival', placeholder, [{ ...stops[0], arrival: { time: start - 20 } }], trip],
-		['another departure', placeholder, [{ ...stops[0], departure: { time: start + 20 } }], trip],
-		['another start time', placeholder, stops, { start_time: '20:40:00' }],
-		['no start time', placeholder, stops, {}],
-		['no timestamp', { stop_id: '137N', timestamp: 0 }, [{ stop_id: '137N', arrival: { time: 0 }, departure: { time: 0 } }], { start_time: '20:00:00' }], // Epoch zero is 8 PM in this offset.
+	const at = (arrival: number, departure: number) => [{ stop_id: '137N', arrival: { time: arrival }, departure: { time: departure } }, ...recordedNorthbound.slice(1)];
+	const bare = { stop_id: '137N', timestamp: start }, late = start + 120;
+	const placeholders: [string, any[], object][] = [
+		['all three', at(start, start), trip],
+		['another arrival', at(start - 20, start), trip],
+		['another departure', at(start, start + 20), trip],
+		['another start time', at(start, start), { start_time: '20:40:00' }],
+		['no start time', at(start, start), {}],
+		['only the arrival', at(start, late), {}],
+		['only the departure', at(start - 20, start), {}],
+		['only the scheduled start', at(late, late), trip],
 	];
-	for (const [name, vehicle, list, descriptor] of kept) assert.ok(withVehicle(observedAt, vehicle, list, descriptor).position, name);
+	for (const [name, stops, descriptor] of placeholders) assert.equal(withVehicle(observedAt, bare, stops, descriptor).position, undefined, name);
+	const owl = Date.parse('2026-09-06T00:30:00-04:00') / 1000;
+	for (const start_time of ['24:30:00', '00:30:00']) assert.equal(withVehicle(observedAt, { stop_id: '137N', timestamp: owl }, at(owl + 60, owl + 60), { start_time }).position, undefined, start_time);
+	const reports: [string, object, any[], object][] = [
+		['status', { ...bare, current_status: 'STOPPED_AT' }, at(start, start), trip],
+		['sequence', { ...bare, current_stop_sequence: 0 }, at(start, start), trip],
+		['motion', { ...bare, position: inService.position }, at(start, start), trip],
+		['another stop', { ...bare, stop_id: '136N' }, at(start, start), trip],
+		['no planned time matches', bare, at(late, late), { start_time: '20:40:00' }],
+		['no planned time is known', bare, [{ stop_id: '137N' }], {}],
+		['no timestamp', { stop_id: '137N', timestamp: 0 }, at(0, 0), trip],
+	];
+	for (const [name, vehicle, stops, descriptor] of reports) assert.ok(withVehicle(observedAt, vehicle, stops, descriptor).position, name);
+});
+test('a late train that has not left stays without a reported position', () => {
+	const feed = raw('gtfs-ace'), tripId = '126300_A..N55X013', delay = 120;
+	const stamp = Number(feed.entity.find((e: any) => e.vehicle?.trip?.trip_id === tripId).vehicle.timestamp);
+	const poll = (header: number, { arrival = false, follow = false, measured = false } = {}) => {
+		const update = structuredClone(feed.entity.find((e: any) => e.trip_update?.trip.trip_id === tripId)), vehicle = structuredClone(feed.entity.find((e: any) => e.vehicle?.trip?.trip_id === tripId));
+		for (const [i, stop] of update.trip_update.stop_time_update.entries()) {
+			if ((i || arrival) && stop.arrival) stop.arrival.time += delay;
+			if (stop.departure) stop.departure.time += delay;
+		}
+		if (follow) vehicle.vehicle.timestamp += delay;
+		if (measured) vehicle.vehicle.position = { latitude: 40.6, longitude: -73.75, speed: 9 };
+		const train = [...normalizeFeed('gtfs-ace', { header: { ...feed.header, timestamp: header }, entity: [update, vehicle] }, bundledCatalog).values()][0];
+		assert.equal(train.stops[0].departure, stamp + delay);
+		const row = buildBoard(bundledCatalog.find(s => s.id === train.stops[1].stationId)!, [train], [], [], bundledCatalog, header).departures[0];
+		return [row.location, row.locationTimestamp, row.stopsAway];
+	};
+	const unreported = ['Next reported stop · Far Rockaway-Mott Av', undefined, null];
+	for (const offset of [-235, -120, 0, 5]) {
+		assert.deepEqual(poll(stamp + offset), unreported, `departure moved, ${offset}`);
+		assert.deepEqual(poll(stamp + offset, { arrival: true }), unreported, `arrival and departure moved, ${offset}`);
+		assert.deepEqual(poll(stamp + delay + offset, { arrival: true, follow: true }), unreported, `vehicle time moved too, ${offset}`);
+	}
+	assert.deepEqual(poll(stamp - 2, { measured: true }), ['Reported near Far Rockaway-Mott Av', stamp, 1], 'a measured vehicle is a report even at a planned time');
 });
 test('exactly the 131 recorded placeholders lose their position, whatever the header says', () => {
 	const missing = (shift: number) => Object.keys(FEED_ROUTES).flatMap(feed => {

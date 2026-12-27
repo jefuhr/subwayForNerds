@@ -18,14 +18,14 @@ const number = (value: unknown): number | null => value == null ? null : Number(
 export const tripKey = (feed: string, trip: any) => [feed, trip.start_date || 'unknown', trip.trip_id, trip.start_time || ''].join('|');
 const english = (value: any) => (value?.translation?.find((t: any) => t.language === 'en') || value?.translation?.[0])?.text || '';
 
-// An unstarted trip's vehicle is only a stop ID and a timestamp: its first stop, stamped with the scheduled start that is also
-// the predicted arrival and departure there. The feed header is no evidence either way; it can lag a real report or pass this.
+// An unstarted trip's vehicle is only its first stop and a planned time there. The recorded in-service reports all carry a
+// status. The feed header is no evidence either way: it can lag a real report or pass a placeholder.
 function isPlaceholder(vehicle: any, update: any): boolean {
 	const time = Number(vehicle?.timestamp), first = update.stop_time_update?.[0], { start_date: date, start_time: start } = update.trip;
-	if (!(time > 0) || vehicle.current_status || vehicle.current_stop_sequence != null || vehicle.position) return false;
-	if (vehicle.stop_id !== first?.stop_id || time !== number(first?.arrival?.time) || time !== number(first?.departure?.time)) return false;
+	if (!(time > 0) || vehicle.current_status || vehicle.current_stop_sequence != null || vehicle.position || vehicle.stop_id !== first?.stop_id) return false;
+	if (time === number(first?.arrival?.time) || time === number(first?.departure?.time)) return true;
+	// Predictions can move while the vehicle keeps its scheduled start. Trips after midnight may be written as 24:30 or 00:30.
 	const clock = /^(\d+):(\d\d):(\d\d)$/.exec(start || '');
-	// Compare the time of day: trips after midnight may be written as 24:30 or 00:30.
 	return !!clock && /^\d{8}$/.test(date || '') && (time - serviceTime(date, +clock[1] * 3600 + +clock[2] * 60 + +clock[3])) % 86400 === 0;
 }
 

@@ -9,6 +9,7 @@ import { freshness, countdown, distanceMeters } from '../shared/display';
 import type { Departure, ServiceAlert, Train } from '../shared/types';
 import { enrichSchedule, type Schedules } from '../server/schedules';
 import { TransitService } from '../server/service';
+import { transfers } from '../server/transfers';
 
 const raw = (feed: string) => decode(readFileSync(new URL(`fixtures/${feed}.pb`, import.meta.url)), feed === 'subway-alerts');
 const station = bundledCatalog.find(s => s.id === '602')!;
@@ -268,6 +269,38 @@ test('each shuttle\'s notices reach its own stations and no other S station', ()
 		const notice: ServiceAlert = { id: route, title: 'Shuttle notice', description: '', routes: [route], stops: [], selectors: [{ route }], periods: [] };
 		assert.deepEqual(bundledCatalog.filter(s => buildBoard(s, [], [], [notice], bundledCatalog, now).alerts.length).map(s => s.name).sort(), expected, route);
 	}
+});
+test('board rows for trains that end at the station say so, and transfers leave out exactly those rows', () => {
+	const at = 1788656334, trains = Object.keys(FEED_ROUTES).flatMap(feed => [...normalizeFeed(feed, raw(feed), bundledCatalog).values()]);
+	const states = Object.keys(FEED_ROUTES).map(id => ({ id, timestamp: at, fetchedAt: at, error: null }));
+	const last = new Map(trains.map(t => [t.key, t.stops.length - 1]));
+	let marked = 0;
+	const terminals = new Set(trains.map(t => t.stops.at(-1)?.stationId).filter(Boolean));
+	for (const id of terminals) {
+		const board = buildBoard(bundledCatalog.find(s => s.id === id)!, trains, states, [], bundledCatalog, at);
+		const ending = new Set(board.departures.filter(d => Number(d.key.split('|').at(-1)) === last.get(d.tripKey)).map(d => d.key));
+		assert.deepEqual(board.departures.filter(d => / · Last stop$/.test(d.pattern)).map(d => d.key), board.departures.filter(d => ending.has(d.key)).map(d => d.key), board.station.name);
+		assert.ok(board.departures.every(d => !ending.has(d.key) || d.patternSource === 'static'), 'the mark is never shown as an estimate');
+		// A rider arriving at the start of the window sees every fresh assigned row except the marked ones.
+		const rider: Train = { ...trains[0], key: 'rider', timestamp: at, stops: [{ id: 'X', name: '', stationId: id, arrival: at, departure: at }] };
+		const offered = new Set(transfers(rider, new Map([[id!, board]]), 'X', undefined, at).connections.map(d => d.key));
+		for (const d of board.departures) if (d.assigned !== false && d.time! >= at && d.time! <= at + 1800) assert.equal(offered.has(d.key), !ending.has(d.key), d.key);
+		marked += ending.size;
+	}
+	assert.equal(marked, 440);
+	const church = buildBoard(bundledCatalog.find(s => s.parts.some(p => p.id === 'F27'))!, trains, states, [], bundledCatalog, at).departures;
+	assert.deepEqual([...new Set(church.filter(d => d.stopId === 'F27S').map(d => `${d.route} to ${d.destination}: ${d.pattern}`))].sort(),
+		['F to Coney Island-Stillwell Av: 6 Av–Culver', 'G to Church Av: Crosstown–Culver · Last stop']);
+});
+test('trains that only start here, or whose provider reports single stops, are not marked as ending', () => {
+	const [train] = normalizeFeed('gtfs', sample, bundledCatalog).values(), start = { ...train, destination: '14 St-Union Sq', stops: train.stops.slice(0, 1) };
+	assert.equal(start.stops[0].arrival, null);
+	const pattern = (t: Train) => buildBoard(station, [t], [], [], bundledCatalog, now).departures[0].pattern;
+	assert.doesNotMatch(pattern(start), /Last stop/, 'departure only');
+	const arriving = { ...start.stops[0], arrival: now + 100 };
+	assert.doesNotMatch(pattern({ ...start, stops: [{ ...arriving, departure: null }], destination: '33rd Street' }), /Last stop/, 'headed elsewhere, as PATH reports');
+	assert.doesNotMatch(pattern({ ...start, stops: [arriving] }), /Last stop/, 'a later departure');
+	assert.match(pattern({ ...start, stops: [{ ...arriving, departure: null }] }), / · Last stop$/);
 });
 test('agency-wide alerts remain visible and selector constraints stay together', () => {
   const global = { id: 'all', title: 'System notice', description: '', routes: [], stops: [], selectors: [{}], periods: [] };

@@ -1,11 +1,7 @@
-import type { Board, Departure, Train, TransferResult } from '../shared/types';
+import type { Board, Train, TransferResult } from '../shared/types';
 import { boardable, freshness } from '../shared/display';
 import { currentConsist } from '../shared/consist';
-
-// A train ends where it has an arrival, no later departure and no onward stops. Several feeds repeat the arrival as the
-// departure at the last stop. PATH reports no onward stops at all, but its destination names somewhere else.
-const endsHere = (d: Departure, board: Board) => !d.onward.length && (d.departure ?? d.arrival) === d.arrival &&
-	board.station.parts.some(p => p.id === d.partId && p.name === d.destination);
+import { endsHere } from './lines';
 
 export function transfers(train: Train | undefined, boards: Map<string, Board>, stopId: string, sequence: number | undefined, now: number): TransferResult {
   const empty: TransferResult = { arrival: null, basis: 'arrival', connections: [], sources: [] };
@@ -22,7 +18,7 @@ export function transfers(train: Train | undefined, boards: Map<string, Board>, 
   if (arrival == null) return { ...result, message: 'No arrival estimate for this stop yet.' };
   if (arrival < now) return { ...result, message: 'This arrival estimate has passed. Awaiting an update.' };
   const ownCars = currentConsist(train.consist, now) ? new Set(train.consist.cars.map(c => c.number)) : new Set<string>();
-  result.connections = board.departures.filter(d => d.tripKey !== train.key && boardable(d) && d.assigned !== false && !endsHere(d, board) &&
+  result.connections = board.departures.filter(d => d.tripKey !== train.key && boardable(d) && d.assigned !== false && !endsHere(d, board.station) &&
     freshness(d.timestamp, now, d.staleAfter) === 'live' && !board.sources.find(s => s.id === d.feed)?.error &&
     d.time != null && d.time >= arrival && d.time <= arrival + 1800 &&
     !(currentConsist(d.consist, now) && d.consist.cars.some(c => ownCars.has(c.number))))

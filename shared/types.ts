@@ -14,8 +14,6 @@ export interface StopPrediction {
   sequence?: number;
   id: string; name: string; stationId?: string; arrival: number | null; departure: number | null;
   scheduledTrack?: string; actualTrack?: string; relationship?: string;
-	// GTFS-realtime pickup type, only when the feed states one.
-	pickup?: string;
 }
 export interface TransferResult {
   originTimestamp?: number; originStaleAfter?: number;
@@ -67,8 +65,6 @@ export interface Departure {
   location: string; locationTimestamp?: number; stopsAway: number | null;
   assigned?: boolean; feed: string; timestamp: number; relationship?: string; alerts: string[];
   consist?: Consist;
-	// Set when this is the last reported stop but pickup or the matched schedule says the train goes on.
-	continues?: boolean;
   onward: { stationId: string; stopId: string; name: string; time: number | null }[];
 }
 export interface ServiceAlert {

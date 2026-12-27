@@ -3,9 +3,8 @@ import { boardable, freshness } from '../shared/display';
 import { currentConsist } from '../shared/consist';
 
 // A train ends where it has an arrival, no later departure and no onward stops. Several feeds repeat the arrival as the
-// departure at the last stop. PATH reports no onward stops at all, but its destination names somewhere else. Both the onward
-// stops and the destination come from the predictions, so `continues` overrides them when a cut-short list hides the rest.
-const endsHere = (d: Departure, board: Board) => !d.continues && !d.onward.length && (d.departure ?? d.arrival) === d.arrival &&
+// departure at the last stop. PATH reports no onward stops at all, but its destination names somewhere else.
+const endsHere = (d: Departure, board: Board) => !d.onward.length && (d.departure ?? d.arrival) === d.arrival &&
 	board.station.parts.some(p => p.id === d.partId && p.name === d.destination);
 
 export function transfers(train: Train | undefined, boards: Map<string, Board>, stopId: string, sequence: number | undefined, now: number): TransferResult {

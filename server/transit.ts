@@ -161,9 +161,9 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
       alerts: train.alerts,
       changes: changesAhead(train.changes, i).map(changeSummary),
       onward: train.stops.slice(i + 1).filter(s => s.stationId && s.relationship !== 'SKIPPED').map(s => ({ stationId: s.stationId!, stopId: s.id, name: s.name, time: s.arrival ?? s.departure })) });
-		// Every client shows the pattern text on the row, so the mark needs no new field.
+		// Every client shows the pattern text on the row, so the mark needs no new field. It goes first because widgets cut the end.
 		const row = departures[departures.length - 1];
-		if (row.arrival != null && boardable(row) && endsHere(row, station)) row.pattern += LAST_STOP;
+		if (row.arrival != null && boardable(row) && endsHere(row, station)) row.pattern = LAST_STOP + row.pattern;
   }
   departures.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.key.localeCompare(b.key));
   const routes = new Set([...station.routes, ...departures.map(d => d.route)]);

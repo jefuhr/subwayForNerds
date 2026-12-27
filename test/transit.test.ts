@@ -279,7 +279,7 @@ test('board rows for trains that end at the station say so, and transfers leave 
 	for (const id of terminals) {
 		const board = buildBoard(bundledCatalog.find(s => s.id === id)!, trains, states, [], bundledCatalog, at);
 		const ending = new Set(board.departures.filter(d => Number(d.key.split('|').at(-1)) === last.get(d.tripKey)).map(d => d.key));
-		assert.deepEqual(board.departures.filter(d => / · Last stop$/.test(d.pattern)).map(d => d.key), board.departures.filter(d => ending.has(d.key)).map(d => d.key), board.station.name);
+		assert.deepEqual(board.departures.filter(d => /^Last stop · ./.test(d.pattern)).map(d => d.key), board.departures.filter(d => ending.has(d.key)).map(d => d.key), board.station.name);
 		assert.ok(board.departures.every(d => !ending.has(d.key) || d.patternSource === 'static'), 'the mark is never shown as an estimate');
 		// A rider arriving at the start of the window sees every fresh assigned row except the marked ones.
 		const rider: Train = { ...trains[0], key: 'rider', timestamp: at, stops: [{ id: 'X', name: '', stationId: id, arrival: at, departure: at }] };
@@ -290,7 +290,7 @@ test('board rows for trains that end at the station say so, and transfers leave 
 	assert.equal(marked, 440);
 	const church = buildBoard(bundledCatalog.find(s => s.parts.some(p => p.id === 'F27'))!, trains, states, [], bundledCatalog, at).departures;
 	assert.deepEqual([...new Set(church.filter(d => d.stopId === 'F27S').map(d => `${d.route} to ${d.destination}: ${d.pattern}`))].sort(),
-		['F to Coney Island-Stillwell Av: 6 Av–Culver', 'G to Church Av: Crosstown–Culver · Last stop']);
+		['F to Coney Island-Stillwell Av: 6 Av–Culver', 'G to Church Av: Last stop · Crosstown–Culver']);
 });
 test('trains that only start here, or whose provider reports single stops, are not marked as ending', () => {
 	const [train] = normalizeFeed('gtfs', sample, bundledCatalog).values(), start = { ...train, destination: '14 St-Union Sq', stops: train.stops.slice(0, 1) };
@@ -300,7 +300,7 @@ test('trains that only start here, or whose provider reports single stops, are n
 	const arriving = { ...start.stops[0], arrival: now + 100 };
 	assert.doesNotMatch(pattern({ ...start, stops: [{ ...arriving, departure: null }], destination: '33rd Street' }), /Last stop/, 'headed elsewhere, as PATH reports');
 	assert.doesNotMatch(pattern({ ...start, stops: [arriving] }), /Last stop/, 'a later departure');
-	assert.match(pattern({ ...start, stops: [{ ...arriving, departure: null }] }), / · Last stop$/);
+	assert.match(pattern({ ...start, stops: [{ ...arriving, departure: null }] }), /^Last stop · Lex$/);
 });
 test('a train that will not stop at its last station is not marked as ending there', () => {
 	const [train] = normalizeFeed('gtfs', sample, bundledCatalog).values();

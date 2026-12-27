@@ -20,7 +20,7 @@ test('Culver departures show each train trunk and a compact boarding area', asyn
 
 test('trains that end at the station say Last stop and through trains do not', async ({ page }, testInfo) => {
 	await page.goto('./?station=243');
-	const ending = page.locator('.train-row').filter({ hasText: 'Crosstown–Culver · Last stop' }).first();
+	const ending = page.locator('.train-row').filter({ hasText: 'Last stop · Crosstown–Culver' }).first();
 	await expect(ending.locator('.train-destination > strong')).toHaveText('Church Av');
 	await expect(ending).toHaveAccessibleName(/^Line G to Church Av, last stop, /);
 	const through = page.locator('.train-row').filter({ hasText: 'Coney Island-Stillwell Av' }).first();

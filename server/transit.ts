@@ -18,8 +18,9 @@ const number = (value: unknown): number | null => value == null ? null : Number(
 export const tripKey = (feed: string, trip: any) => [feed, trip.start_date || 'unknown', trip.trip_id, trip.start_time || ''].join('|');
 const english = (value: any) => (value?.translation?.find((t: any) => t.language === 'en') || value?.translation?.[0])?.text || '';
 
-// An unstarted trip's vehicle is only its first stop and a planned time there. The recorded in-service reports all carry a
-// status. The feed header is no evidence either way: it can lag a real report or pass a placeholder.
+// An unstarted trip's vehicle is only its first stop and a planned time there. Every recorded in-service report carries a
+// status or a stop sequence, and many match a predicted time exactly, so keep both checks. The feed header is no evidence
+// either way: it can lag a real report or pass a placeholder.
 function isPlaceholder(vehicle: any, update: any): boolean {
 	const time = Number(vehicle?.timestamp), first = update.stop_time_update?.[0], { start_date: date, start_time: start } = update.trip;
 	if (!(time > 0) || vehicle.current_status || vehicle.current_stop_sequence != null || vehicle.position || vehicle.stop_id !== first?.stop_id) return false;

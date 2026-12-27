@@ -241,18 +241,32 @@ test('a suspended Rockaway Park Shuttle still shows its replacement notice at al
 	assert.equal(boardAt('H15', [routeWide]).alerts.length, 1);
 	for (const part of ['H11', '902', 'S01']) assert.equal(boardAt(part, [routeWide]).alerts.length, 0, part);
 });
-test('42 St Shuttle notices currently show only when the board knows the shuttle as GS', () => {
-	// Records present behavior. Whether to match GS and FS the way H is matched is an open product decision.
+test('recorded overnight 42 St Shuttle notices show at both of its stations without a running shuttle', () => {
 	const alerts = normalizeAlerts(raw('subway-alerts'));
 	for (const id of ['lmm:planned_work:33997', 'lmm:planned_work:33701']) {
 		const notice = alerts.find(a => a.id === id)!, during = notice.periods[0].start!;
 		assert.match(notice.title, /42 Street Shuttle service runs overnight/);
-		assert.equal(alertActive(notice, 1788656334), false, 'not in effect when the feeds were recorded');
-		for (const part of ['901', '902']) {
-			const at = bundledCatalog.find(s => s.parts.some(p => p.id === part))!;
-			const shown = (routes: string[]) => buildBoard({ ...at, routes }, [], [], [notice], bundledCatalog, during).alerts.length;
-			assert.equal(shown(at.routes), 0, at.name); assert.equal(shown([...at.routes, 'GS']), 1, at.name);
-		}
+		const showing = (at: number) => bundledCatalog.filter(s => buildBoard(s, [], [], [notice], bundledCatalog, at).alerts.length).map(s => s.id).sort();
+		assert.deepEqual(showing(during), ['610', '611'], 'Grand Central and Times Sq only');
+		assert.deepEqual(showing(1788656334), [], 'not in effect when the feeds were recorded');
+	}
+});
+test('Park Pl, served only by the Franklin Avenue Shuttle, shows the recorded Sunday schedule notice', () => {
+	const notice = normalizeAlerts(raw('subway-alerts')).find(a => a.id === 'lmm:planned_work:34138')!;
+	assert.ok(notice.routes.includes('FS'));
+	assert.equal(buildBoard(bundledCatalog.find(s => s.name === 'Park Pl' && s.routes.join() === 'S')!, [], [], [notice], bundledCatalog, notice.periods[0].start!).alerts.length, 1);
+});
+test('each shuttle\'s notices reach its own stations and no other S station', () => {
+	const stations: Record<string, string[]> = {
+		GS: ['Grand Central-42 St', 'Times Sq-42 St / 42 St-Port Authority Bus Terminal'],
+		FS: ['Botanic Garden / Franklin Av-Medgar Evers College', 'Franklin Av', 'Park Pl', 'Prospect Park'],
+		H: ['Beach 105 St', 'Beach 90 St', 'Beach 98 St', 'Broad Channel', 'Rockaway Park-Beach 116 St'],
+	};
+	const shuttleStations = bundledCatalog.filter(s => s.routes.includes('S')).map(s => s.name).sort();
+	assert.deepEqual(Object.values(stations).flat().sort(), shuttleStations, 'every S station belongs to exactly one shuttle');
+	for (const [route, expected] of Object.entries(stations)) {
+		const notice: ServiceAlert = { id: route, title: 'Shuttle notice', description: '', routes: [route], stops: [], selectors: [{ route }], periods: [] };
+		assert.deepEqual(bundledCatalog.filter(s => buildBoard(s, [], [], [notice], bundledCatalog, now).alerts.length).map(s => s.name).sort(), expected, route);
 	}
 });
 test('agency-wide alerts remain visible and selector constraints stay together', () => {

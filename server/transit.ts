@@ -13,6 +13,9 @@ export const FEED_ROUTES: Record<string, string[]> = {
   'gtfs-bdfm': ['B','D','F','FX','M','FS'], 'gtfs-g': ['G'], 'gtfs-jz': ['J','Z'],
   'gtfs-l': ['L'], 'gtfs-nqrw': ['N','Q','R','W'], 'gtfs-si': ['SI'],
 };
+// The catalog calls all three shuttles S; their trains and alerts use separate IDs. Keyed by the line of each S platform,
+// which for the Franklin Avenue Shuttle at Prospect Park is the Brighton line.
+const SHUTTLE_ROUTES: Record<string, string> = { Rockaway: 'H', 'Lexington - Shuttle': 'GS', 'Franklin Shuttle': 'FS', 'Broadway - Brighton': 'FS' };
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 const number = (value: unknown): number | null => value == null ? null : Number(value);
 export const tripKey = (feed: string, trip: any) => [feed, trip.start_date || 'unknown', trip.trip_id, trip.start_time || ''].join('|');
@@ -167,8 +170,7 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
     if (part.line === 'Franklin Shuttle') feedIds.add('gtfs-bdfm');
     if (part.line === 'Lexington - Shuttle') feedIds.add('gtfs');
     if (part.line === 'Rockaway') feedIds.add('gtfs-ace');
-		// The catalog calls the Rockaway Park Shuttle S; its trains and alerts say H.
-		if (part.line === 'Rockaway' && part.routes.includes('S')) routes.add('H');
+		if (part.routes.includes('S') && SHUTTLE_ROUTES[part.line]) routes.add(SHUTTLE_ROUTES[part.line]);
   }
   departures.forEach(d => feedIds.add(d.feed));
   const stationStops = new Set(station.parts.map(p => p.id));

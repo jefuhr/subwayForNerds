@@ -59,6 +59,11 @@ export async function nativeFixtures(): Promise<Record<string, unknown>> {
       ] } },
       { id: 'edge-vehicle', vehicle: { trip, stop_id: '635N', timestamp: 0, current_status: 0 } },
       { id: 'edge-missing', trip_update: { trip: { trip_id: 'fixture absent', route_id: '4', start_date: '20260905' }, stop_time_update: [{ stop_id: '635N', departure: { time: fixtureNow + 120 } }] } },
+			// Ends at this station, so its row carries the Last stop mark. Its later time keeps the rows above in place.
+			{ id: 'edge-last-stop', trip_update: { trip: { trip_id: 'fixture last stop', route_id: '4', start_date: '20260905' }, stop_time_update: [
+				{ stop_id: '631S', stop_sequence: 1, arrival: { time: fixtureNow + 720 }, departure: { time: fixtureNow + 750 } },
+				{ stop_id: '635S', stop_sequence: 2, arrival: { time: fixtureNow + 900 } },
+			] } },
     ] }, fixtureNow);
     edgeApp = await createServer(edge);
     const edgeTrain = [...edge.details.values()].find(detail => detail.train.assigned === false)!.train;

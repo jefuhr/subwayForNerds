@@ -302,6 +302,18 @@ test('trains that only start here, or whose provider reports single stops, are n
 	assert.doesNotMatch(pattern({ ...start, stops: [arriving] }), /Last stop/, 'a later departure');
 	assert.match(pattern({ ...start, stops: [{ ...arriving, departure: null }] }), / · Last stop$/);
 });
+test('a train that will not stop at its last station is not marked as ending there', () => {
+	const [train] = normalizeFeed('gtfs', sample, bundledCatalog).values();
+	const ending: Train = { ...train, destination: '14 St-Union Sq', stops: [{ ...train.stops[0], arrival: now + 100, departure: null }] };
+	const row = (t: Train) => buildBoard(station, [t], [], [], bundledCatalog, now).departures[0];
+	assert.match(row(ending).pattern, /Last stop/, 'control: an ordinary arrival is marked');
+	const canceled = row({ ...ending, relationship: 'CANCELED' });
+	assert.equal(canceled.relationship, 'CANCELED'); assert.doesNotMatch(canceled.pattern, /Last stop/, 'canceled train');
+	const skipped = row({ ...ending, stops: [{ ...ending.stops[0], relationship: 'SKIPPED' }] });
+	assert.equal(skipped.relationship, 'SKIPPED'); assert.doesNotMatch(skipped.pattern, /Last stop/, 'skipped last stop');
+	const untimed = row({ ...ending, stops: [{ ...ending.stops[0], arrival: null }] });
+	assert.equal(untimed.time, null); assert.doesNotMatch(untimed.pattern, /Last stop/, 'no time');
+});
 test('agency-wide alerts remain visible and selector constraints stay together', () => {
   const global = { id: 'all', title: 'System notice', description: '', routes: [], stops: [], selectors: [{}], periods: [] };
   const unrelated = { ...global, id: 'other', routes: ['A'], stops: ['635N'], selectors: [{ route: 'A', stop: '635N' }] };

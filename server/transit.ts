@@ -1,7 +1,7 @@
 import { directionLabel } from '../shared/departureGroups';
 import type { AlertSelector, Board, Departure, ServiceAlert, SourceState, Station, Train } from '../shared/types';
 import { changesAhead, changeSummary } from '../shared/changes';
-import { LAST_STOP } from '../shared/display';
+import { LAST_STOP, boardable } from '../shared/display';
 import { currentSlowZone, slowZoneSummary } from '../shared/slow-zones';
 import { extension } from './decode';
 import { parentStop } from './catalog';
@@ -163,7 +163,7 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
       onward: train.stops.slice(i + 1).filter(s => s.stationId && s.relationship !== 'SKIPPED').map(s => ({ stationId: s.stationId!, stopId: s.id, name: s.name, time: s.arrival ?? s.departure })) });
 		// Every client shows the pattern text on the row, so the mark needs no new field.
 		const row = departures[departures.length - 1];
-		if (endsHere(row, station)) row.pattern += LAST_STOP;
+		if (row.arrival != null && boardable(row) && endsHere(row, station)) row.pattern += LAST_STOP;
   }
   departures.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.key.localeCompare(b.key));
   const routes = new Set([...station.routes, ...departures.map(d => d.route)]);

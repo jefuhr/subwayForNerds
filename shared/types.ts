@@ -47,6 +47,8 @@ export interface Train {
   changes?: TripChange[];
   startTime?: string;
   key: string; feed: string; tripId: string; serviceDate?: string; route: string;
+  // The feed's own route id, only when the train is shown as a different line (ROUTE_ALIASES in server/transit.ts).
+  reportedRoute?: string;
   destination: string; direction: string; trainId?: string; assigned?: boolean;
   timestamp: number; position?: { stopId?: string; name: string; status?: string; timestamp?: number };
   stops: StopPrediction[]; relationship?: string; alerts: string[];

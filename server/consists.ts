@@ -1,5 +1,6 @@
 import type { Consist, Train } from '../shared/types';
 import { CONSIST_MAX_AGE, currentConsist } from '../shared/consist';
+import { feedRoute } from './transit';
 
 export const HELIUM_URL = 'https://helium-prod.mylirr.org/v1/subway/trips';
 export interface ConsistTrip { route: string; consist: Consist }
@@ -30,7 +31,7 @@ export function normalizeConsists(raw: any, fetchedAt: number): Map<string, Cons
 export function enrichConsist(train: Train, trips: Map<string, ConsistTrip>, now: number) {
   delete train.consist;
   const match = train.trainId ? trips.get(train.trainId) : undefined;
-  if (!match || train.assigned === false || train.route !== match.route ||
+  if (!match || train.assigned === false || train.route !== feedRoute(train.feed, match.route) ||
       Math.abs(train.timestamp - match.consist.updatedAt) > CONSIST_MAX_AGE || !currentConsist(match.consist, now)) return;
   train.consist = match.consist;
 }

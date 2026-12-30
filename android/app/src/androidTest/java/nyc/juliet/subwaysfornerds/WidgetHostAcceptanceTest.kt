@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.Parcel
 import android.os.Process
@@ -14,6 +15,7 @@ import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -48,7 +50,11 @@ import nyc.juliet.subwaysfornerds.ui.DeepLink
 import nyc.juliet.subwaysfornerds.ui.DeepLinks
 import nyc.juliet.subwaysfornerds.ui.theme.AppTheme
 import nyc.juliet.subwaysfornerds.widgets.runtime.WidgetRuntime
+import nyc.juliet.subwaysfornerds.widgets.ui.TransitWidget
 import nyc.juliet.subwaysfornerds.widgets.ui.TransitWidgetReceiver
+import nyc.juliet.subwaysfornerds.widgets.ui.WidgetBudget
+import nyc.juliet.subwaysfornerds.widgets.ui.WidgetLimits
+import nyc.juliet.subwaysfornerds.widgets.ui.WidgetPlan
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -273,6 +279,20 @@ class WidgetHostAcceptanceTest {
 		network.evidence.note("live board delivered by update ${live.updates} of ${widget.view.updates} (cached copy before ${cachedUpdates + 1}); its size ${widget.view.lastUpdate} bytes, largest RemoteViews update $largest bytes")
 		widget.save("01-busy-board")
 		assertTrue("The largest widget update is $largest bytes; keep it under $MAX_UPDATE_BYTES", largest in 1 until MAX_UPDATE_BYTES)
+		// The widget is never told about a dropped update, so its estimate must not come in under the real size.
+		val snapshot = WidgetRuntime.read(context)
+		val resources = context.resources
+		fun estimate(limits: WidgetLimits) = WidgetBudget.estimate(
+			TransitWidget.SIZES.map { WidgetPlan(snapshot, it.width.value, it.height.value, resources.configuration.fontScale, lockScreen = false, now = network.deviceNow(), limits = limits) },
+			resources.displayMetrics.density,
+		)
+		val limits = WidgetBudget.limits { estimate(it) }
+		network.evidence.note("${resources.configuration.densityDpi} dpi, ${resources.configuration.fontScale}x text: $limits, estimated ${estimate(limits)} bytes, sent ${widget.view.lastUpdate}")
+		assertTrue("Estimated ${estimate(limits)} bytes for an update of ${widget.view.lastUpdate}", estimate(limits) >= widget.view.lastUpdate)
+		// At 540 and 567 dpi this board is over budget at full quality, so the delivered bullets show whether the limits were used.
+		val drawn = widget.bulletPixels()
+		network.evidence.note("delivered bullets are $drawn px")
+		assertTrue("Delivered bullets are $drawn px, over the ${limits.bitmapPx} px limit", drawn.isNotEmpty() && drawn.all { it <= limits.bitmapPx })
 	}
 
 	/** Writes a line only this run can have written; binder failures are read from after it. */
@@ -504,6 +524,9 @@ class WidgetHostAcceptanceTest {
 			}
 			return color
 		}
+
+		/** Sides of the line bullets in the delivered widget, in pixels. */
+		fun bulletPixels(): Set<Int> = onMain { visible(view).filterIsInstance<ImageView>().mapNotNull { (it.drawable as? BitmapDrawable)?.bitmap?.width }.toSet() }
 
 		/** The whole widget's tap target: the largest clickable view. */
 		fun openTarget(): View = onMain { visible(view).filter { it.hasOnClickListeners() }.maxByOrNull { it.width * it.height } } ?: throw AssertionError("The widget has no tap target: ${rendered()}")

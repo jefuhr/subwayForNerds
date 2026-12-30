@@ -33,7 +33,7 @@ export async function createFixtureService() {
       service.accept(id, raw, raw.header.timestamp);
     }
     const fleetFile = join(directory, 'fleet.sqlite');
-    service.fleet = new FleetService(fleetFile);
+    service.fleet = new FleetService(fleetFile, { clock: () => fixtureNow });
     await service.fleet.ready;
     // Synthetic car assignments on recorded trips, never a live-data dependency.
     const keys = service.boards.get('602')!.departures.map(d => d.tripKey);

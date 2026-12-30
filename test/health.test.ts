@@ -44,6 +44,11 @@ const cases: { name: string; id: string; state: Partial<SourceState>; status: st
 	{ name: 'arrival snapshot at the freshness boundary', id: 'gtfs', state: { timestamp: now - 90 }, status: 'ok', arrivals: 'ok', alerts: 'ok', freshness: 'live' },
 	{ name: 'stale arrival snapshot despite successful polling', id: 'gtfs', state: { timestamp: now - 91 }, status: 'degraded', arrivals: 'degraded', alerts: 'ok', freshness: 'live' },
 	{ name: 'failed arrival fetch despite recent data', id: 'gtfs', state: { error: 'Network failure' }, status: 'degraded', arrivals: 'degraded', alerts: 'ok', freshness: 'live' },
+	{ name: 'PATH between slow upstream updates', id: 'path', state: { timestamp: now - 92, fetchedAt: now - 12 }, status: 'ok', arrivals: 'ok', alerts: 'ok', freshness: 'live' },
+	{ name: 'PATH snapshot at its own limit', id: 'path', state: { timestamp: now - 180 }, status: 'ok', arrivals: 'ok', alerts: 'ok', freshness: 'live' },
+	{ name: 'stale PATH snapshot despite successful polling', id: 'path', state: { timestamp: now - 181 }, status: 'degraded', arrivals: 'degraded', alerts: 'ok', freshness: 'live' },
+	{ name: 'failed PATH fetch despite recent data', id: 'path', state: { error: 'Network failure' }, status: 'degraded', arrivals: 'degraded', alerts: 'ok', freshness: 'live' },
+	{ name: 'missing PATH snapshot', id: 'path', state: { timestamp: null }, status: 'degraded', arrivals: 'degraded', alerts: 'ok', freshness: 'live' },
 	{ name: 'missing arrival snapshot', id: 'gtfs', state: { timestamp: null }, status: 'degraded', arrivals: 'degraded', alerts: 'ok', freshness: 'live' },
 ];
 

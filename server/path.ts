@@ -3,6 +3,9 @@ import { PATH_ROUTES } from '../shared/path';
 import type { Station, Train } from '../shared/types';
 
 export const PATH_URL = 'https://www.panynj.gov/bin/portauthority/ridepath.json';
+// Health only. PATH republishes its estimates every 45 to 90 seconds, so a healthy
+// feed regularly passes the 90-second arrival limit. Allow two of the slowest steps.
+export const PATH_MAX_AGE = 180;
 // Lowercase IDs avoid the subway parser's N/S platform suffix convention.
 export const pathId = (code: string) => `path-${code.toLowerCase()}`;
 export const pathCatalog: Station[] = stations.map(s => {

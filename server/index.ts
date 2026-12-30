@@ -9,6 +9,7 @@ import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { loadEnvFile } from 'node:process';
 import { TransitService } from './service';
+import { PATH_MAX_AGE } from './path';
 import { nowSeconds } from './transit';
 import { transfers } from './transfers';
 import { registerRetiredFleetRoutes } from './fleet-retirement-routes';
@@ -105,7 +106,10 @@ export async function createServer(service = new TransitService({ fixtureDir: pr
 			age: state.timestamp ? now - state.timestamp : null,
 			fetchAge: state.fetchedAt ? now - state.fetchedAt : null,
 		}));
-		const arrivalsOk = feeds.filter(s => s.id !== 'subway-alerts').every(s => s.age !== null && s.age <= 90 && !s.error);
+		// Judge arrivals by data age, not fetch age, so a frozen upstream is still caught.
+		// A tolerated PATH regression stays visible in the feed's own error.
+		const arrivalsOk = feeds.filter(s => s.id !== 'subway-alerts').every(s => s.age !== null &&
+			s.age <= (s.id === 'path' ? PATH_MAX_AGE : 90) && (!s.error || !!service.slots.get(s.id)?.turnover));
 		const alertFeed = feeds.find(s => s.id === 'subway-alerts');
 		// Alert snapshots can remain unchanged while polling succeeds. Allow two
 		// 60-second polling intervals, without claiming an old snapshot is fresh.

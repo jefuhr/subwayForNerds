@@ -1,22 +1,38 @@
 import { directionLabel } from '../shared/departureGroups';
 import type { AlertSelector, Board, Departure, ServiceAlert, SourceState, Station, Train } from '../shared/types';
 import { changesAhead, changeSummary } from '../shared/changes';
+import { LAST_STOP, boardable } from '../shared/display';
 import { currentSlowZone, slowZoneSummary } from '../shared/slow-zones';
 import { extension } from './decode';
 import { parentStop } from './catalog';
 import corridorDefinitions from '../data/corridors.json';
-import { boardingArea, segmentName, trunkLabel } from './lines';
-import type { Schedules } from './schedules';
+import { boardingArea, endsHere, segmentName, trunkLabel } from './lines';
+import { serviceTime, type Schedules } from './schedules';
 
 export const FEED_ROUTES: Record<string, string[]> = {
   gtfs: ['1','2','3','4','5','6','6X','7','7X','GS'], 'gtfs-ace': ['A','C','E','H'],
   'gtfs-bdfm': ['B','D','F','FX','M','FS'], 'gtfs-g': ['G'], 'gtfs-jz': ['J','Z'],
   'gtfs-l': ['L'], 'gtfs-nqrw': ['N','Q','R','W'], 'gtfs-si': ['SI'],
 };
+// The catalog calls all three shuttles S; their trains and alerts use separate IDs. Keyed by the line of each S platform,
+// which for the Franklin Avenue Shuttle at Prospect Park is the Brighton line.
+const SHUTTLE_ROUTES: Record<string, string> = { Rockaway: 'H', 'Lexington - Shuttle': 'GS', 'Franklin Shuttle': 'FS', 'Broadway - Brighton': 'FS' };
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 const number = (value: unknown): number | null => value == null ? null : Number(value);
 export const tripKey = (feed: string, trip: any) => [feed, trip.start_date || 'unknown', trip.trip_id, trip.start_time || ''].join('|');
 const english = (value: any) => (value?.translation?.find((t: any) => t.language === 'en') || value?.translation?.[0])?.text || '';
+
+// An unstarted trip's vehicle is only its first stop and a planned time there. Every recorded in-service report carries a
+// status or a stop sequence, and many match a predicted time exactly, so keep both checks. The feed header is no evidence
+// either way: it can lag a real report or pass a placeholder.
+function isPlaceholder(vehicle: any, update: any): boolean {
+	const time = Number(vehicle?.timestamp), first = update.stop_time_update?.[0], { start_date: date, start_time: start } = update.trip;
+	if (!(time > 0) || vehicle.current_status || vehicle.current_stop_sequence != null || vehicle.position || vehicle.stop_id !== first?.stop_id) return false;
+	if (time === number(first?.arrival?.time) || time === number(first?.departure?.time)) return true;
+	// Predictions can move while the vehicle keeps its scheduled start. Trips after midnight may be written as 24:30 or 00:30.
+	const clock = /^(\d+):(\d\d):(\d\d)$/.exec(start || '');
+	return !!clock && /^\d{8}$/.test(date || '') && (time - serviceTime(date, +clock[1] * 3600 + +clock[2] * 60 + +clock[3])) % 86400 === 0;
+}
 
 export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<string, Train> {
   const timestamp = number(raw.header?.timestamp) || 0;
@@ -28,7 +44,8 @@ export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<s
     const update = e.trip_update;
     if (!update?.trip?.trip_id || e.is_deleted) continue;
     const descriptor = update.trip, key = tripKey(feed, descriptor), ext = extension(descriptor, 'nyct_trip_descriptor');
-    const vehicle = vehicles.get(key);
+		const reportedVehicle = vehicles.get(key);
+		const vehicle = isPlaceholder(reportedVehicle, update) ? undefined : reportedVehicle;
     const predictions = (update.stop_time_update || []).map((s: any) => {
       const track = extension(s, 'nyct_stop_time_update');
       const known = stops.get(parentStop(s.stop_id || ''));
@@ -144,6 +161,9 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
       alerts: train.alerts,
       changes: changesAhead(train.changes, i).map(changeSummary),
       onward: train.stops.slice(i + 1).filter(s => s.stationId && s.relationship !== 'SKIPPED').map(s => ({ stationId: s.stationId!, stopId: s.id, name: s.name, time: s.arrival ?? s.departure })) });
+		// Every client shows the pattern text on the row, so the mark needs no new field. It goes first because widgets cut the end.
+		const row = departures[departures.length - 1];
+		if (row.arrival != null && boardable(row) && endsHere(row, station)) row.pattern = LAST_STOP + row.pattern;
   }
   departures.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.key.localeCompare(b.key));
   const routes = new Set([...station.routes, ...departures.map(d => d.route)]);
@@ -154,6 +174,7 @@ export function buildBoard(station: Station, trains: Iterable<Train>, states: So
     if (part.line === 'Franklin Shuttle') feedIds.add('gtfs-bdfm');
     if (part.line === 'Lexington - Shuttle') feedIds.add('gtfs');
     if (part.line === 'Rockaway') feedIds.add('gtfs-ace');
+		if (part.routes.includes('S') && SHUTTLE_ROUTES[part.line]) routes.add(SHUTTLE_ROUTES[part.line]);
   }
   departures.forEach(d => feedIds.add(d.feed));
   const stationStops = new Set(station.parts.map(p => p.id));

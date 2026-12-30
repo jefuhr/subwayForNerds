@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activeSlowZones, decodeSlowZones, SlowZoneService, SLOW_ZONES_URL, type SlowZoneRow } from '../server/slow-zones';
 import { TransitService } from '../server/service';
+import { normalizeFeed } from '../server/transit';
+import { bundledCatalog } from '../server/catalog';
 import { createServer } from '../server/index';
 import { createFixtureService, fixtureNow } from './fixture-service';
 import { slowZoneSummary } from '../shared/slow-zones';
@@ -106,6 +108,21 @@ test('a missing status counts as moving only when the report is fresh and the ne
 	assert.equal(moving({ timestamp: now - 10 }, null), false, 'no arrival prediction');
 	assert.equal(moving({ timestamp: now - 10 }, now + 60, ['R11S', 'R60S']), false, 'reported stop is not next');
 	assert.equal(moving({ timestamp: now - 10, status: 'INCOMING_AT' }, null), true, 'explicit status needs no inference');
+});
+
+test('a train first seen as a placeholder still names the slow zone it is leaving through', { todo: 'known gap: placeholders are not remembered as a previous stop, so two candidate zones stay ambiguous without a schedule' }, () => {
+	const start = Date.parse('2026-09-05T20:59:00-04:00') / 1000, zones = new SlowZoneService();
+	zones.accept(['137N', '138N'].map(from => row(from, '136N', { routes: '1', end_date: '2026-09-05' })), { fetchedAt: start });
+	const poll = (header: number, vehicle: object, stops: string[]) => {
+		const trip = { trip_id: 'test', start_date: '20260905', start_time: '20:59:00', route_id: '1' };
+		const train = [...normalizeFeed('gtfs', { header: { timestamp: header }, entity: [{ vehicle: { trip, ...vehicle } }, { trip_update: { trip,
+			stop_time_update: stops.map((stop_id, i) => { const time = start + (i + 137 - Number.parseInt(stops[0])) * 120; return { stop_id, arrival: { time }, departure: { time } }; }) } }] }, bundledCatalog).values()][0];
+		zones.enrich(train, header);
+		return train;
+	};
+	assert.equal(poll(start - 6, { stop_id: '137N', timestamp: start }, ['137N', '136N', '135N']).position, undefined);
+	const moving = poll(start + 15, { stop_id: '136N', timestamp: start + 14, current_status: 'IN_TRANSIT_TO' }, ['136N', '135N']);
+	assert.equal(moving.slowZones?.find(z => z.current)?.from, '137N');
 });
 
 test('without observed history, the feed\'s own earlier stop or the matched schedule supplies the previous stop', () => {

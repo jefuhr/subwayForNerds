@@ -200,6 +200,28 @@
       "alerts": [],
       "changes": [],
       "onward": []
+    },
+    {
+      "key": "gtfs|20260905|fixture last stop||635S|1",
+      "tripKey": "gtfs|20260905|fixture last stop|",
+      "route": "4",
+      "destination": "14 St-Union Sq",
+      "direction": "SOUTH",
+      "stopId": "635S",
+      "partId": "635",
+      "area": "Lex · Downtown",
+      "time": 1788657280,
+      "arrival": 1788657280,
+      "departure": null,
+      "pattern": "Last stop · Lex",
+      "patternSource": "static",
+      "location": "Next reported stop · Grand Central-42 St",
+      "stopsAway": null,
+      "feed": "gtfs",
+      "timestamp": 1788656380,
+      "alerts": [],
+      "changes": [],
+      "onward": []
     }
   ],
   "sources": [

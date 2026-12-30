@@ -1,6 +1,8 @@
 import type { Departure, VehiclePosition } from './types';
 import type { UnitSettings } from './settings';
 
+/** Starts a departure's pattern text when the train goes no farther than that station. */
+export const LAST_STOP = 'Last stop · ';
 export const freshness = (timestamp: number | null | undefined, now: number, staleAfter = 90) =>
   !timestamp ? 'unavailable' : now - timestamp > 300 ? 'expired' : now - timestamp > staleAfter ? 'stale' : 'live';
 export function countdown(time: number | null, timestamp: number, now: number, cached = false, format: UnitSettings['time'] = '12h', staleAfter = 90) {

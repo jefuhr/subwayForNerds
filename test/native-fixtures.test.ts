@@ -25,6 +25,10 @@ test('native contract fixtures reproduce real API responses with deterministic r
   assert.deepEqual(trip.stops.filter(stop => stop.id === '635N').map(stop => stop.sequence), [0, 1, 3]);
   assert.ok(trip.key.includes('/?=#'));
   assert.ok((generated['edge-board.json'] as Board).departures.some(departure => !('assigned' in departure)));
+	// One synthetic train ends here, after the rows the phone tests read by position.
+	const edgeRows = (generated['edge-board.json'] as Board).departures;
+	assert.deepEqual(edgeRows.map(row => row.pattern.startsWith('Last stop · ')), [false, false, false, true]);
+	assert.equal(edgeRows.at(-1)!.destination, '14 St-Union Sq');
   assert.ok((generated['transfers.json'] as TransferResult).connections.length > 0);
   // Slow zones are synthetic fixture rows: one current zone with a disruption ahead, and one zone ahead only.
   const slow = (generated['slow-zone-trip.json'] as { train: Train }).train;

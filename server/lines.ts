@@ -1,4 +1,4 @@
-import type { Station, StationPart, Train } from '../shared/types';
+import type { Departure, Station, StationPart, Train } from '../shared/types';
 import { parentStop } from './catalog';
 import trunks from '../data/trunks.json';
 import { matchedTrip, type Schedules } from './schedules';
@@ -74,3 +74,9 @@ export function boardingArea(station: Station, part: StationPart, direction: str
 	const prefix = regional ? part.line : multipleSegments ? physicalName(part) : '';
 	return `${prefix ? `${prefix} · ` : ''}${direction}${track ? ` · Track ${track}` : ''}`;
 }
+
+// A train ends where it has an arrival, no later departure and no onward stops. Several feeds repeat the arrival as the
+// departure at the last stop. PATH reports no onward stops at all, but its destination names somewhere else.
+// A through train whose prediction list is cut short here looks the same and counts as ending.
+export const endsHere = (d: Pick<Departure, 'arrival' | 'departure' | 'destination' | 'onward' | 'partId'>, station: Station) =>
+	!d.onward.length && (d.departure ?? d.arrival) === d.arrival && station.parts.some(p => p.id === d.partId && p.name === d.destination);

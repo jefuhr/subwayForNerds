@@ -44,6 +44,8 @@ BASE="${SFN_BASE:-/}"
 SITE="${SFN_SITE:-https://subwaysfornerds.juliet.nyc}"
 KEEP_BACKUPS=5
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
+KEEP_TEST_LOGS=5
+TEST_LOG_DIR="${SFN_TEST_LOG_DIR:-${HOME:+$HOME/.local/state/subways-for-nerds/test-failures}}"
 
 SKIP_TESTS=0
 NO_BUILD=0
@@ -103,6 +105,54 @@ echo "  unit APP_BASE:  ${UNIT_BASE:-<unset>}"
 if [[ "$DRY_RUN" == 1 ]]; then say "dry run — stopping before any changes"; exit 0; fi
 
 # --- tests --------------------------------------------------------------------
+# Keep the complete output of a failed run on this machine only: the console can
+# be a public Actions log, and test output can contain private data. The file is
+# readable by this user alone. The new file and the KEEP_TEST_LOGS - 1 latest-dated
+# earlier ones are retained; anything this script did not write is left alone.
+# Failing to save it is a warning; the gate has already decided not to deploy.
+save_test_log() (
+  LC_ALL=C
+  umask 077
+  # Use the directory exactly as given. Resolving it with cd could follow CDPATH,
+  # and command substitution drops trailing newlines; either picks another folder.
+  dir="$TEST_LOG_DIR"
+  if [[ -z "$dir" ]]; then
+    warn "HOME is not set and neither is SFN_TEST_LOG_DIR"
+    exit 1
+  fi
+  # A trailing slash or dot component could hide that the directory is a link.
+  while [[ "$dir" == */ ]]; do dir="${dir%/}"; done
+  if [[ "$dir" != /* || "$dir/" == */./* || "$dir/" == */../* || "$dir" == *[$'\n\r']* ]]; then
+    warn "the test output directory must be an absolute path without . or .. parts or line breaks"
+    exit 1
+  fi
+  mkdir -p -- "$dir" || exit 1
+  stamp=$(date -u +%Y%m%dT%H%M%SZ) || exit 1
+  saved="$dir/npm-test-${stamp}-${LOCAL_SHA:0:7}-$$.log"
+  if [[ -e "$saved" || -L "$saved" ]]; then
+    warn "test output file already exists: $saved"
+    exit 1
+  fi
+  mv -- "$1" "$saved" || exit 1
+
+  if [[ -L "$dir" ]]; then
+    warn "test output directory is a link — not removing old test output"
+  else
+    # Only our own regular files with the exact name format above, never the new
+    # one. Timestamped names sort oldest first.
+    ours='^npm-test-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}-[0-9]+\.log$'
+    old=()
+    for log in "$dir"/npm-test-*.log; do
+      [[ "${log##*/}" =~ $ours && -f "$log" && ! -L "$log" && -O "$log" ]] || continue
+      [[ "$log" == "$saved" ]] || old+=("$log")
+    done
+    for (( i = 0; i < ${#old[@]} - (KEEP_TEST_LOGS - 1); i++ )); do
+      rm -f -- "${old[$i]}" || warn "could not remove old test output: ${old[$i]}"
+    done
+  fi
+  echo "  full test output on this machine: $saved"
+)
+
 if [[ "$SKIP_TESTS" == 1 ]]; then
   say "skipping tests (--skip-tests)"
 elif ! compgen -G "$REPO/test/*.test.ts" >/dev/null; then
@@ -145,6 +195,7 @@ else
           print "TAP | " $0
         }
       ' "$TEST_LOG"
+      save_test_log "$TEST_LOG" || warn "could not save the full test output"
       exit 1
     fi
   ) || die "tests failed — not deploying"

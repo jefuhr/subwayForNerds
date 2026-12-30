@@ -112,6 +112,37 @@ final class OfflineRideTests: XCTestCase {
 		screenshot("offline-settings", app: app)
 	}
 
+	/// Automatic refreshes add and remove "N downloading" in the caption above the steppers.
+	/// Each snapshot reads the caption and the stepper together, so a pair of snapshots that
+	/// differ only in that text must place the stepper at the same distance below the caption.
+	func testDownloadingCaptionDoesNotMoveOfflineStepper() throws {
+		let app = launch(reset: true)
+		app.tab("Settings").tap()
+		reveal(app.buttons["offlineSettings"], in: app)
+		app.buttons["offlineSettings"].tap()
+		XCTAssertTrue(app.descendants(matching: .any)["offlineUsage"].firstMatch.waitForExistence(timeout: 10))
+		XCTAssertTrue(app.steppers["offlineDepartures"].waitForExistence(timeout: 10))
+
+		var idle: [String: CGFloat] = [:], downloading: [String: CGFloat] = [:]
+		var compared = 0
+		// Long enough for several 10 s refreshes of the selected board and a 30 s background round.
+		let deadline = Date().addingTimeInterval(45)
+		while compared < 3, Date() < deadline {
+			let screen = try app.snapshot()
+			guard let caption = find("deviceNetworkSync", in: screen), let stepper = find("offlineDepartures", in: screen) else { continue }
+			let tracking = caption.label.components(separatedBy: " · ").filter { !$0.hasSuffix(" downloading") }.joined(separator: " · ")
+			let offset = stepper.frame.minY - caption.frame.minY
+			if tracking == caption.label { idle[tracking] = offset } else { downloading[tracking] = offset }
+			guard let before = idle[tracking], let during = downloading[tracking] else { continue }
+			XCTAssertEqual(before, during, accuracy: 0.5, "The stepper moved when the caption changed to or from: \(caption.label)")
+			compared += 1
+			idle[tracking] = nil
+			downloading[tracking] = nil
+		}
+		screenshot("offline-stepper-stable", app: app)
+		try XCTSkipIf(compared == 0, "No snapshot pair caught the caption both with and without downloads")
+	}
+
 	func testRideBannerOpensDetailsAndXEndsRideAfterConfirmation() {
 		let app = launch(reset: true)
 		let departure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'departure_'")).firstMatch
@@ -204,6 +235,14 @@ final class OfflineRideTests: XCTestCase {
 		for text in ["Showing a saved board", "No connection ·", "Some feeds are stale or unavailable"] {
 			XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).count, 0, "\(text) must not appear on a saved board")
 		}
+	}
+
+	private func find(_ identifier: String, in element: any XCUIElementSnapshot) -> (any XCUIElementSnapshot)? {
+		if element.identifier == identifier { return element }
+		for child in element.children {
+			if let match = find(identifier, in: child) { return match }
+		}
+		return nil
 	}
 
 	private func waitForAbsence(of element: XCUIElement, timeout: TimeInterval) -> Bool {

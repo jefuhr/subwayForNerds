@@ -180,6 +180,12 @@ struct OfflineSettingsView: View {
 		.task { await app.reloadOfflineStatus() }
 	}
 
+	/// `networkSyncSummary` as it reads with this many fetches running.
+	private func syncSummary(downloading count: Int) -> String {
+		let boards = app.trackedFetches.filter { if case .board = $0 { true } else { false } }.count
+		return app.deviceNetworkStatus.syncLine(trackedBoards: boards, trackedTrips: app.trackedFetches.count - boards, inFlight: count)
+	}
+
 	private var storageSection: some View {
 		Section {
 			VStack(alignment: .leading, spacing: 2) {
@@ -189,8 +195,17 @@ struct OfflineSettingsView: View {
 					Text(details.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
 						.accessibilityIdentifier("deviceNetworkDetail")
 				}
-				Text(app.networkSyncSummary).font(.caption).foregroundStyle(.secondary)
-					.accessibilityIdentifier("deviceNetworkSync")
+				// "N downloading" comes and goes every few seconds and can wrap onto another
+				// line. Hidden copies hold the tallest version's height, so the controls
+				// below stay put while someone taps them, at any text size.
+				ZStack(alignment: .topLeading) {
+					ForEach(1...OfflineFetchQueue.maxConcurrent, id: \.self) { count in
+						Text(syncSummary(downloading: count)).hidden().accessibilityHidden(true)
+					}
+					Text(app.networkSyncSummary).foregroundStyle(.secondary)
+						.accessibilityIdentifier("deviceNetworkSync")
+				}
+				.font(.caption)
 			}
 			if let usage = app.offlineUsage {
 				LabeledContent("Stored", value: "\(ByteCountFormatter.string(fromByteCount: Int64(usage.totalBytes), countStyle: .file)) of \(preferences.storageLimitMiB) MiB").font(.subheadline)

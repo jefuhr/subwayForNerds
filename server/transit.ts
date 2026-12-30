@@ -44,8 +44,8 @@ export function normalizeFeed(feed: string, raw: any, catalog: Station[]): Map<s
     const update = e.trip_update;
     if (!update?.trip?.trip_id || e.is_deleted) continue;
     const descriptor = update.trip, key = tripKey(feed, descriptor), ext = extension(descriptor, 'nyct_trip_descriptor');
-		const reported = vehicles.get(key);
-		const vehicle = isPlaceholder(reported, update) ? undefined : reported;
+		const reportedVehicle = vehicles.get(key);
+		const vehicle = isPlaceholder(reportedVehicle, update) ? undefined : reportedVehicle;
     const predictions = (update.stop_time_update || []).map((s: any) => {
       const track = extension(s, 'nyct_stop_time_update');
       const known = stops.get(parentStop(s.stop_id || ''));
